@@ -37,12 +37,17 @@ export function useUpdates(info?: UpdatesInfo) {
   useEffect(() => {
     if (!automatic) return
     const refresh = () => void check()
+    const restored = () => {
+      if (document.visibilityState === 'visible') refresh()
+    }
     refresh()
     const timer = setInterval(refresh, 60000)
     window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', restored)
     return () => {
       clearInterval(timer)
       window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', restored)
     }
   }, [automatic, check])
   async function toggle(enabled: boolean) {

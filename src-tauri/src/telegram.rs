@@ -1,6 +1,9 @@
 //! Single owner for TDLib's global JSON receive queue. The webview can only
 //! call the operations in dispatch(), never pass arbitrary Telegram requests.
+mod members;
+
 use libloading::Library;
+use members::Group;
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -20,6 +23,7 @@ type Execute = unsafe extern "C" fn(*const c_char) -> *const c_char;
 const TIMEOUT: &str = "Нет ответа от Telegram. Проверьте подключение и повторите попытку.";
 const INVALID: &str = "Проверьте параметры запроса Telegram.";
 const NO_ACCESS: &str = "Профиль недоступен. Найдите участника в доступной группе.";
+const DENIED: &str = "Telegram ограничил доступ к этим данным.";
 const SIGN_IN: &str = "Подключите Telegram.";
 const NO_LIBRARY: &str = "Библиотека TDLib недоступна. Переустановите Contact.";
 const LIMIT: usize = 40;
@@ -98,7 +102,7 @@ fn string<'a>(v: &'a Value, key: &str) -> &'a str {
 fn id(v: &Value) -> Option<i64> {
     v.as_i64()
         .or_else(|| v.as_str()?.parse().ok())
-        .filter(|n| *n != 0)
+        .filter(|n| *n != 0 && n.unsigned_abs() <= 9_007_199_254_740_991)
 }
 
 fn message_cursor(v: &Value) -> Result<i64, String> {
@@ -135,14 +139,21 @@ fn error(v: &Value) -> String {
         _ if msg.contains("DATABASE") || msg.contains("Wrong encryption key") => {
             "Не удалось открыть хранилище Telegram. Проверьте ключ и доступ к папке."
         }
+        Some(401) => SIGN_IN,
+        Some(403) => DENIED,
+        _ if msg.contains("CHAT_ADMIN_REQUIRED")
+            || msg.contains("CHANNEL_PRIVATE")
+            || msg.contains("USER_NOT_PARTICIPANT")
+            || msg.contains("CHAT_FORBIDDEN") =>
+        {
+            DENIED
+        }
         _ if msg.contains("USER_NOT")
             || msg.contains("USER_ID")
             || msg.contains("User not found") =>
         {
             NO_ACCESS
         }
-        Some(401) => SIGN_IN,
-        Some(403) => "Telegram ограничил доступ к этим данным.",
         _ => "Не удалось выполнить запрос Telegram. Проверьте подключение и доступ.",
     }
     .to_owned()
@@ -153,7 +164,7 @@ struct State {
     auth: Value,
     online: bool,
     // Only keep the IDs of groups returned to the picker, never messages.
-    groups: HashMap<i64, Option<i64>>,
+    groups: HashMap<i64, Group>,
 }
 
 impl State {
@@ -371,7 +382,7 @@ impl Client {
                     continue;
                 }
                 let chat = self.call(json!({"@type":"getChat","chat_id":chat_id}))?;
-                let group = match group_id(&chat) {
+                let group = match Group::from_chat(&chat) {
                     Some(group) => group,
                     None => continue,
                 };
@@ -390,61 +401,38 @@ impl Client {
             .groups
             .get(&chat)
             .ok_or("Сначала выберите доступную группу.")?;
-        let query = string(args, "query").trim();
-        if query.is_empty() || query.chars().count() > 128 {
-            return Err("Введите от 1 до 128 символов.".into());
+        let query = args["query"].as_str().ok_or(INVALID)?.trim();
+        if query.chars().count() > 128 {
+            return Err("Введите не более 128 символов.".into());
         }
-        let mut limited = false;
-        let mut found = Vec::new();
         match string(args, "mode") {
-            "members" => {
-                let query = query.trim_start_matches('@').trim();
-                if query.is_empty() || message_cursor(&args["cursor"])? != 0 {
-                    return Err(INVALID.into());
-                }
-                if let Some(group) = group {
-                    let info =
-                        self.call(json!({"@type":"getSupergroupFullInfo","supergroup_id":group}))?;
-                    if !info["can_get_members"].as_bool().unwrap_or(false) {
-                        return Ok(json!({"items":[],"limited":true,"next":""}));
-                    }
-                    limited = info["has_hidden_members"].as_bool().unwrap_or(false);
-                }
-                let result = self.call(json!({"@type":"searchChatMembers","chat_id":chat,
-                    "query":query,"limit":LIMIT,"filter":{"@type":"chatMembersFilterMembers"}}))?;
-                for m in result["members"].as_array().into_iter().flatten() {
-                    if let Some(uid) = user_sender(&m["member_id"]) {
-                        found.push((uid, None));
-                    }
-                }
-                limited |= result["total_count"].as_u64().unwrap_or(0) > found.len() as u64;
-            }
-            "messages" => {
+            "members" => members::page(group, chat, query, &args["cursor"], |req| self.call(req)),
+            "messages" if !query.is_empty() => {
                 let cursor = message_cursor(&args["cursor"])?;
                 let result = self.call(json!({"@type":"searchChatMessages","chat_id":chat,
                     "query":query,"limit":LIMIT,"from_message_id":cursor,"offset":0}))?;
-                for m in result["messages"].as_array().into_iter().flatten() {
-                    if let Some(uid) = user_sender(&m["sender_id"]) {
-                        found.push((uid, Some(m)));
-                    }
-                }
                 let next = id(&result["next_from_message_id"])
                     .filter(|n| *n > 0 && *n != cursor)
                     .map(|n| n.to_string())
                     .unwrap_or_default();
-                let mut page = self.items(found, !next.is_empty())?;
-                page["next"] = Value::String(next);
-                return Ok(page);
+                self.message_items(&result, next)
             }
-            _ => return Err(INVALID.into()),
+            _ => Err(INVALID.into()),
         }
-        self.items(found, limited)
     }
 
-    fn items(&mut self, found: Vec<(i64, Option<&Value>)>, limited: bool) -> Reply {
+    fn message_items(&mut self, result: &Value, next: String) -> Reply {
         let mut items = Vec::new();
         let mut seen = HashSet::new();
-        for (uid, message) in found.into_iter().take(LIMIT) {
+        for msg in result["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(LIMIT)
+        {
+            let Some(uid) = user_sender(&msg["sender_id"]) else {
+                continue;
+            };
             if !seen.insert(uid) {
                 continue;
             }
@@ -453,21 +441,19 @@ impl Client {
                 continue;
             }
             let mut item = basic(&user)?;
-            if let Some(msg) = message {
-                let body = &msg["content"];
-                item["forwarded"] = json!(!msg["forward_info"].is_null());
-                item["snippet"] = json!(body["text"]["text"]
-                    .as_str()
-                    .or_else(|| body["caption"]["text"].as_str())
-                    .unwrap_or_default()
-                    .chars()
-                    .take(240)
-                    .collect::<String>());
-                item["messageId"] = json!(msg["id"].as_i64().unwrap_or_default().to_string());
-            }
+            let body = &msg["content"];
+            item["forwarded"] = json!(!msg["forward_info"].is_null());
+            item["snippet"] = json!(body["text"]["text"]
+                .as_str()
+                .or_else(|| body["caption"]["text"].as_str())
+                .unwrap_or_default()
+                .chars()
+                .take(240)
+                .collect::<String>());
+            item["messageId"] = json!(msg["id"].as_i64().unwrap_or_default().to_string());
             items.push(item);
         }
-        Ok(json!({"items":items, "limited":limited,"next":""}))
+        Ok(json!({"items":items, "limited":!next.is_empty(),"next":next}))
     }
 
     fn profile(&mut self, args: &Value) -> Reply {
@@ -531,19 +517,6 @@ impl Client {
             "profile" => self.profile(args),
             _ => Err(INVALID.into()),
         }
-    }
-}
-
-fn group_id(chat: &Value) -> Option<Option<i64>> {
-    let kind = &chat["type"];
-    match string(kind, "@type") {
-        "chatTypeBasicGroup" => Some(None),
-        "chatTypeSupergroup"
-            if kind["is_channel"] == false && kind["is_direct_messages_group"] != true =>
-        {
-            id(&kind["supergroup_id"]).map(Some)
-        }
-        _ => None,
     }
 }
 
@@ -791,17 +764,17 @@ mod tests {
             "chatTypeSupergroup",
             "chatTypeUnknown",
         ] {
-            assert!(group_id(&json!({"type":{"@type":t,"is_channel":true}})).is_none());
+            assert!(Group::from_chat(&json!({"type":{"@type":t,"is_channel":true}})).is_none());
         }
         assert_eq!(
-            group_id(&json!({"type":{"@type":"chatTypeBasicGroup"}})),
-            Some(None)
+            Group::from_chat(&json!({"type":{"@type":"chatTypeBasicGroup","basic_group_id":123}})),
+            Some(Group::Basic(123))
         );
         assert_eq!(
-            group_id(
+            Group::from_chat(
                 &json!({"type":{"@type":"chatTypeSupergroup","is_channel":false,"supergroup_id":345}})
             ),
-            Some(Some(345))
+            Some(Group::Super(345))
         );
     }
 

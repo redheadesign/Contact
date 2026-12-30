@@ -1,15 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod desktop_export;
 mod mcp;
 mod telegram;
 mod tg_app;
+mod tray;
 #[cfg(any(target_os = "macos", test))]
 mod update_macos;
 #[cfg(windows)]
 mod update_windows;
 mod updates;
 mod vault;
+mod web_login;
 use vault::tg_key;
 
 use argon2::{
@@ -125,12 +126,16 @@ async fn store_password(session: State<'_, Session>, old: String, new: String) -
     vault::save(&doc)
 }
 #[tauri::command]
-async fn store_lock(session: State<'_, Session>) -> Reply<()> {
+async fn store_lock(app: tauri::AppHandle, session: State<'_, Session>) -> Reply<()> {
     let mut guard = session.guard()?;
     if !vault::load()?["pass"].is_string() {
         return Err("Сначала задайте пароль.".into());
     }
     *guard = false;
+    drop(guard);
+    if !web_login::dismiss(&app) {
+        app.exit(0);
+    }
     Ok(())
 }
 
@@ -252,12 +257,12 @@ fn desktop_links_accept_only_positive_numeric_identifiers() {
 
 #[tauri::command]
 async fn link(target: String) -> Reply<()> {
-    let url = if target == "desktop" {
-        "tg://settings".to_owned()
-    } else if let Some(value) = target.strip_prefix("post:") {
+    let url = if let Some(value) = target.strip_prefix("post:") {
         message_url(value).ok_or("Недопустимая ссылка на сообщение.")?
     } else if target == "api" {
         "https://my.telegram.org/apps".to_owned()
+    } else if target == "telegram-web" {
+        web_login::ADDRESS.to_owned()
     } else if target == "terms" {
         "https://telegram.org/tos/content-licensing".to_owned()
     } else if target.starts_with('@')
@@ -383,12 +388,28 @@ fn main() {
         mcp::run(dir);
         return;
     }
+    let commands: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+        updates::update_automatic,
+        updates::update_check,
+        updates::update_install,
+        store_open,
+        store_save,
+        store_password,
+        store_lock,
+        transfer,
+        choose_folder,
+        link,
+        queue_poll,
+        queue_cancel,
+        export_json,
+        tg_app::telegram_configure,
+        tg_app::telegram_forget,
+        web_login::telegram_web,
+        telegram::telegram
+    ];
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.unminimize();
-                let _ = w.set_focus();
-            }
+            tray::show(app)
         }))
         .setup(move |app| {
             updates::cleanup();
@@ -399,43 +420,21 @@ fn main() {
                 open: Mutex::new(false),
                 telegram_settings: tauri::async_runtime::Mutex::new(()),
             });
+            if tray::setup(app.handle()).is_err() {
+                eprintln!("Значок Contact недоступен. Закрытие окна завершит приложение.");
+            }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            updates::update_automatic,
-            updates::update_check,
-            updates::update_install,
-            store_open,
-            store_save,
-            store_password,
-            store_lock,
-            transfer,
-            choose_folder,
-            desktop_export::desktop_export,
-            link,
-            queue_poll,
-            queue_cancel,
-            export_json,
-            tg_app::telegram_configure,
-            tg_app::telegram_forget,
-            telegram::telegram
-        ])
+        .invoke_handler(move |invoke| {
+            // Never expose application commands to the remote Telegram window.
+            if invoke.message.webview_ref().label() != "main" {
+                return false;
+            }
+            commands(invoke)
+        })
         .build(tauri::generate_context!())
         .expect("Contact could not start")
-        .run(|app, event| {
-            if let tauri::RunEvent::WindowEvent {
-                event: tauri::WindowEvent::CloseRequested { ref api, .. },
-                ..
-            } = event
-            {
-                if app.state::<updates::Updater>().installing() {
-                    api.prevent_close();
-                }
-            }
-            if let tauri::RunEvent::Exit = event {
-                telegram::shutdown()
-            }
-        });
+        .run(tray::handle);
 }
 
 #[cfg(test)]

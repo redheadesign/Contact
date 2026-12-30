@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, readdirSync } from 'node:
 import { join, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { checkVersion } from './release.mjs'
+import { windowsInstaller } from './installer.mjs'
 
 const repo = 'redheadesign/Contact'
 const targets = ['windows-x86_64', 'macos-x86_64', 'macos-aarch64']
@@ -77,6 +78,7 @@ function prepare(id, publish) {
     const assets = targets.flatMap((t) =>
       ['.zip', '.json', '.json.sig'].map((ext) => join(dir, 'Contact-' + t + ext)),
     )
+    assets.push(windowsInstaller(dir))
     if (!publish) {
       console.log('Verified local build. No publication requested.')
       return

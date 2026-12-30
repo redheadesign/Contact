@@ -1,3 +1,18 @@
+// Normalize only a single public profile link. Never accept invites, message links or login URLs.
+export function profileInput(value: string) {
+  const match = /^(?:https:\/\/)?(?:t\.me|telegram\.me)\/([a-z][a-z0-9_]{2,31})\/?$/i.exec(
+    value.trim(),
+  )
+  if (
+    !match ||
+    /^(?:login|joinchat|proxy|socks|share|addstickers|addemoji|confirmphone|invoice|boost|giftcode|contact|setlanguage|addlist|addtheme|resolve)$/i.test(
+      match[1],
+    )
+  )
+    return value
+  return '@' + match[1]
+}
+
 // Process only the user-initiated paste. Never read or persist the whole clipboard.
 export function readTelegramPair(value: string) {
   if (value.length > 12000) return

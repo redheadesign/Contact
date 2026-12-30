@@ -1,22 +1,71 @@
-"""Extract only HeroUI Pro's prebuilt browser modules from the private local kit."""
-from pathlib import Path, PurePosixPath
-import json, sys, zipfile
+"""Restore just the pinned HeroUI Pro package from a private archive."""
 
-src = Path(sys.argv[1]) if len(sys.argv)>1 else Path.home() / "Downloads/Telegram Desktop/hero-pro.zip"
-root = Path(__file__).resolve().parents[1] / "vendor/heroui-pro"
-prefix = 'hero-pro/pro-components/node_modules/@heroui-pro/react/'
-with zipfile.ZipFile(src) as z:
-    info = json.loads(z.read(prefix+'package.json'))
-    assert info['name']=='@heroui-pro/react' and info['version']=='1.0.0-beta.6' and not info.get("scripts")
-    for item in z.infolist():
-        if not item.filename.startswith(prefix) or item.is_dir():
-            continue
-        rel = item.filename[len(prefix):]
-        if rel not in ('package.json','LICENSE','LICENSE.md','README.md') and not rel.startswith('dist/'):
-            continue
-        target = (root / PurePosixPath(rel)).resolve()
-        if not target.is_relative_to(root.resolve()) or ':' in rel or '\\' in rel:
-            raise ValueError('Unsafe file name in kit')
-        target.parent.mkdir(parents=True,exist_ok=True)
-        target.write_bytes(z.read(item))
-print('HeroUI Pro', info['version'], root)
+import hashlib
+import json
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+SCRIPTS = Path(__file__).resolve().parent
+ROOT = SCRIPTS.parent / "vendor" / "heroui-pro"
+PIN = json.loads((SCRIPTS / "kit.lock.json").read_text(encoding="utf-8"))
+PREFIX = f"hero-pro/pro-components/node_modules/{PIN['name']}/"
+
+
+def verified_files(source):
+    files = {}
+    size = 0
+    with zipfile.ZipFile(source) as archive:
+        for item in archive.infolist():
+            if not item.filename.startswith(PREFIX) or item.is_dir():
+                continue
+            name = item.filename[len(PREFIX):]
+            size += item.file_size
+            if (
+                not re.fullmatch(r"[a-zA-Z0-9._/-]+", name)
+                or any(part in ("", ".", "..") for part in name.split("/"))
+                or stat.S_ISLNK(item.external_attr >> 16)
+                or name in files
+                or len(files) >= PIN["files"]
+                or size > PIN["bytes"]
+            ):
+                raise ValueError("Invalid HeroUI Pro package entry")
+            files[name] = archive.read(item)
+
+    tree = hashlib.sha256()
+    for name in sorted(files):
+        tree.update(name.encode() + b"\0" + hashlib.sha256(files[name]).digest())
+    if size != PIN["bytes"] or len(files) != PIN["files"] or tree.hexdigest() != PIN["sha256"]:
+        raise ValueError("HeroUI Pro does not match scripts/kit.lock.json")
+    info = json.loads(files["package.json"])
+    if info["name"] != PIN["name"] or info["version"] != PIN["version"] or info.get("scripts"):
+        raise ValueError("Unexpected HeroUI Pro manifest")
+    return files
+
+
+def restore(source):
+    files = verified_files(source)
+    if ROOT.parent.resolve() != ROOT.parent:
+        raise ValueError("Expected a local vendor directory")
+    if ROOT.exists() or ROOT.is_symlink():
+        # A second run only verifies the existing installation. Never merge trees.
+        subprocess.run(["node", str(SCRIPTS / "kit.mjs")], check=True)
+        return
+    ROOT.parent.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=ROOT.parent) as temp:
+        stage = Path(temp) / ROOT.name
+        for name, content in files.items():
+            dest = stage / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with dest.open("xb") as file:
+                file.write(content)
+        stage.rename(ROOT)
+    print("HeroUI Pro", PIN["version"], ROOT)
+
+
+if __name__ == "__main__":
+    restore(Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / "Downloads/Telegram Desktop/hero-pro.zip")

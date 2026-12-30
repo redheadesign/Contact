@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { invoke } from '@tauri-apps/api/core'
 import { FilterSelect } from './FilterSelect'
+import { profileInput } from './telegramSetup'
 import { Illustration } from './Illustration'
 import { CompanyLogo, LogoField, type LogoChange } from './CompanyLogo'
 import {
@@ -291,10 +292,10 @@ export function Editor({
       <Label>
         Telegram
         <Input
-          placeholder="@username"
-          maxLength={33}
+          placeholder="@username или ссылка t.me"
+          maxLength={100}
           value={c.telegram}
-          onChange={(e) => edit('telegram', e.target.value)}
+          onChange={(e) => edit('telegram', profileInput(e.target.value))}
         />
       </Label>
       <Label>

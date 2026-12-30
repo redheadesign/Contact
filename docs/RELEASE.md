@@ -1,6 +1,6 @@
 # Выпуск Contact
 
-Обновления берутся из [GitHub Releases](https://github.com/redheadesign/Contact/releases). Коммит в main и черновик релиза не меняют версию у пользователей. Новый стабильный выпуск должен иметь уникальный тег vX.Y.Z, три ZIP, три файла .json и три файла .json.sig. Публикуйте весь набор за один раз. Не заменяйте файлы опубликованной версии.
+Обновления берутся из [GitHub Releases](https://github.com/redheadesign/Contact/releases). Коммит в main и черновик релиза не меняют версию у пользователей. Новый стабильный выпуск должен иметь уникальный тег vX.Y.Z, установщик Windows, три ZIP, три файла .json и три файла .json.sig. Публикуйте весь набор за один раз. Не заменяйте файлы опубликованной версии.
 
 ## Подготовка
 
@@ -41,9 +41,9 @@ gh workflow run release.yml --ref main -f ui_sha256=SHA256
 
 Для этого пути используйте **ручную подпись** из следующего раздела. Выполните шаги до формирования и проверки массива `$assets` включительно. Пропустите `publish.mjs --publish` и вторую команду `gh release create`. Выпуск уже существует в виде черновика.
 
-1. Загрузите три архива, три манифеста и три подписи командой `gh release upload $tag $assets.FullName`. Сверьте имена, размеры и SHA-256 с локальными файлами.
+1. Загрузите установщик, три архива, три манифеста и три подписи командой `gh release upload $tag $assets.FullName`. Сверьте имена, размеры и SHA-256 с локальными файлами.
 2. Удалите из черновика временный архив командой `gh release delete-asset $tag contact-ui.zip --yes`. На странице этого запуска Actions удалите артефакт `compiled-interface`. Срок его хранения по умолчанию составляет один день.
-3. Проверьте черновик командой `gh release view $tag --json isDraft,targetCommitish,assets`. Убедитесь, что целевой коммит совпадает с `$sha`, осталось ровно девять файлов и подготовлено описание выпуска. Только после этого выполните `gh release edit $tag --draft=false --latest`.
+3. Проверьте черновик командой `gh release view $tag --json isDraft,targetCommitish,assets`. Убедитесь, что целевой коммит совпадает с `$sha`, осталось ровно десять файлов и подготовлено описание выпуска. Только после этого выполните `gh release edit $tag --draft=false --latest`.
 4. Проверьте опубликованное обновление и уберите локальные временные копии архива интерфейса и подписанных комплектов.
 
 ## Локальная подпись по умолчанию
@@ -67,11 +67,20 @@ gh run download RUN_ID --pattern 'contact-*' --dir artifacts/release
 powershell -NoProfile -File scripts/signing.ps1 -Action SignAll
 ```
 
-Команда проверяет состав комплекта, создаёт подписи и проверяет каждую через код приложения. Отберите девять готовых файлов.
+Для сборки установщика Windows нужен 7-Zip в стандартной папке Program Files. Команда ниже повторно проверяет подпись Windows через код Contact, упаковывает три файла из ZIP с помощью NSIS и сверяет содержимое установщика с архивом по SHA-256. Установка на компьютере сборки не выполняется. При запуске через `publish.mjs` этот шаг происходит автоматически.
+
+```powershell
+npm run installer:windows
+if ($LASTEXITCODE -ne 0) { throw 'Windows setup verification failed' }
+```
+
+Отберите девять файлов обновления и один установщик для первого запуска.
 
 ```powershell
 $assets = Get-ChildItem artifacts/release -File | Where-Object Name -Match '^Contact-(windows-x86_64|macos-x86_64|macos-aarch64)\.(zip|json|json\.sig)$'
-if ($assets.Count -ne 9) { throw 'Expected nine release files' }
+if ($assets.Count -ne 9) { throw 'Expected nine update files' }
+$version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+$assets += Get-Item -LiteralPath "artifacts/release/Contact-$version-windows-x64-setup.exe" -ErrorAction Stop
 ```
 
 Если подготовлен черновик, вернитесь к разделу «Выпуск с HeroUI Pro». Для версии с существующим тегом без черновика выполните команду

@@ -2,15 +2,13 @@ import { defineConfig } from 'vite'
 import { logos } from './src/brandIcons'
 import react from '@vitejs/plugin-react'
 import tailwind from '@tailwindcss/vite'
-import { existsSync } from 'node:fs'
+import { verifyKit } from './scripts/kit.mjs'
 import { fileURLToPath } from 'node:url'
 
-// The optional licensed component stays on the developer's machine.
-const kit = new URL('./vendor/heroui-pro/dist/components/list-view/index.js', import.meta.url)
-const list =
-  existsSync(kit) && process.env.CONTACT_PUBLIC_UI !== '1'
-    ? './src/ListView.pro.js'
-    : './src/ListView.tsx'
+// Public builds opt in explicitly. A missing or altered local kit must fail loudly.
+const publicUI = process.env.CONTACT_PUBLIC_UI === '1'
+const list = publicUI ? './src/ListView.tsx' : './src/ListView.pro.js'
+console.info('[Contact]', publicUI ? 'HeroUI · CONTACT_PUBLIC_UI=1' : verifyKit())
 
 export default defineConfig({
   plugins: [

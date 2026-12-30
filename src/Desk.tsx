@@ -36,8 +36,8 @@ import {
 import { reason, tg, type Hit } from './api'
 import { TransferDialog } from './TransferDialog'
 import { Telegram } from './Telegram'
-import { DesktopSource, type DesktopSelection } from './DesktopSource'
-import { Directory, Chats } from './Directory'
+import { Directory } from './Directory'
+import { Chats } from './Chats'
 import { Modal, Option, PasswordForm, Editor, ProfilePane, FilterForm, filterText } from './parts'
 import { validateTransfer } from './transfer'
 import { Updates, useUpdates, type UpdatesInfo } from './Updates'
@@ -78,8 +78,6 @@ export function Desk(props: {
 }) {
   const updates = useUpdates(props.updates)
   const [configured, configure] = useState(!!props.telegramConfigured)
-  const [desktop, showDesktop] = useState(!props.telegramConfigured)
-  const [posts, stagePosts] = useState<DesktopSelection['posts']>()
   const [db, write] = useState(props.data),
     [hasPass, protect] = useState(props.protected)
   const [demo, simulate] = useState(!native),
@@ -91,6 +89,7 @@ export function Desk(props: {
     [current, view] = useState<Contact>(empty),
     [warn, warning] = useState('')
   const [batch, prepare] = useState<Contact[]>([]),
+    [{ existing, linked }, summarize] = useState({ existing: 0, linked: 0 }),
     [permit, allow] = useState(false),
     [outbound, allowExport] = useState(false)
   const [filters, filter] = useState<Filters>({}),
@@ -130,7 +129,6 @@ export function Desk(props: {
     open(undefined)
     fail('')
     prepare([])
-    stagePosts(undefined)
     allow(false)
     allowExport(false)
     warning('')
@@ -216,10 +214,7 @@ export function Desk(props: {
       notify('Подключение доступно в приложении Contact.')
       return
     }
-    if (t === 'tg') {
-      simulate(false)
-      showDesktop(!configured && !ready)
-    }
+    if (t === 'tg') simulate(false)
     go(t)
     filter({})
     close()
@@ -253,6 +248,21 @@ export function Desk(props: {
     notify('Контакт сохранён')
   }
   const saveSelection = (cards: Contact[]) => {
+    const selected = new Map(cards.map((c) => [keyFor(c), c]))
+    let existing = 0,
+      linked = 0
+    for (const local of data.contacts) {
+      const card = selected.get(keyFor(local))
+      if (!card) continue
+      existing++
+      if (card.conferences.some((name) => !local.conferences.includes(name))) linked++
+    }
+    if (existing === cards.length && !linked) {
+      close()
+      notify('Эта группа уже указана в картотеке')
+      return
+    }
+    summarize({ existing, linked })
     prepare(cards)
     allow(false)
     allowExport(false)
@@ -260,7 +270,8 @@ export function Desk(props: {
   }
   const selectedId = current.id
   const saved = data.contacts.some((c) => c.id === selectedId)
-  const post = (posts ?? data.desktopPosts)?.[current.tgId]
+  // Keep old local message links on saved cards only.
+  const post = saved && data.desktopPosts?.[current.tgId]
   const fromChat = async (p: Hit, g: Group) => {
     const gen = ++opening.current
     open('loading')
@@ -438,35 +449,23 @@ export function Desk(props: {
                 open('json')
               }}
             />
-          ) : desktop ? (
-            <DesktopSource
-              contacts={db.contacts}
-              connected={ready}
-              direct={() => showDesktop(false)}
-              preview={({ cards, posts }) => {
-                stagePosts(posts)
-                localContact(cards[0])
-              }}
-              save={({ cards, posts }) => {
-                stagePosts(posts)
-                saveSelection(cards)
-              }}
-            />
           ) : ready ? (
             <Chats
-              fromFile={() => showDesktop(true)}
+              contacts={db.contacts}
               open={(p, g) => void fromChat(p, g)}
               save={saveSelection}
-              notify={notify}
               logout={() => open('logout')}
             />
           ) : (
             <Telegram
+              add={() => {
+                view({ ...empty(), source: 'Telegram Web', exportable: false })
+                open('add')
+              }}
               configured={configured}
               configure={configure}
               ready={online}
               notify={notify}
-              fromFile={() => showDesktop(true)}
             />
           )}
           {!modal && msg && <p className="error">{msg}</p>}
@@ -482,9 +481,7 @@ export function Desk(props: {
                 warning={warn}
                 edit={() => open('edit')}
                 remove={() => open('delete')}
-                refresh={
-                  !configured && !ready && current.source === 'Telegram Desktop' ? undefined : refresh
-                }
+                refresh={refresh}
                 openPost={
                   post && /^post:[1-9]\d{0,15}:[1-9]\d{0,9}$/.test(post)
                     ? () =>
@@ -567,15 +564,16 @@ export function Desk(props: {
             {modal === 'save' && (
               <div className="stack">
                 <p>{batch.length === 1 ? batch[0].name : 'Выбрано контактов · ' + batch.length}</p>
-                {posts ? (
+                {existing < batch.length && (
                   <p className="muted">
-                    Сохранятся имя, ID, группа и доступная ссылка на сообщение. Текст переписки останется
-                    в файле. Карточки с тем же ID сохранят свои поля.
+                    Сохранятся видимые поля и название группы. Переписка останется в Telegram.
                   </p>
-                ) : (
+                )}
+                {existing > 0 && (
                   <p className="muted">
-                    Сохранятся видимые поля и название чата. История сообщений останется в Telegram. Для
-                    контактов из списка нажмите «Обновить» в карточке, чтобы запросить описание и канал.
+                    {linked
+                      ? 'К сохранённым контактам добавим только группу «' + batch[0].conferences[0] + '».'
+                      : 'У сохранённых контактов эта группа уже указана.'}
                   </p>
                 )}
                 {batch.some((c) => data.deleted[keyFor(c)]) && (
@@ -586,9 +584,11 @@ export function Desk(props: {
                 <CheckField isSelected={permit} onChange={(selected) => allow(selected)}>
                   У меня есть разрешение сохранить эти сведения.
                 </CheckField>
-                <CheckField isSelected={outbound} onChange={(selected) => allowExport(selected)}>
-                  Разрешена также выгрузка в JSON.
-                </CheckField>
+                {existing < batch.length && (
+                  <CheckField isSelected={outbound} onChange={allowExport}>
+                    Разрешена выгрузка в JSON для новых контактов.
+                  </CheckField>
+                )}
                 <Button
                   variant="ghost"
                   className="link"
@@ -607,17 +607,17 @@ export function Desk(props: {
                       batch.map((c) => ({ ...c, exportable: outbound })),
                     )
                     const added = next.contacts.length - data.contacts.length
-                    if (posts) next.desktopPosts = { ...data.desktopPosts, ...posts }
                     void task(
                       () => save(next),
                       () => {
                         close()
                         notify(
-                          'Добавлено · ' +
-                            added +
-                            (added < batch.length
-                              ? '   Уже в контактах · ' + (batch.length - added)
-                              : ''),
+                          [
+                            added && 'Добавлено контактов · ' + added,
+                            linked && 'Группа добавлена в карточки · ' + linked,
+                          ]
+                            .filter(Boolean)
+                            .join('   '),
                         )
                       },
                     )

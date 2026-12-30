@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import { Button, Form, Input, Label, Spinner } from '@heroui/react'
+import { Button, Card, Form, Input, Label, Spinner } from '@heroui/react'
 import { QRCodeSVG } from 'qrcode.react'
-import { ArrowUpRight, LockKeyhole, QrCode } from 'lucide-react'
+import { ArrowUpRight, LockKeyhole, QrCode, Send, UserRoundPlus } from 'lucide-react'
 import { tg, reason } from './api'
 import { readTelegramPair } from './telegramSetup'
 
 type Props = {
-  fromFile: () => void
+  add: () => void
   configured: boolean
   configure: (value: boolean) => void
   ready: (value: boolean) => void
@@ -19,7 +19,75 @@ type Session = {
   hint?: string
 }
 
-export function Telegram({ configured, configure, ready, notify, fromFile }: Props) {
+export function Telegram(props: Props) {
+  const [direct, setDirect] = useState(props.configured)
+  if (direct) return <DirectLogin {...props} web={() => setDirect(false)} />
+  return <WebLogin add={props.add} direct={() => setDirect(true)} />
+}
+
+function WebLogin({ add, direct }: { add: () => void; direct: () => void }) {
+  const [busy, wait] = useState(false)
+  const [opened, mark] = useState(false)
+  const [error, fail] = useState('')
+  async function launch(browser = false) {
+    if (busy) return
+    wait(true)
+    fail('')
+    try {
+      if (browser) await invoke('link', { target: 'telegram-web' })
+      else await invoke('telegram_web')
+      // Only the window was opened. Contact cannot observe Telegram Web sign-in.
+      mark(true)
+    } catch (e) {
+      fail(reason(e))
+    } finally {
+      wait(false)
+    }
+  }
+  return (
+    <Card className="connect stack telegram-login web-login">
+      <div className="web-symbol" aria-hidden>
+        <Send size={25} />
+      </div>
+      <h2>Telegram Web</h2>
+      <p className="muted">
+        {opened
+          ? 'Выберите человека в группе. Скопируйте его ник или ссылку и вставьте в карточку.'
+          : 'На телефоне откройте Telegram → Настройки → Устройства → Подключить устройство.'}
+      </p>
+      <Button variant="primary" className="primary" isDisabled={busy} onPress={() => void launch()}>
+        {busy ? <Spinner size="sm" /> : opened ? <ArrowUpRight size={17} /> : <QrCode size={17} />}
+        {opened ? 'Открыть Telegram Web' : 'Войти по QR-коду'}
+      </Button>
+      <Button variant="secondary" className="secondary" onPress={add}>
+        <UserRoundPlus size={16} /> Добавить контакт
+      </Button>
+      {!opened && <small>Участников смотрите в Telegram. В картотеку добавляйте вручную.</small>}
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="web-alternatives">
+        {(opened || error) && (
+          <Button
+            variant="ghost"
+            className="link"
+            isDisabled={busy}
+            onPress={() => void launch(true)}
+          >
+            Открыть в браузере
+          </Button>
+        )}
+        <Button variant="ghost" className="link quiet" isDisabled={busy} onPress={direct}>
+          Подключить через API
+        </Button>
+      </div>
+    </Card>
+  )
+}
+
+function DirectLogin({ configured, configure, ready, notify, web }: Props & { web: () => void }) {
   const [apiId, setId] = useState('')
   const [apiHash, setHash] = useState('')
   const [password, setPassword] = useState('')
@@ -47,6 +115,7 @@ export function Telegram({ configured, configure, ready, notify, fromFile }: Pro
         setPassword('')
         confirmReset(false)
         setSession({ state: 'idle' })
+        web()
         return
       }
       if (op === 'configure') {
@@ -120,8 +189,8 @@ export function Telegram({ configured, configure, ready, notify, fromFile }: Pro
         <>
           <h2>Сбросить параметры?</h2>
           <p className="muted">
-            Для подключения понадобятся ключи приложения. Действующие сеансы завершаются в Telegram →
-            Устройства.
+            Для подключения понадобятся ключи приложения. Действующие сеансы завершаются в Telegram
+            → Устройства.
           </p>
           <Button className="primary red" isDisabled={busy} onPress={() => void request('reset')}>
             Сбросить параметры
@@ -140,10 +209,9 @@ export function Telegram({ configured, configure, ready, notify, fromFile }: Pro
         </>
       ) : !configured ? (
         <>
-          <h2>Вход по QR-коду</h2>
+          <h2>Поиск через Telegram API</h2>
           <p className="muted">
-            Настройка один раз на этом компьютере. Скопируйте обе строки с ключами и вставьте в любое
-            поле.
+            Для поиска участников внутри Contact один раз вставьте ключи своего приложения.
           </p>
           <Button
             variant="ghost"
@@ -245,11 +313,6 @@ export function Telegram({ configured, configure, ready, notify, fromFile }: Pro
           {error}
         </p>
       )}
-      {!reset && !busy && (
-        <Button type="button" className="link" variant="ghost" onPress={fromFile}>
-          Из файла Telegram Desktop
-        </Button>
-      )}
       {configured && !reset && !busy && session.state !== 'loading' && (
         <Button
           variant="ghost"
@@ -263,6 +326,17 @@ export function Telegram({ configured, configure, ready, notify, fromFile }: Pro
           }}
         >
           Изменить параметры приложения
+        </Button>
+      )}
+      {!reset && (
+        <Button
+          type="button"
+          variant="ghost"
+          className="link quiet"
+          isDisabled={busy}
+          onPress={web}
+        >
+          К Telegram Web
         </Button>
       )}
     </Form>

@@ -1,6 +1,6 @@
 [package]
 name = "contact"
-version = "0.4.0"
+version = "0.5.1"
 description = "Private desktop address book"
 edition = "2021"
 build = "build.rs"
@@ -9,7 +9,7 @@ build = "build.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
@@ -30,7 +30,7 @@ semver = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "native-tls"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features= ["Win32_Foundation", "Win32_System_Memory", "Win32_Security_Cryptography","Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features= ["Win32_Foundation", "Win32_System_Memory", "Win32_Security_Cryptography", "Win32_Storage_FileSystem"] }
 zip = { version = "4.6", default-features = false, features = ["deflate"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"

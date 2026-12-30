@@ -1,6 +1,6 @@
 {
   "name": "contact-desktop",
-  "version": "0.4.0",
+  "version": "0.5.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,8 +8,10 @@
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
     "test": "vitest run",
+    "kit:check": "node scripts/kit.mjs",
     "desktop": "tauri dev",
     "release": "tauri build",
+    "installer:windows": "node scripts/installer.mjs",
     "tdlib": "node scripts/tdlib.mjs"
   },
   "dependencies": {

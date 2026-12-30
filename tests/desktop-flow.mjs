@@ -1,7 +1,7 @@
 // Run after npm run build, with node tests/desktop-flow.mjs.
 // Chromium only. Every Tauri call stays inside this page and all data is synthetic.
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,20 +9,25 @@ import { chromium } from 'playwright'
 import { preview } from 'vite'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-assert.ok(existsSync(join(root, 'dist/index.html')), 'Сначала выполните npm run build')
+const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+const outDir = process.env.CONTACT_TEST_DIST || 'dist'
+assert.ok(existsSync(join(root, outDir, 'index.html')), 'Сначала выполните npm run build')
 const localChrome = join(
   homedir(),
   'AppData/Local/ms-playwright/chromium_headless_shell-1217/chrome-headless-shell-win64/chrome-headless-shell.exe',
 )
 const executablePath =
-  process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || (existsSync(localChrome) ? localChrome : undefined)
+  process.env.CHROMIUM ||
+  process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ||
+  (existsSync(localChrome) ? localChrome : undefined)
 
-function installBridge() {
+function installBridge(releaseVersion) {
   const people = [
     { id: '1001', name: 'Алёна Примерова', username: 'test_alena' },
     { id: '1002', name: 'Лев Тестов', username: 'test_lev', snippet: 'Ищем дизайнера для демо' },
     { id: '1003', name: 'Ева Тестова', username: 'test_eva', snippet: 'Ищем дизайнера в команду' },
   ]
+  const roster = people.map(({ id, name, username }) => ({ id, name, username }))
   const state = (window.fixture = {
     data: { contacts: [], deleted: {} },
     exports: [],
@@ -33,8 +38,13 @@ function installBridge() {
     configured: false,
     setups: 0,
     logins: 0,
+    webOpens: 0,
+    webUnavailable: false,
     profiles: 0,
     searches: [],
+    opened: [],
+    restricted: false,
+    offline: false,
     updateChecks: 0,
     auto: true,
     installs: [],
@@ -63,9 +73,28 @@ function installBridge() {
         return [
           { id: '-1001', title: 'Тестовый форум' },
           { id: '-1002', title: 'Другая группа' },
+          { id: '-1003', title: 'Скрытый состав' },
+          { id: '-1004', title: 'Без доступа' },
         ]
       case 'search':
         state.searches.push(args)
+        if (args.query === 'Поздний ответ') {
+          return new Promise((resolve) => {
+            state.finishSearch = () => resolve({ items: [roster[2]], next: '', limited: false })
+          })
+        }
+        if (args.mode === 'members' && args.query === '') {
+          if (state.offline) throw new Error('Временно нет сети')
+          if (args.chatId === '-1004' || state.restricted)
+            return { items: [], access: 'denied', limited: true, next: '' }
+          if (args.chatId === '-1003')
+            return { items: [roster[2]], access: 'hidden', limited: true, next: '' }
+          if (args.chatId === '-1002') return { items: [roster[0]], next: '', limited: false }
+          if (args.chatId === '-1001' && args.cursor === '')
+            return { items: roster.slice(0, 2), next: '40', limited: true }
+          if (args.chatId === '-1001' && args.cursor === '40')
+            return { items: roster.slice(1), next: '', limited: false }
+        }
         if (args.chatId !== '-1001') return invalid('wrong chat')
         if (args.mode === 'members' && args.query === 'Алёна') {
           return { items: [people[0]], next: '', limited: false }
@@ -88,6 +117,8 @@ function installBridge() {
     async invoke(cmd, payload = {}) {
       const args = structuredClone(payload)
       switch (cmd) {
+        case 'store_lock':
+          return null
         case 'store_open':
           if (!args.password) return { locked: true, protected: true }
           if (args.password !== 'fixture-vault') return invalid('mock vault')
@@ -97,10 +128,13 @@ function installBridge() {
             protected: true,
             telegramConfigured: state.configured,
             executable: 'fixture.exe',
-            updates: { version: '0.2.0', automatic: location.hash === '#manual' ? false : state.auto },
+            updates: {
+              version: location.hash === '#manual' ? releaseVersion : '0.4.0',
+              automatic: location.hash === '#manual' ? false : state.auto,
+            },
           }
         case 'update_check':
-          return ++state.updateChecks === 1 && location.hash !== '#manual' ? '0.3.0' : null
+          return ++state.updateChecks === 1 && location.hash !== '#manual' ? releaseVersion : null
         case 'update_automatic':
           state.auto = args.enabled
           return
@@ -108,7 +142,8 @@ function installBridge() {
           state.installs.push(args.version)
           throw new Error('Проверка подписи не пройдена')
         case 'telegram_configure':
-          if (args.apiId !== 42 || args.apiHash !== '0'.repeat(32)) return invalid('mock credentials')
+          if (args.apiId !== 42 || args.apiHash !== '0'.repeat(32))
+            return invalid('mock credentials')
           state.configured = true
           state.setups++
           return
@@ -121,7 +156,16 @@ function installBridge() {
           state.data = args.data
           return null
         case 'telegram':
-          return structuredClone(telegram(args))
+          if (location.hash === '#manual') return invalid('unexpected TDLib call')
+          return structuredClone(await telegram(args))
+        case 'telegram_web':
+          if (Object.keys(args).length) return invalid('unexpected Web login payload')
+          state.webOpens++
+          if (state.webUnavailable) throw new Error('Окно Telegram Web недоступно.')
+          return null
+        case 'link':
+          state.opened.push(args.target)
+          return null
         case 'choose_folder':
           return 'C:/Fixture/JSON'
         case 'export_json':
@@ -142,11 +186,70 @@ function installBridge() {
   }
 }
 
+async function snapshot(page, label) {
+  const dir = process.env.CONTACT_TEST_SCREENS
+  if (!dir) return
+  mkdirSync(dir, { recursive: true })
+  await page.screenshot({
+    path: join(dir, label + '.png'),
+    animations: 'disabled',
+    fullPage: true,
+  })
+}
+
+async function exerciseWeb(page) {
+  const button = (name) => page.getByRole('button', { name, exact: true })
+  await button('Подключить Telegram').click()
+  await button('Войти по QR-коду').waitFor()
+  assert.equal(await page.getByLabel(/^API (ID|Hash)$/).count(), 0)
+  assert.equal(await page.evaluate(() => window.fixture.webOpens), 0)
+  await snapshot(page, 'telegram-web')
+  await page.evaluate(() => {
+    window.fixture.webUnavailable = true
+  })
+  await button('Войти по QR-коду').click()
+  await button('Открыть в браузере').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.fixture.opened), [])
+  await button('Открыть в браузере').click()
+  assert.deepEqual(await page.evaluate(() => window.fixture.opened), ['telegram-web'])
+  await page.evaluate(() => {
+    window.fixture.webUnavailable = false
+  })
+  await page.locator('.view-tabs').getByText('Картотека', { exact: true }).click()
+  await button('Подключить Telegram').click()
+  await button('Войти по QR-коду').click()
+  await page.waitForFunction(() => window.fixture.webOpens === 2)
+  assert.equal(await page.getByLabel(/^API (ID|Hash)$/).count(), 0)
+  assert.deepEqual(await page.evaluate(() => window.fixture.data.contacts), [])
+  await button('Добавить контакт').click()
+  const editor = page.getByRole('dialog', { name: 'Новый контакт' })
+  await editor.getByRole('textbox', { name: 'Имя', exact: true }).fill('Ольга Примерова')
+  const username = 'test_person_customer_engineer_01'
+  await editor.getByRole('textbox', { name: 'Telegram', exact: true }).fill('https://t.me/' + username)
+  const permission = editor.getByRole('checkbox', { name: /выгрузку.*JSON/ })
+  assert.equal(await permission.isChecked(), false)
+  await editor.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await editor.waitFor({ state: 'hidden' })
+  const state = await page.evaluate(() => window.fixture)
+  assert.equal(state.data.contacts.length, 1)
+  const [card] = state.data.contacts
+  assert.equal(card.name, 'Ольга Примерова')
+  assert.equal(card.telegram, '@' + username)
+  assert.equal(card.exportable, false)
+  assert.deepEqual([state.setups, state.logins, state.profiles], [0, 0, 0])
+  assert.equal(state.configured, false)
+  assert.deepEqual(state.opened, ['telegram-web'])
+  assert.deepEqual(state.exports, [])
+  assert.deepEqual(state.failures, [])
+  console.log('OK: Telegram Web без ключей, запасной браузер и ручное сохранение без экспорта')
+}
+
 async function exercise(page) {
   const button = (name) => page.getByRole('button', { name, exact: true })
   const click = (name) => button(name).click()
   const dialog = (name) => page.getByRole('dialog', { name, exact: true })
   const closed = () => page.getByRole('dialog').waitFor({ state: 'hidden' })
+  const row = (name) => page.locator('.roster .list-view__item').filter({ hasText: name })
   const contacts = () => page.evaluate(() => window.fixture.data.contacts)
   const exports = () => page.evaluate(() => window.fixture.exports)
   const confirmSave = async (allowExport) => {
@@ -163,7 +266,7 @@ async function exercise(page) {
   await page.getByLabel('Пароль', { exact: true }).fill('fixture-vault')
   await click('Открыть')
   await click('Доступно обновление')
-  await dialog('Обновления').getByText('Доступна версия 0.3.0').waitFor()
+  await dialog('Обновления').getByText('Доступна версия ' + version).waitFor()
   await click('Позже')
   await closed()
   assert.equal(await button('Доступно обновление').count(), 0)
@@ -176,7 +279,7 @@ async function exercise(page) {
   await page.waitForFunction(() => window.fixture.auto === false)
   await click('Обновить и перезапустить')
   await page.getByText('Проверка подписи не пройдена').waitFor()
-  assert.deepEqual(await page.evaluate(() => window.fixture.installs), ['0.3.0'])
+  assert.deepEqual(await page.evaluate(() => window.fixture.installs), [version])
   await click('Закрыть')
   await click('Настройки')
   await dialog('Настройки')
@@ -187,11 +290,14 @@ async function exercise(page) {
   await click('Закрыть')
   console.log('OK: обновление, отложенная установка, отказ при неверной подписи')
   await click('Подключить Telegram')
-  await click('Войти по QR-коду')
+  assert.equal(await page.getByText(/Выбрать файл JSON|Из файла Telegram Desktop/).count(), 0)
+  await click('Подключить через API')
   await page.getByLabel('API ID').evaluate((input) => {
     const clipboardData = new DataTransfer()
     clipboardData.setData('text/plain', 'App api_id:\n42\nApp api_hash:\n' + '0'.repeat(32))
-    input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }))
+    input.dispatchEvent(
+      new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }),
+    )
   })
   assert.equal(await page.getByLabel('API ID').inputValue(), '42')
   assert.equal((await page.getByLabel('API Hash').inputValue()).length, 32)
@@ -199,12 +305,37 @@ async function exercise(page) {
   await page.locator('svg').filter({ hasText: 'QR-код для входа в Telegram' }).waitFor()
   await page.getByLabel('Пароль Telegram').fill('fixture-telegram')
   await click('Войти')
+  await row('Другая группа').waitFor()
+  await snapshot(page, 'groups')
   await page.getByLabel('Найти чат конференции').fill('форум')
-  assert.equal(await button('Другая группа').count(), 0)
-  await click('Тестовый форум')
+  assert.equal(await row('Другая группа').count(), 0)
+  await row('Тестовый форум').click()
+  await row('Алёна Примерова').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.fixture.searches), [
+    { chatId: '-1001', mode: 'members', query: '', cursor: '' },
+  ])
+  assert.equal(await page.evaluate(() => window.fixture.profiles), 0)
+  await click('Ещё участники')
+  await row('Ева Тестова').waitFor()
+  assert.equal(await row('Лев Тестов').count(), 1)
+  assert.deepEqual(await contacts(), [])
+  await snapshot(page, 'members')
+  await page.setViewportSize({ width: 690, height: 580 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await snapshot(page, 'members-dark')
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  await page.setViewportSize({ width: 1080, height: 820 })
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.getByPlaceholder('Имя или @username').fill('Поздний ответ')
+  await click('Искать')
+  await page.waitForFunction(() => !!window.fixture.finishSearch)
   await page.getByPlaceholder('Имя или @username').fill('Алёна')
   await click('Искать')
-  await page.locator('.chatrow').filter({ hasText: 'Алёна Примерова' }).click()
+  await row('Алёна Примерова').waitFor()
+  await page.evaluate(() => window.fixture.finishSearch())
+  await page.evaluate(() => new Promise(requestAnimationFrame))
+  assert.equal(await row('Ева Тестова').count(), 0)
+  await row('Алёна Примерова').click()
   await dialog('Контакт').getByText('@test_ideas').waitFor()
   await dialog('Контакт').locator('.company-logo[title="Компания · Макет"]').waitFor()
   await page.getByRole('button', { name: /Заполненность/ }).click()
@@ -220,23 +351,81 @@ async function exercise(page) {
   assert.equal(first.exportable, true)
   console.log('OK: вход, QR, тестовая 2FA, участники, профиль, батарейка, сохранение')
 
+  await click('Очистить поиск')
+  await click('Выбрать')
+  await row('Лев Тестов').getByText('Лев Тестов').click()
+  const checked = (name) => page.getByRole('checkbox', { name: 'Выбрать ' + name })
+  assert.ok(await checked('Лев Тестов').isChecked())
+  await click('Ещё участники')
+  assert.ok(await checked('Лев Тестов').isChecked())
+  await row('Ева Тестова').locator('[data-slot="checkbox-control"]').click()
+  assert.ok(await checked('Ева Тестова').isChecked())
+  assert.ok(!(await checked('Алёна Примерова').isChecked()))
+  await snapshot(page, 'selection')
+  await click('Сохранить выбранных · 2')
+  await confirmSave(false)
+  assert.equal((await contacts()).length, 3)
+  assert.equal(await page.evaluate(() => window.fixture.profiles), 1)
+  assert.equal(
+    await page.evaluate(() => window.fixture.searches.some((s) => s.mode === 'messages')),
+    false,
+  )
+  console.log('OK: просмотр без сообщений, страницы без дублей и групповой выбор')
+
   await page.locator('.view-tabs').getByText('Сообщения', { exact: true }).click()
   await page.getByPlaceholder('Например, ищем дизайнера').fill('Ищем дизайнера')
   await click('Искать')
-  await click('Выбрать')
-  for (const name of ['Лев Тестов', 'Ева Тестова'])
-    await page.locator('.chatrow').filter({ hasText: name }).click()
-  await click('Сохранить выбранных · 2')
-  await confirmSave(false)
+  await row('Лев Тестов').waitFor()
+  await page.getByText('Ищем дизайнера в команду', { exact: true }).waitFor()
   const cards = await contacts()
   assert.deepEqual(cards.map((c) => c.tgId).sort(), ['1001', '1002', '1003'])
   assert.ok(cards.slice(1).every((c) => !c.exportable && !c.role && !('snippet' in c)))
   assert.ok(!JSON.stringify(cards).includes('Ищем дизайнера'))
-  assert.deepEqual(await page.evaluate(() => window.fixture.searches.map((s) => s.mode)), [
-    'members',
-    'messages',
+  assert.equal(await page.evaluate(() => window.fixture.searches.at(-1).mode), 'messages')
+  await click('К списку групп')
+  await click('Очистить поиск')
+  await row('Скрытый состав').click()
+  await page.getByText('Telegram скрывает часть участников').waitFor()
+  await row('Ева Тестова').waitFor()
+  await click('К списку групп')
+  await row('Без доступа').click()
+  await page.getByText('Список участников недоступен').waitFor()
+  assert.equal(await page.getByText('Совпадений нет').count(), 0)
+  await snapshot(page, 'denied')
+  await click('К списку групп')
+  await page.evaluate(() => {
+    window.fixture.offline = true
+  })
+  await row('Тестовый форум').click()
+  await page.getByText('Временно нет сети').waitFor()
+  await page.evaluate(() => {
+    window.fixture.offline = false
+  })
+  await click('Повторить')
+  await click('Выбрать')
+  await row('Алёна Примерова').click()
+  await page.evaluate(() => {
+    window.fixture.restricted = true
+  })
+  await click('Ещё участники')
+  await page.getByText('Список участников недоступен').waitFor()
+  assert.equal(await row('Алёна Примерова').count(), 0)
+  assert.equal(await button('Сохранить выбранных · 1').count(), 0)
+  await page.evaluate(() => {
+    window.fixture.restricted = false
+  })
+  await click('К списку групп')
+  await row('Другая группа').click()
+  await click('Выбрать')
+  await row('Алёна Примерова').click()
+  await click('Сохранить выбранных · 1')
+  await page.getByText(/добавим только группу/).waitFor()
+  await confirmSave(false)
+  assert.deepEqual(await contacts(), [
+    { ...first, conferences: ['Тестовый форум', 'Другая группа'] },
+    ...cards.slice(1),
   ])
-  console.log('OK: поиск сообщений и групповое сохранение без истории')
+  console.log('OK: нет доступа, скрытый список, повтор, отзыв доступа и добавление второй группы')
 
   await page.locator('.view-tabs').getByText('Картотека', { exact: true }).click()
   const saved = page.locator('.roster').getByText('Алёна Примерова', { exact: true })
@@ -316,17 +505,37 @@ async function exercise(page) {
   await page.locator('.view-tabs').getByText('Telegram', { exact: true }).click()
   await page.locator('svg').filter({ hasText: 'QR-код для входа в Telegram' }).waitFor()
   assert.equal(await page.getByLabel('API ID').count(), 0)
-  assert.deepEqual(await page.evaluate(() => [window.fixture.logins, window.fixture.setups]), [2, 1])
+  assert.deepEqual(
+    await page.evaluate(() => [window.fixture.logins, window.fixture.setups]),
+    [2, 1],
+  )
   await click('Изменить параметры приложения')
   await click('Сбросить параметры')
+  await button('Войти по QR-коду').waitFor()
+  assert.equal(await page.getByLabel('API ID').count(), 0)
+  await click('Подключить через API')
   await page.getByLabel('API ID').waitFor()
   assert.equal(await page.getByLabel('API Hash').inputValue(), '')
   assert.equal((await contacts()).length, 3)
   console.log('OK: повторный вход сразу по QR, сброс параметров отдельно от контактов')
+  await page.evaluate(() => {
+    const data = window.fixture.data
+    data.contacts[0].source = 'Telegram Desktop'
+    data.desktopPosts = { [data.contacts[0].tgId]: 'post:1001:32' }
+  })
+  await click('Заблокировать')
+  await page.getByLabel('Пароль', { exact: true }).fill('fixture-vault')
+  await click('Открыть')
+  await row('Алёна Примерова').click()
+  await click('Открыть сообщение')
+  assert.deepEqual(await page.evaluate(() => window.fixture.opened), ['post:1001:32'])
+  assert.deepEqual(await page.evaluate(() => window.fixture.failures), [])
+  console.log('OK: контакт из прежней версии и сохранённая ссылка открываются')
 }
 
 const server = await preview({
   root,
+  build: { outDir },
   configFile: false,
   envFile: false,
   logLevel: 'error',
@@ -336,7 +545,10 @@ let browser
 try {
   const origin = 'http://127.0.0.1:' + server.httpServer.address().port
   browser = await chromium.launch({ executablePath, headless: true })
-  const page = await browser.newPage({ viewport: { width: 1080, height: 820 }, serviceWorkers: 'block' })
+  const page = await browser.newPage({
+    viewport: { width: 1080, height: 820 },
+    serviceWorkers: 'block',
+  })
   page.setDefaultTimeout(12000)
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
@@ -345,7 +557,7 @@ try {
     errors.push('Внешний запрос в автономном тесте')
     return route.abort()
   })
-  await page.addInitScript(installBridge)
+  await page.addInitScript(installBridge, version)
   await page.goto(origin)
   try {
     await exercise(page)
@@ -354,13 +566,21 @@ try {
     await page.getByRole('button', { name: 'Открыть', exact: true }).click()
     await page.getByRole('button', { name: 'Настройки' }).click()
     await page.getByRole('button', { name: /^Обновления/ }).click()
+    await page
+      .getByRole('dialog', { name: 'Обновления', exact: true })
+      .getByText('Contact ' + version, { exact: true })
+      .waitFor()
     assert.equal(await page.evaluate(() => window.fixture.updateChecks), 0)
     await page.getByRole('button', { name: 'Проверить сейчас' }).click()
     await page.getByText('У вас последняя версия').waitFor()
     assert.equal(await page.evaluate(() => window.fixture.updateChecks), 1)
     console.log('OK: отключённая автопроверка и проверка вручную')
+    await page.getByRole('button', { name: 'Закрыть', exact: true }).click()
+    await exerciseWeb(page)
     assert.deepEqual(errors, [])
   } catch (error) {
+    if (process.env.CONTACT_TEST_SCREENS)
+      await page.screenshot({ path: join(process.env.CONTACT_TEST_SCREENS, 'failure.png') })
     console.error('Ошибки страницы:', errors, await page.locator('.error').allTextContents())
     throw error
   }
