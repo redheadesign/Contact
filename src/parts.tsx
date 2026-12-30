@@ -110,7 +110,7 @@ export function ContactName({
   )
 }
 
-export function Portrait({ c, big = false }: { c: Contact; big?: boolean }) {
+export function Portrait({ c, big = false }: { c: Pick<Contact, 'name' | 'avatar'>; big?: boolean }) {
   const index = (c.name.codePointAt(0) || 0) % 6
   return (
     <Avatar aria-hidden size={big ? 'lg' : 'md'} className={'a' + index + (big ? ' big' : '')}>
@@ -356,13 +356,15 @@ export function ProfilePane({
   refresh,
   save,
   warning,
+  openPost,
 }: {
   c: Contact
   demo: boolean
   saved: boolean
   edit: () => void
   remove: () => void
-  refresh: () => Promise<void>
+  refresh?: () => Promise<void>
+  openPost?: () => void
   save: () => void
   warning?: string
 }) {
@@ -380,6 +382,11 @@ export function ProfilePane({
         </h2>
         <span className="muted">{[c.role, c.company].filter(Boolean).join(' · ')}</span>
         {c.telegram && <Jump demo={demo} value={c.telegram} />}
+        {openPost && (
+          <Button variant="ghost" className="link" onPress={openPost}>
+            Открыть сообщение <ArrowUpRight size={14} />
+          </Button>
+        )}
       </div>
       {warning && <p className="error">{warning}</p>}
       {c.bio && (
@@ -436,7 +443,7 @@ export function ProfilePane({
             >
               <Trash2 size={18} />
             </Button>
-            {c.tgId && (
+            {c.tgId && refresh && (
               <Button
                 variant="secondary"
                 className="secondary"

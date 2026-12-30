@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod desktop_export;
 mod mcp;
 mod telegram;
 mod tg_app;
@@ -213,9 +214,49 @@ async fn choose_folder(session: State<'_, Session>) -> Reply<Option<PathBuf>> {
         .await
         .map(|p| p.path().to_owned()))
 }
+// The webview never supplies a URL or command to the OS. The only variable
+// components of a message link are the two bounded MTProto identifiers.
+fn message_url(value: &str) -> Option<String> {
+    let (channel, post) = value.split_once(':')?;
+    let valid = |s: &str, max: u64| {
+        s.len() <= 16
+            && !s.starts_with('0')
+            && s.bytes().all(|c| c.is_ascii_digit())
+            && s.parse::<u64>().is_ok_and(|n| n > 0 && n <= max)
+    };
+    if !valid(channel, (1 << 52) - 1) || !valid(post, i32::MAX as u64) {
+        return None;
+    }
+    Some(format!("tg://privatepost?channel={channel}&post={post}"))
+}
+
+#[test]
+fn desktop_links_accept_only_positive_numeric_identifiers() {
+    assert_eq!(
+        message_url("1234567890:42").as_deref(),
+        Some("tg://privatepost?channel=1234567890&post=42")
+    );
+    for bad in [
+        "0:2",
+        "-1001:2",
+        "1:0",
+        "1:+4",
+        "1:1:2",
+        "1:2&x=3",
+        "1:2147483648",
+        "file:///x",
+    ] {
+        assert_eq!(message_url(bad), None);
+    }
+}
+
 #[tauri::command]
 async fn link(target: String) -> Reply<()> {
-    let url = if target == "api" {
+    let url = if target == "desktop" {
+        "tg://settings".to_owned()
+    } else if let Some(value) = target.strip_prefix("post:") {
+        message_url(value).ok_or("Недопустимая ссылка на сообщение.")?
+    } else if target == "api" {
         "https://my.telegram.org/apps".to_owned()
     } else if target == "terms" {
         "https://telegram.org/tos/content-licensing".to_owned()
@@ -370,6 +411,7 @@ fn main() {
             store_lock,
             transfer,
             choose_folder,
+            desktop_export::desktop_export,
             link,
             queue_poll,
             queue_cancel,

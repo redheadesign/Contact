@@ -208,12 +208,13 @@ export function Directory({
 }
 
 type ChatProps = {
+  fromFile: () => void
   open: (p: Hit, g: Group) => void
   save: (batch: Contact[]) => void
   notify: (s: string) => void
   logout: () => void
 }
-export function Chats({ open, save, notify, logout }: ChatProps) {
+export function Chats({ open, save, notify, logout, fromFile }: ChatProps) {
   const [groups, groupsSet] = useState<Group[]>([]),
     [group, choose] = useState(''),
     [term, termSet] = useState('')
@@ -269,9 +270,14 @@ export function Chats({ open, save, notify, logout }: ChatProps) {
     <>
       <header className="line">
         <h1>Telegram</h1>
-        <Button variant="ghost" className="link" onPress={logout}>
-          Отключить
-        </Button>
+        <div className="line">
+          <Button variant="ghost" className="link" onPress={fromFile}>
+            Из файла
+          </Button>
+          <Button variant="ghost" className="link" onPress={logout}>
+            Отключить
+          </Button>
+        </div>
       </header>
       {!picked ? (
         <>

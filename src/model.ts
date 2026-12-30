@@ -19,6 +19,7 @@ export interface Data {
   contacts: Contact[]
   deleted: Record<string, string>
   companyLogos?: Record<string, string>
+  desktopPosts?: Record<string, string>
   exportDir?: string
   mcp?: boolean
 }

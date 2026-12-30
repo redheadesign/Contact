@@ -36,6 +36,7 @@ import {
 import { reason, tg, type Hit } from './api'
 import { TransferDialog } from './TransferDialog'
 import { Telegram } from './Telegram'
+import { DesktopSource, type DesktopSelection } from './DesktopSource'
 import { Directory, Chats } from './Directory'
 import { Modal, Option, PasswordForm, Editor, ProfilePane, FilterForm, filterText } from './parts'
 import { validateTransfer } from './transfer'
@@ -77,6 +78,8 @@ export function Desk(props: {
 }) {
   const updates = useUpdates(props.updates)
   const [configured, configure] = useState(!!props.telegramConfigured)
+  const [desktop, showDesktop] = useState(!props.telegramConfigured)
+  const [posts, stagePosts] = useState<DesktopSelection['posts']>()
   const [db, write] = useState(props.data),
     [hasPass, protect] = useState(props.protected)
   const [demo, simulate] = useState(!native),
@@ -105,6 +108,15 @@ export function Desk(props: {
       return
     }
     validateTransfer({ version: 1, contacts: next.contacts })
+    if (next.desktopPosts && next.contacts !== data.contacts) {
+      const active = new Set(next.contacts.map((c) => c.tgId))
+      next = {
+        ...next,
+        desktopPosts: Object.fromEntries(
+          Object.entries(next.desktopPosts).filter(([id]) => active.has(id)),
+        ),
+      }
+    }
     await invoke('store_save', { data: next, backup })
     write(next)
   }
@@ -118,6 +130,7 @@ export function Desk(props: {
     open(undefined)
     fail('')
     prepare([])
+    stagePosts(undefined)
     allow(false)
     allowExport(false)
     warning('')
@@ -203,7 +216,10 @@ export function Desk(props: {
       notify('Подключение доступно в приложении Contact.')
       return
     }
-    if (t === 'tg') simulate(false)
+    if (t === 'tg') {
+      simulate(false)
+      showDesktop(!configured && !ready)
+    }
     go(t)
     filter({})
     close()
@@ -244,6 +260,7 @@ export function Desk(props: {
   }
   const selectedId = current.id
   const saved = data.contacts.some((c) => c.id === selectedId)
+  const post = (posts ?? data.desktopPosts)?.[current.tgId]
   const fromChat = async (p: Hit, g: Group) => {
     const gen = ++opening.current
     open('loading')
@@ -421,15 +438,36 @@ export function Desk(props: {
                 open('json')
               }}
             />
+          ) : desktop ? (
+            <DesktopSource
+              contacts={db.contacts}
+              connected={ready}
+              direct={() => showDesktop(false)}
+              preview={({ cards, posts }) => {
+                stagePosts(posts)
+                localContact(cards[0])
+              }}
+              save={({ cards, posts }) => {
+                stagePosts(posts)
+                saveSelection(cards)
+              }}
+            />
           ) : ready ? (
             <Chats
+              fromFile={() => showDesktop(true)}
               open={(p, g) => void fromChat(p, g)}
               save={saveSelection}
               notify={notify}
               logout={() => open('logout')}
             />
           ) : (
-            <Telegram configured={configured} configure={configure} ready={online} notify={notify} />
+            <Telegram
+              configured={configured}
+              configure={configure}
+              ready={online}
+              notify={notify}
+              fromFile={() => showDesktop(true)}
+            />
           )}
           {!modal && msg && <p className="error">{msg}</p>}
         </div>
@@ -444,7 +482,17 @@ export function Desk(props: {
                 warning={warn}
                 edit={() => open('edit')}
                 remove={() => open('delete')}
-                refresh={refresh}
+                refresh={
+                  !configured && !ready && current.source === 'Telegram Desktop' ? undefined : refresh
+                }
+                openPost={
+                  post && /^post:[1-9]\d{0,15}:[1-9]\d{0,9}$/.test(post)
+                    ? () =>
+                        void invoke('link', { target: post }).catch(() =>
+                          fail('Не удалось открыть сообщение в Telegram Desktop.'),
+                        )
+                    : undefined
+                }
                 save={() => saveSelection([current])}
               />
             )}
@@ -519,10 +567,22 @@ export function Desk(props: {
             {modal === 'save' && (
               <div className="stack">
                 <p>{batch.length === 1 ? batch[0].name : 'Выбрано контактов · ' + batch.length}</p>
-                <p className="muted">
-                  Сохранятся видимые поля и название чата. История сообщений останется в Telegram. Для
-                  контактов из списка нажмите «Обновить» в карточке, чтобы запросить описание и канал.
-                </p>
+                {posts ? (
+                  <p className="muted">
+                    Сохранятся имя, ID, группа и доступная ссылка на сообщение. Текст переписки останется
+                    в файле. Карточки с тем же ID сохранят свои поля.
+                  </p>
+                ) : (
+                  <p className="muted">
+                    Сохранятся видимые поля и название чата. История сообщений останется в Telegram. Для
+                    контактов из списка нажмите «Обновить» в карточке, чтобы запросить описание и канал.
+                  </p>
+                )}
+                {batch.some((c) => data.deleted[keyFor(c)]) && (
+                  <p className="muted">
+                    Среди выбранных есть удалённые контакты. При сохранении они вернутся в картотеку.
+                  </p>
+                )}
                 <CheckField isSelected={permit} onChange={(selected) => allow(selected)}>
                   У меня есть разрешение сохранить эти сведения.
                 </CheckField>
@@ -547,6 +607,7 @@ export function Desk(props: {
                       batch.map((c) => ({ ...c, exportable: outbound })),
                     )
                     const added = next.contacts.length - data.contacts.length
+                    if (posts) next.desktopPosts = { ...data.desktopPosts, ...posts }
                     void task(
                       () => save(next),
                       () => {

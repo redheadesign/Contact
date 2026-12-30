@@ -7,6 +7,7 @@ import { tg, reason } from './api'
 import { readTelegramPair } from './telegramSetup'
 
 type Props = {
+  fromFile: () => void
   configured: boolean
   configure: (value: boolean) => void
   ready: (value: boolean) => void
@@ -18,7 +19,7 @@ type Session = {
   hint?: string
 }
 
-export function Telegram({ configured, configure, ready, notify }: Props) {
+export function Telegram({ configured, configure, ready, notify, fromFile }: Props) {
   const [apiId, setId] = useState('')
   const [apiHash, setHash] = useState('')
   const [password, setPassword] = useState('')
@@ -139,7 +140,7 @@ export function Telegram({ configured, configure, ready, notify }: Props) {
         </>
       ) : !configured ? (
         <>
-          <h2>Подключить Telegram</h2>
+          <h2>Вход по QR-коду</h2>
           <p className="muted">
             Настройка один раз на этом компьютере. Скопируйте обе строки с ключами и вставьте в любое
             поле.
@@ -243,6 +244,11 @@ export function Telegram({ configured, configure, ready, notify }: Props) {
         <p className="error" role="alert">
           {error}
         </p>
+      )}
+      {!reset && !busy && (
+        <Button type="button" className="link" variant="ghost" onPress={fromFile}>
+          Из файла Telegram Desktop
+        </Button>
       )}
       {configured && !reset && !busy && session.state !== 'loading' && (
         <Button

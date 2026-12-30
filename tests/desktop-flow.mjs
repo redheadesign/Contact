@@ -187,6 +187,7 @@ async function exercise(page) {
   await click('Закрыть')
   console.log('OK: обновление, отложенная установка, отказ при неверной подписи')
   await click('Подключить Telegram')
+  await click('Войти по QR-коду')
   await page.getByLabel('API ID').evaluate((input) => {
     const clipboardData = new DataTransfer()
     clipboardData.setData('text/plain', 'App api_id:\n42\nApp api_hash:\n' + '0'.repeat(32))
