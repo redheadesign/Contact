@@ -107,7 +107,10 @@ pub fn handle(app: &AppHandle, event: RunEvent) {
         }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => show(app),
-        RunEvent::Exit => crate::telegram::shutdown(),
+        RunEvent::Exit => {
+            app.state::<crate::assistant::Assistant>().cancel();
+            crate::telegram::shutdown();
+        }
         _ => {}
     }
 }

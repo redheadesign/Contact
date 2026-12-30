@@ -1,0 +1,141 @@
+.codex-chat {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 158px);
+  min-height: 184px;
+  min-width: 0;
+  gap: 10px;
+}
+.codex-chat .codex-toolbar,
+.codex-fallback {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+}
+.codex-intent {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.codex-toolbar .icon {
+  margin-left: auto;
+  min-width: 31px;
+  width: 31px;
+  height: 31px;
+}
+.codex-fallback .link {
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.codex-results {
+  margin: -4px;
+  padding: 4px;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.codex-chat .codex-example,
+.codex-turn .codex-question {
+  font-size: 14px;
+  line-height: 1.4;
+  padding: 11px 15px;
+  white-space: pre-wrap;
+  text-align: left;
+  height: auto;
+  border-radius: 17px;
+  color: var(--ink);
+  background: var(--soft);
+}
+.codex-chat .codex-example {
+  width: 100%;
+  justify-content: space-between;
+  gap: 12px;
+}
+.codex-example svg { color: var(--accent); }
+.codex-turn {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.codex-turn .codex-question {
+  justify-self: end;
+  max-width: 92%;
+  border-bottom-right-radius: 5px;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--accent) 12%, var(--paper));
+}
+.codex-count {
+  margin: 14px 0 6px;
+  font-weight: 650;
+  letter-spacing: -.025em;
+}
+.codex-results h3 {
+  margin: 12px 0 4px;
+  font-size: 13px;
+  font-weight: 540;
+  color: var(--sub);
+}
+.codex-chat .codex-result {
+  width: 100%;
+  height: auto;
+  min-height: 56px;
+  padding: 8px;
+  gap: 10px;
+  justify-content: flex-start;
+  color: var(--ink);
+  border-radius: 14px;
+  font-size: 14px;
+  font-weight: 590;
+}
+.codex-result:is(:hover, [data-hovered]) {
+  background: var(--soft);
+  opacity: 1;
+}
+.codex-chat .codex-result > svg { color: var(--sub); }
+.codex-chat small {
+  font-weight: normal;
+  color: color-mix(in srgb, var(--sub) 82%, var(--ink));
+  font-size: 12px;
+  line-height: 1.4;
+}
+.codex-chat .codex-composer {
+  display: flex;
+  flex-shrink: 0;
+  align-items: flex-end;
+  flex-direction: row;
+  gap: 6px;
+  padding: 11px;
+  border-radius: 19px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+}
+.codex-composer:focus-within { border-color: var(--accent); }
+.codex-composer textarea {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  border: none;
+  resize: none;
+  min-height: 44px;
+  max-height: 116px;
+  field-sizing: content;
+  font-size: 14px;
+  line-height: 1.45;
+  padding: 2px 3px;
+  outline: none;
+  box-shadow: none;
+  color: var(--ink);
+  background: transparent;
+}
+.codex-composer textarea::placeholder { color: var(--sub); }
+.codex-composer .icon { width: 36px; min-width: 36px; height: 36px; }
+#codex-privacy {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 0 2px;
+}
+#codex-privacy svg { margin-top: 2px; }

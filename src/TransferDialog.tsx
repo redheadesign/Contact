@@ -5,6 +5,7 @@ import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { fields, keyFor, type Contact, type Data } from './model'
 import { ContactName } from './parts'
 import { combine, validateTransfer } from './transfer'
+import { collections } from './review'
 
 interface Props {
   data: Data
@@ -107,14 +108,18 @@ export function TransferDialog({ data, save, close, notify, mode }: Props) {
   const preview = useMemo(() => {
     if (!incoming) return null
     try {
-      const result = combine(data.contacts, incoming, data.deleted, choice, restore, preferIncoming)
+      // The local archive stays outside a portable database, including on replacement.
+      const { active, archived } = collections(data)
+      const hidden = new Set(archived.map(keyFor))
+      const visible = incoming.filter(card => !hidden.has(keyFor(card)))
+      const result = combine(active, visible, data.deleted, choice, restore, preferIncoming)
       const keys = new Set(result.contacts.map(keyFor))
-      const missing = result.removed ? data.contacts.filter((c) => !keys.has(keyFor(c))) : []
-      return { result, missing }
+      const missing = result.removed ? active.filter((c) => !keys.has(keyFor(c))) : []
+      return { result, missing, skipped: incoming.length - visible.length }
     } catch (e) {
       return { error: message(e) }
     }
-  }, [incoming, data.contacts, data.deleted, choice, restore, preferIncoming])
+  }, [incoming, data, choice, restore, preferIncoming])
 
   async function selectFile(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -154,7 +159,7 @@ export function TransferDialog({ data, save, close, notify, mode }: Props) {
     setBusy(true)
     setError('')
     try {
-      await save({ ...data, contacts, deleted }, true)
+      await save({ ...data, contacts: [...contacts, ...collections(data).archived], deleted }, true)
       close()
       notify('Картотека обновлена.')
     } catch (e) {
@@ -170,7 +175,7 @@ export function TransferDialog({ data, save, close, notify, mode }: Props) {
         <p className="muted">
           {importing
             ? 'Перед импортом вы увидите изменения.'
-            : 'В файле будут только контакты. Сохраните пароль отдельно.'}
+            : 'В файл войдут контакты без архива. Сохраните пароль отдельно.'}
         </p>
         <Label>
           Пароль файла
@@ -227,6 +232,7 @@ export function TransferDialog({ data, save, close, notify, mode }: Props) {
       </div>
       {result && (
         <>
+          {!!preview.skipped && <p className="muted">Уже в архиве · {preview.skipped}. Эти контакты останутся скрытыми.</p>}
           <div
             aria-live="polite"
             style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}

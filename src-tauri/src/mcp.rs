@@ -500,7 +500,8 @@ pub async fn approve(dir: &Path, id: &str, data: &Value, report: &Value) -> Resu
         return Err("Время запроса истекло.".into());
     }
     let bytes = serde_json::to_vec(report).map_err(|_| QUEUE_ERROR)?;
-    if checked(&bytes).is_none_or(|s| Some(s.total) != data["contacts"].as_array().map(Vec::len)) {
+    let count = crate::active_contacts(data)?.count();
+    if checked(&bytes).is_none_or(|s| s.total != count) {
         return Err("Сводка изменилась или содержит недопустимые поля.".into());
     }
     let base = queue(dir)?.join(id);

@@ -27,6 +27,8 @@ import {
   examples,
   fromProfile,
   keyFor,
+  profileMissing,
+  type ArchiveReason,
   type Contact,
   type Data,
   type Filters,
@@ -43,11 +45,14 @@ import { Updates, useUpdates, type UpdatesInfo } from './Updates'
 import { Navbar, Segment } from '#contact-list'
 import { CompanyLogos, type LogoChange } from './CompanyLogo'
 import { companyKey, companyLogoKey } from './companies'
-import { indexContacts, matchesIndexed } from './insights'
+import { analyzeContact, indexContacts, matchesIndexed } from './insights'
 import { Analysis, report } from './Analysis'
 import { WebImport } from './WebImport'
 import { LocalPhotos } from './parts'
 import { collectPhotos } from './photos'
+import { ArchiveList } from './Archive'
+import { analyzeAll, collections, moveCard, pruneReviews, status, type ReviewCounts } from './review'
+import { CodexChat, type Conversation } from './CodexChat'
 
 const titles = {
   settings: 'Настройки',
@@ -66,6 +71,9 @@ const titles = {
   json: 'Выгрузка JSON',
   approve: 'Запрос через MCP',
   analysis: 'Разбор контактов',
+  processing: 'Анализ контактов',
+  archive: 'Архив',
+  assistant: 'Спросить Codex',
   shareSummary: 'Сводка для ассистента',
   refresh: 'Обновление профиля',
   loading: 'Профиль Telegram',
@@ -89,11 +97,15 @@ export function Desk(props: {
   const [demo, simulate] = useState(!native),
     [sample, simulateWrite] = useState<Data>(() => ({ contacts: examples(), deleted: {} }))
   const data = demo ? sample : db
-  const index = useMemo(() => indexContacts(data.contacts), [data.contacts])
+  const { active, archived } = useMemo(() => collections(data), [data.contacts, data.reviews])
+  const index = useMemo(() => indexContacts(active), [active])
+  const [dialogue, setDialogue] = useState<Conversation>([])
+  const [summary, setSummary] = useState<ReviewCounts>()
+  const backTo = useRef<'assistant' | 'archive' | undefined>(undefined)
   const counts = useMemo(() => report(index), [index])
   const [pictures, setPictures] = useState<{target?: string}>()
-  const totalTg = data.contacts.filter(c => c.tgId).length
-  const photoCount = Object.keys(data.avatars || {}).length
+  const totalTg = active.filter(c => c.tgId).length
+  const photoCount = active.filter(c => c.tgId && data.avatars?.[c.tgId]).length
   const search = (c: Contact, f: Filters) => matchesIndexed(c, f, index.byId.get(c.id)!)
   const [tab, go] = useState<'contacts' | 'tg'>('contacts'),
     [ready, online] = useState(false)
@@ -119,6 +131,7 @@ export function Desk(props: {
       return
     }
     validateTransfer({ version: 1, contacts: next.contacts })
+    if (next.reviews && next.contacts !== data.contacts) next = pruneReviews(next)
     if (next.avatars && next.contacts !== data.contacts)
       next = { ...next, avatars: collectPhotos(next).avatars }
     if (next.desktopPosts && next.contacts !== data.contacts) {
@@ -140,7 +153,8 @@ export function Desk(props: {
       ask(undefined)
     }
     opening.current++
-    open(undefined)
+    open(modal === 'profile' ? backTo.current : undefined)
+    backTo.current = undefined
     fail('')
     prepare([])
     allow(false)
@@ -242,10 +256,30 @@ export function Desk(props: {
     filter({})
     close()
   }
-  function localContact(c: Contact) {
+  function localContact(c: Contact, origin?: 'assistant' | 'archive') {
+    backTo.current = origin
     view(c)
     warning('')
     open('profile')
+  }
+  function move(c: Contact, reason?: ArchiveReason) {
+    void task(() => save(moveCard(data, c, reason)), () => {
+      if (modal === 'profile') close()
+      notify(reason ? 'Контакт в архиве' : 'Контакт возвращён в картотеку')
+    })
+  }
+  function runAnalysis() {
+    notify('')
+    open('processing')
+    void task(async () => {
+      await new Promise(resolve => setTimeout(resolve, 40))
+      const { next, counts } = analyzeAll(data)
+      await save(next)
+      setSummary(counts)
+    }, () => {
+      filter({})
+      open('analysis')
+    })
   }
   async function edit(c: Contact, logo?: LogoChange) {
     const contacts = data.contacts.some((x) => x.id === c.id)
@@ -349,8 +383,8 @@ export function Desk(props: {
       fail(reason(e))
     }
   }
-  const exportsFor = request ? data.contacts.filter((c) => search(c, request.filters)) : batch
-  const allowed = exportsFor.filter((c) => c.exportable)
+  const exportsFor = request ? active.filter((c) => search(c, request.filters)) : batch
+  const allowed = exportsFor.filter((c) => c.exportable && !data.reviews?.[keyFor(c)]?.archived)
   async function folder() {
     const path = await invoke<string | null>('choose_folder')
     if (path) await save({ ...db, exportDir: path })
@@ -464,9 +498,14 @@ export function Desk(props: {
             <Directory
               key={windowKey}
               index={index}
-              inspect={() => { notify(''); open('analysis') }}
+              inspect={() => { notify(''); setSummary(undefined); open('analysis') }}
+              askCodex={() => { notify(''); open('assistant') }}
+              analyze={runAnalysis}
+              archive={() => { notify(''); open('archive') }}
+              archiveSize={archived.length}
+              status={c => status(c, index.byId.get(c.id)!, data.reviews?.[keyFor(c)])}
               fetchPhotos={!demo && totalTg && !photoCount ? () => startPhotos() : undefined}
-              contacts={data.contacts}
+              contacts={active}
               filters={filters}
               setFilters={filter}
               select={localContact}
@@ -485,7 +524,7 @@ export function Desk(props: {
             />
           ) : pictures ? (
             <WebImport
-              contacts={data.contacts}
+              contacts={active}
               photoMode={{
                 ...pictures, avatars: data.avatars, close: list,
                 commit: async (avatars, count) => {
@@ -520,9 +559,17 @@ export function Desk(props: {
           {!modal && msg && <p className="error">{msg}</p>}
         </div>
         {modal && (
-          <Modal key={modal} title={titles[modal]} close={close} wide={modal === 'import'}>
+          <Modal key={modal} title={titles[modal]} close={close}
+            wide={modal === 'import' || modal === 'assistant' || modal === 'archive'}>
+            {modal === 'processing' && !msg && <p className="muted" role="status">Проверяем сохранённые карточки…</p>}
+            {modal === 'assistant' && <CodexChat contacts={active} index={index} history={dialogue}
+              change={setDialogue} select={c => localContact(c, 'assistant')} />}
+            {modal === 'archive' && <ArchiveList cards={archived} reviews={data.reviews || {}}
+              select={c => localContact(c, 'archive')} restore={c => move(c)} busy={busy} />}
             {modal === 'loading' && <p className="muted">Получаем сведения профиля…</p>}
             {modal === 'analysis' && <Analysis index={index} photos={photoCount} total={totalTg}
+              summary={summary} archive={() => open('archive')} missing={active.filter(profileMissing).length}
+              assistant={() => open('assistant')}
               refresh={!demo && totalTg ? () => startPhotos() : undefined}
               choose={f => { filter(f); close() }} />}
             {modal === 'profile' && (
@@ -530,7 +577,9 @@ export function Desk(props: {
                 c={current}
                 demo={demo}
                 saved={saved}
-                insight={saved && !demo ? index.byId.get(current.id) : undefined}
+                insight={saved && !demo ? index.byId.get(current.id) ?? analyzeContact(current) : undefined}
+                review={data.reviews?.[keyFor(current)]}
+                move={saved && !demo ? reason => move(current, reason) : undefined}
                 confirmCompany={name => {
                   const confirmed = { ...current, company: name, updatedAt:clock(),
                     manual: [...new Set([...current.manual, 'company'])] }
@@ -540,7 +589,7 @@ export function Desk(props: {
                 warning={warn}
                 edit={() => open('edit')}
                 remove={() => open('delete')}
-                refresh={refresh}
+                refresh={data.reviews?.[keyFor(current)]?.archived ? undefined : refresh}
                 photosOnly={current.source === 'Telegram Web' && !ready && !configured}
                 openPost={
                   post && /^post:[1-9]\d{0,15}:[1-9]\d{0,9}$/.test(post)
@@ -557,11 +606,11 @@ export function Desk(props: {
             {modal === 'filters' && (
               <FilterForm
                 start={filters}
-                contacts={data.contacts.map(c => {
+                contacts={active.map(c => {
                   const insight = index.byId.get(c.id)!
                   return {...c, company: insight.company, role: insight.role}
                 })}
-                count={(f) => data.contacts.filter((c) => search(c, f)).length}
+                count={(f) => active.filter((c) => search(c, f)).length}
                 apply={(f) => {
                   filter({ ...f, query: filters.query })
                   close()

@@ -18,6 +18,7 @@ export type Contact = {
 export interface Data {
   contacts: Contact[]
   deleted: Record<string, string>
+  reviews?: Record<string, Review>
   companyLogos?: Record<string, string>
   // Kept only in this device's encrypted vault. Never part of a portable card.
   avatars?: Record<string, string>
@@ -25,8 +26,15 @@ export interface Data {
   exportDir?: string
   mcp?: boolean
 }
+export type ArchiveReason = 'manual' | 'personal' | 'empty' | 'deleted'
+export type Review = {
+  analyzedAt?: string
+  archived?: ArchiveReason
+  archivedAt?: string
+  keep?: boolean
+}
 export type Filters = {
-  insight?: 'review' | 'unknown'
+  insight?: 'review' | 'unknown' | 'missing'
   query?: string
   role?: string
   company?: string
@@ -63,6 +71,8 @@ export const empty = (): Contact => ({
   exportable: true,
 })
 export const keyFor = (c: Contact) => (c.tgId ? 'tg:' + c.tgId : c.id)
+export const profileMissing = (c: Contact) => c.channelSource === 'Не проверен' ||
+  (c.source === 'Telegram Web' && !c.bio.trim() && !c.channel.trim() && !c.channelSource)
 export const clock = () => new Date().toISOString()
 export const fields = {
   name: 'Имя',

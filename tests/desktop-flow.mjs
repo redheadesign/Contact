@@ -7,6 +7,8 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 import { preview } from 'vite'
+import { exerciseBattery } from './battery-flow.mjs'
+import { exerciseAssistant } from './assistant-flow.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
@@ -34,6 +36,7 @@ function installBridge(releaseVersion) {
     cancelled: [],
     failures: [],
     pending: null,
+    questions: [],
     connected: false,
     configured: false,
     setups: 0,
@@ -120,6 +123,17 @@ function installBridge(releaseVersion) {
     async invoke(cmd, payload = {}) {
       const args = structuredClone(payload)
       switch (cmd) {
+        case 'codex_status':
+          return !state.missingCodex
+        case 'codex_ask':
+          state.questions.push(args)
+          if (state.stall) return new Promise(resolve => { state.resume = resolve })
+          return {company:'Т-Банк',role:args.previous ? 'Рекрутер' : 'Продуктовый дизайнер',
+            goal:args.previous ? 'people' : 'job', group:'', terms:[], advice:'Уточните, какая команда сейчас нанимает дизайнеров.'}
+        case 'codex_cancel':
+          state.resume?.(null)
+          state.stall = false
+          return
         case 'store_lock':
           return null
         case 'store_open':
@@ -394,6 +408,7 @@ async function exerciseInsights(page) {
   await button('Закрыть').click()
   assert.equal(await page.evaluate(()=>window.fixture.data.contacts[0].company),'Т-Банк')
   await button('Сбросить фильтры').click()
+  await exerciseBattery(page)
   await button('Разбор контактов').click()
   await dialog('Разбор контактов').getByText('Компании',{exact:true}).waitFor()
   await snapshot(page,'summary')
@@ -761,6 +776,8 @@ try {
     await exerciseWebGroups(page)
     await page.goto(origin + '/?index#manual')
     await exerciseInsights(page)
+    await page.goto(origin + '/?assistant#manual')
+    await exerciseAssistant(page, snapshot)
     assert.deepEqual(errors, [])
   } catch (error) {
     if (process.env.CONTACT_TEST_SCREENS)

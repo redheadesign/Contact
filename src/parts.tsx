@@ -13,6 +13,9 @@ import {
   Check,
   LockKeyhole,
   ChevronRight,
+  Archive,
+  Heart,
+  ArchiveRestore,
 } from 'lucide-react'
 import { invoke } from '@tauri-apps/api/core'
 import { FilterSelect } from './FilterSelect'
@@ -28,6 +31,9 @@ import {
   findChannel,
   clock,
   type Contact,
+  type ArchiveReason,
+  type Review,
+  profileMissing,
   type Filters,
 } from './model'
 
@@ -369,8 +375,12 @@ export function ProfilePane({
   insight,
   confirmCompany,
   photosOnly,
+  review,
+  move,
 }: {
   c: Contact
+  review?: Review
+  move?: (reason?: ArchiveReason) => void
   demo: boolean
   saved: boolean
   edit: () => void
@@ -478,8 +488,18 @@ export function ProfilePane({
           {c.source}
           {c.manual.length ? ' · Есть ручные правки' : ''} ·{' '}
           {new Date(c.updatedAt).toLocaleDateString('ru-RU')}
+          {review?.analyzedAt && <> · Разбор от {new Date(review.analyzedAt).toLocaleDateString('ru-RU')}</>}
         </p>
       )}
+      {move && profileMissing(c) && <small>Профиль загружен не полностью. В разбор вошли только сохранённые данные.</small>}
+      {move && <div className="review-actions">
+        {review?.archived ? (
+          <Button variant="ghost" onPress={() => move()}><ArchiveRestore size={15}/> Вернуть в картотеку</Button>
+        ) : <>
+          <Button variant="ghost" onPress={() => move('manual')}><Archive size={15}/> В архив</Button>
+          <Button variant="ghost" onPress={() => move('personal')}><Heart size={15}/> Личное · в архив</Button>
+        </>}
+      </div>}
       <div className="actions">
         {saved ? (
           <>
@@ -630,7 +650,8 @@ export function filterText(f: Filters) {
       f.role,
       f.company,
       f.conference,
-      f.insight === 'review' ? 'Проверить компанию' : f.insight === 'unknown' ? 'Без компании' : '',
+      f.insight === 'review' ? 'Проверить компанию' : f.insight === 'unknown' ? 'Без компании' :
+        f.insight === 'missing' ? 'Профиль не загружен полностью' : '',
       f.hasChannel == null ? '' : f.hasChannel ? 'С каналом' : 'Канал не указан',
       f.minCompleteness ? 'От ' + f.minCompleteness + ' из 5' : '',
     ]

@@ -1,5 +1,5 @@
 import { canonicalCompany, companyBrand, companySearchTerms } from './companies'
-import { identify, matches, normalize, type Contact, type Filters } from './model'
+import { identify, matches, normalize, profileMissing, type Contact, type Filters } from './model'
 
 export { canonicalCompany }
 
@@ -157,6 +157,9 @@ export function analyzeContact(c: Contact): Insight {
     return answer('low', 'Проверьте компанию, ранее найденную в описании.', '', saved)
   const hint = fromUsername(c.telegram)
   if (hint) return answer('low', 'Сходство с ником требует проверки.', '', hint)
+  // A channel is a weak lead only. Publishing about a bank is not a job claim.
+  const channelHint = c.channel.startsWith('@') ? '' : labelCompany(c.channel.trim())
+  if (channelHint) return answer('low', 'Компания упомянута в названии канала. Место работы не подтверждено.', '', channelHint)
   return answer('unknown', c.conferences.length
     ? 'Участие в чате не подтверждает место работы.'
     : 'В карточке нет сведений о компании.')
@@ -204,6 +207,7 @@ export function matchesIndexed(c: Contact, f: Filters, insight: Insight) {
   const { company, role, insight: mode, query, ...raw } = f
   if (mode === 'review' && !insight.review) return false
   if (mode === 'unknown' && insight.confidence !== 'unknown') return false
+  if (mode === 'missing' && !profileMissing(c)) return false
   if (company && normalize(canonicalCompany(company)) !== normalize(insight.company)) return false
   if (role && normalize(role) !== normalize(insight.role)) return false
   // The battery and channel flags describe only the original saved fields.

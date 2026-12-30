@@ -1,11 +1,12 @@
 import { Button, Input } from '@heroui/react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ListView, EmptyState } from '#contact-list'
 import { Illustration } from './Illustration'
-import { Search, SlidersHorizontal, X, Plus, Send } from 'lucide-react'
+import { Archive, ScanSearch, Search, SlidersHorizontal, X, Plus, Send, Sparkles } from 'lucide-react'
 import { type Contact, type Filters } from './model'
 import { matchesIndexed, type ContactIndex } from './insights'
 import { QuickFilters } from './Analysis'
+import { BatterySort, orderByBattery, type BatteryOrder } from './BatterySort'
 import { Battery, ContactName, Portrait, filterText } from './parts'
 
 type Props = {
@@ -13,6 +14,11 @@ type Props = {
   filters: Filters
   setFilters: (f: Filters) => void
   select: (c: Contact) => void
+  askCodex: () => void
+  analyze: () => void
+  archive: () => void
+  archiveSize: number
+  status: (c: Contact) => string
   filter: () => void
   add: () => void
   demo: () => void
@@ -28,6 +34,11 @@ export function Directory({
   filters: f,
   setFilters: set,
   select,
+  askCodex,
+  analyze,
+  archive,
+  archiveSize,
+  status,
   filter,
   add,
   demo,
@@ -40,7 +51,11 @@ export function Directory({
 }: Props) {
   const input = useRef<HTMLInputElement>(null)
   const [size, more] = useState(100)
-  const rows = contacts.filter((c) => matchesIndexed(c, f, index.byId.get(c.id)!))
+  const [order, setOrder] = useState<BatteryOrder>('original')
+  const rows = useMemo(() => {
+    const matches = contacts.filter((c) => matchesIndexed(c, f, index.byId.get(c.id)!))
+    return orderByBattery(matches, order)
+  }, [contacts, f, index, order])
   const { query, ...other } = f
   const active = !!(
     other.insight || other.company ||
@@ -48,6 +63,19 @@ export function Directory({
     other.role ||
     other.hasChannel !== undefined ||
     other.minCompleteness
+  )
+  const archiveButton = !inDemo && (
+    <Button
+      variant="ghost"
+      className="directory-pill directory-archive"
+      aria-label="Архив"
+      aria-description={`Контактов в архиве — ${archiveSize}`}
+      onPress={archive}
+    >
+      <Archive size={16} aria-hidden />
+      <span>Архив</span>
+      <b title={`Архив · ${archiveSize}`}>{archiveSize.toLocaleString('ru-RU')}</b>
+    </Button>
   )
   useEffect(() => {
     const shortcut = (e: KeyboardEvent) => {
@@ -61,8 +89,22 @@ export function Directory({
   }, [])
   return (
     <>
-      <header className="line">
+      <header className="line directory-header">
         <h1>Контакты</h1>
+        {!inDemo && (
+          <div className="directory-actions">
+            <Button variant="ghost" className="directory-pill ask-codex" onPress={askCodex}>
+              <Sparkles size={17} aria-hidden />
+              Спросить Codex
+            </Button>
+            {contacts.length ? (
+              <Button variant="ghost" className="directory-pill" onPress={analyze}>
+                <ScanSearch size={17} aria-hidden />
+                Проанализировать всё
+              </Button>
+            ) : archiveButton}
+          </div>
+        )}
         <Button
           variant="ghost"
           isIconOnly
@@ -75,7 +117,7 @@ export function Directory({
       </header>
       {!!contacts.length && (
         <>
-          <div className="bar">
+          <div className="bar directory-bar">
             <div className="search">
               <Search size={18} />
               <Input
@@ -96,6 +138,7 @@ export function Directory({
                 </Button>
               )}
             </div>
+            <BatterySort order={order} onChange={setOrder} />
             <Button
               variant="ghost"
               className={'icon ' + (active ? 'active' : 'white')}
@@ -105,6 +148,7 @@ export function Directory({
             >
               <SlidersHorizontal size={19} />
             </Button>
+            {archiveButton}
           </div>
           {!inDemo && <QuickFilters index={index} filters={f} choose={set} inspect={inspect} />}
           {!inDemo && fetchPhotos && !active && !query && (
@@ -187,6 +231,7 @@ export function Directory({
                     </div>
                   </ListView.ItemContent>
                   <ListView.ItemAction>
+                    {!inDemo && <span className="directory-status">{status(c)}</span>}
                     <Battery c={c} />
                   </ListView.ItemAction>
                 </ListView.Item>

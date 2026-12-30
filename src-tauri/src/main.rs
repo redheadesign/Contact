@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod assistant;
 mod mcp;
 mod telegram;
 mod tg_app;
@@ -133,6 +134,7 @@ async fn store_lock(app: tauri::AppHandle, session: State<'_, Session>) -> Reply
         return Err("Сначала задайте пароль.".into());
     }
     *guard = false;
+    app.state::<assistant::Assistant>().cancel();
     drop(guard);
     if !web_login::dismiss(&app) {
         app.exit(0);
@@ -193,14 +195,12 @@ async fn transfer(session: State<'_, Session>, password: String, import: bool) -
         {
             return Err("Сохраните файл с расширением .contact".into());
         }
-        let mut doc = {
+        let doc = {
             let _guard = session.guard()?;
             vault::load()?
         };
-        let list = doc["data"]["contacts"].take();
-        if !list.is_array() {
-            return Err("Пока нет сохранённых контактов.".into());
-        }
+        let list = active_contacts(&doc["data"])?.cloned().collect::<Vec<_>>();
+        drop(doc);
         tauri::async_runtime::spawn_blocking(move || {
             let data = vault::pack(&json!({"version":1,"contacts":list}), &password)?;
             write_atomic(&path, &data, true)?;
@@ -317,18 +317,28 @@ fn nullable(value: &Value) -> Value {
         Value::Null
     }
 }
+// Archive metadata is local. Both MCP and portable exports see the active list.
+fn active_contacts(data: &Value) -> Reply<impl Iterator<Item = &Value>> {
+    let rows = data["contacts"].as_array().ok_or("Нет картотеки.")?;
+    Ok(rows.iter().filter(|row| {
+        let key = match row["tgId"].as_str().filter(|s| !s.is_empty()) {
+            Some(id) => format!("tg:{id}"),
+            None => row["id"].as_str().unwrap_or_default().to_owned(),
+        };
+        data["reviews"][&key]["archived"].is_null()
+    }))
+}
+
 // Project only the allowed fields from the authenticated local vault. The assistant
 // cannot supply record data or choose the destination of an export.
-fn project(contacts: &[Value], ids: &[String]) -> Reply<Value> {
-    let set = ids
-        .iter()
-        .map(|s| s.as_str())
-        .collect::<std::collections::HashSet<_>>();
+fn project(data: &Value, ids: &[String]) -> Reply<Value> {
+    let mut available = active_contacts(data)?
+        .filter(|c| c["exportable"] == true)
+        .filter_map(|c| Some((c["id"].as_str()?, c)))
+        .collect::<std::collections::HashMap<_, _>>();
     let mut records = Vec::new();
-    for c in contacts {
-        if !set.contains(c["id"].as_str().unwrap_or_default()) || c["exportable"] != true {
-            continue;
-        }
+    for id in ids {
+        let c = available.remove(id.as_str()).ok_or("Подборка изменилась. Повторите поиск.")?;
         let mut row = json!({});
         for k in [
             "id",
@@ -348,9 +358,6 @@ fn project(contacts: &[Value], ids: &[String]) -> Reply<Value> {
             .filter(|k| !row[**k].is_null())
             .count());
         records.push(row)
-    }
-    if records.len() != ids.len() {
-        return Err("Подборка изменилась. Повторите поиск.".into());
     }
     Ok(json!({"version":1,"contacts":records}))
 }
@@ -380,7 +387,7 @@ async fn export_json(
             chrono::Local::now().format("%Y%m%d-%H%M%S"),
             rand::random::<u32>()
         );
-        let rows = project(data["contacts"].as_array().ok_or("Нет картотеки.")?, &ids)?;
+        let rows = project(data, &ids)?;
         let bytes =
             serde_json::to_vec_pretty(&rows).map_err(|_| "Не удалось сформировать JSON.")?;
         if request
@@ -424,6 +431,9 @@ fn main() {
         queue_poll,
         queue_cancel,
         approve_analysis,
+        assistant::codex_ask,
+        assistant::codex_cancel,
+        assistant::codex_status,
         export_json,
         tg_app::telegram_configure,
         tg_app::telegram_forget,
@@ -441,6 +451,7 @@ fn main() {
         .setup(move |app| {
             updates::cleanup();
             app.manage(updates::Updater::default());
+            app.manage(assistant::Assistant::default());
             app.manage(web_members::WebAccess::default());
             vault::init(dir.clone()).map_err(std::io::Error::other)?;
             app.manage(Session {
@@ -471,10 +482,25 @@ mod tests {
     #[test]
     fn projection() {
         let input = json!({"name":"Alex","tgId":"hidden","company":"Forma","role":"CTO","source":"hidden","id":"1","exportable":true,"bio":"test","channel":"","conferences":["A"]});
-        let out = project(&[input], &["1".into()]).unwrap();
+        let out = project(&json!({"contacts":[input]}), &["1".into()]).unwrap();
         assert_eq!(out["contacts"][0]["completeness"], 4);
         assert!(!out.to_string().contains("hidden"));
         assert_eq!(out["contacts"][0]["channel"], Value::Null);
-        assert!(project(&[json!({"id":"1","exportable":false})], &["1".into()]).is_err());
+        assert!(project(&json!({"contacts":[{"id":"1","exportable":false}]}), &["1".into()]).is_err());
+    }
+
+    #[test]
+    fn archived_contacts_stay_private_and_export_follows_directory_order() {
+        let data = json!({"contacts":[
+            {"id":"a","tgId":"1","exportable":true},{"id":"b","exportable":true},
+            {"id":"c","exportable":true},{"id":"d","exportable":true}
+        ],"reviews":{"tg:1":{"archived":"personal"},"b":{"archived":"empty"},"c":{"keep":true}}});
+        assert_eq!(active_contacts(&data).unwrap().count(), 2);
+        for id in ["a", "b"] {
+            assert!(project(&data, &[id.into()]).is_err());
+        }
+        let result = project(&data, &["d".into(), "c".into()]).unwrap();
+        assert_eq!(result["contacts"][0]["id"], "d");
+        assert!(project(&data, &["c".into(), "c".into()]).is_err());
     }
 }

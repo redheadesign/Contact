@@ -1,5 +1,6 @@
 import { Button } from '@heroui/react'
-import { ChevronRight, UsersRound, BriefcaseBusiness, Building2, Camera, CircleHelp } from 'lucide-react'
+import { ChevronRight, UsersRound, BriefcaseBusiness, Building2, Camera, CircleHelp, Archive, ScanSearch, Sparkles } from 'lucide-react'
+import type { ReviewCounts } from './review'
 import { CompanyLogo } from './CompanyLogo'
 import { type ContactIndex, type Facet } from './insights'
 import { type Filters } from './model'
@@ -64,8 +65,9 @@ export function QuickFilters({ index, filters, choose, inspect }: {
   )
 }
 
-export function Analysis({ index, choose, photos, total, refresh }: {
+export function Analysis({ index, choose, photos, total, refresh, summary, archive, missing, assistant }: {
   index: ContactIndex; choose: FilterAction; photos: number; total: number; refresh?: () => void
+  summary?: ReviewCounts; archive: () => void; missing: number; assistant: () => void
 }) {
   function block(kind: Key, title: string, rows: Facet[]) {
     return !!rows.length && (
@@ -81,12 +83,25 @@ export function Analysis({ index, choose, photos, total, refresh }: {
   }
   return (
     <div className="analysis-body">
+      {summary && <div className="review-info" role="status">
+        <ScanSearch size={19} />
+        <div>
+          <b>Проверено · {number(summary.processed)}. Обновлено · {number(summary.updated)}</b>
+          <small>С компанией · {number(summary.companies)}. С должностью · {number(summary.roles)}. С каналом · {number(summary.channels)}.</small>
+          {!!summary.archived && <Button variant="ghost" className="link review-action" onPress={archive}>
+            <Archive size={15} /> Перенесено в архив · {number(summary.archived)} <ChevronRight size={14} />
+          </Button>}
+        </div>
+      </div>}
       <div className="analysis-numbers">
         <span><strong>{number(index.byId.size)}</strong>Контактов</span>
         <span><strong>{number(index.companies.length)}</strong>Компаний</span>
         <span><strong>{number(index.groups.length)}</strong>Чатов</span>
       </div>
-      {(!!index.review || !!index.unknown) && <section>
+      {(!!index.review || !!index.unknown || !!missing) && <section>
+        {!!missing && <Button variant="ghost" className="analysis-row" onPress={() => choose({insight:'missing'})}>
+          <ScanSearch size={18}/><span>Профиль загружен частично</span><b>{number(missing)}</b><ChevronRight size={15}/>
+        </Button>}
         {!!index.review && <Button variant="ghost" className="analysis-row" onPress={() => choose({insight:'review'})}>
           <CircleHelp size={18}/><span>Проверить компанию</span><b>{number(index.review)}</b><ChevronRight size={15}/>
         </Button>}
@@ -97,10 +112,13 @@ export function Analysis({ index, choose, photos, total, refresh }: {
       {block('company', 'Компании', index.companies)}
       {block('conference', 'Чаты', index.groups)}
       {block('role', 'Должности', index.roles)}
+      {!!index.byId.size && <Button variant="primary" className="primary" onPress={assistant}>
+        <Sparkles size={16}/> Спросить Codex
+      </Button>}
       {refresh && <Button variant="secondary" className="secondary analysis-photos" onPress={refresh}>
         <Camera size={17} /> Обновить фото <b>{number(photos)} из {number(total)}</b>
       </Button>}
-      <small>Разбор выполняется на устройстве по полям карточек. В карточке можно проверить основание и исправить компанию. Участие в чате учитывается отдельно.</small>
+      <small>Разбор по сохранённым полям на устройстве. В архив попадают проверенные пустые профили. Если Telegram не передал описание или канал, карточка остаётся в списке.</small>
     </div>
   )
 }
