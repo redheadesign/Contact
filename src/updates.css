@@ -1,0 +1,28 @@
+.update-pill {
+  background: var(--accent);
+  color: #fff;
+  border-radius: 20px;
+  padding: 8px 13px;
+  font-size: 13px;
+  font-weight: 550;
+}
+.version-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-block: 4px;
+}
+.version-line svg {
+  color: var(--accent);
+}
+.version-line + .error {
+  margin-top: 0;
+}
+@media (max-width: 755px) {
+  .update-pill span {
+    display: none;
+  }
+  .update-pill {
+    padding: 8px;
+  }
+}
