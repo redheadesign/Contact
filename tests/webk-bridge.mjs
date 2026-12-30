@@ -1,0 +1,84 @@
+// Exercise the exact pair of scripts sent through Tauri's synchronous
+// eval_with_callback. This entire Web K page is synthetic and stays offline.
+import { strict as assert } from 'node:assert'
+import { readFileSync } from 'node:fs'
+import { chromium } from 'playwright'
+const src = (name) => readFileSync(new URL('../src-tauri/src/webk_' + name + '.js', import.meta.url), 'utf8')
+const groups = src('groups'), roster = src('roster'), control = src('job')
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined })
+try {
+  const page = await browser.newPage({ viewport: { width: 940, height: 730 }, serviceWorkers: 'block' })
+  const errors = []
+  page.on('pageerror', e => errors.push(e.message))
+  const html = `<!doctype html><style>
+    .folders-scrollable { height: 200px; width: 300px; overflow-y: auto }
+    .chatlist-chat { display: block; height: 50px }
+    .scrollable-y { height: 190px; overflow-y: auto }
+    #column-right { position:absolute; top:0; right:0; width:280px }
+  </style><body class="has-auth-pages">
+  <div id="column-left"><div class="sidebar-slider-item active" id="chatlist-container">
+  <div id="folders-container"><div class="folders-scrollable active"><ul class="chatlist"></ul></div></div></div></div>
+  <div id="column-center"></div><div id="column-right"></div></body>`
+  await page.route('**/*', route => {
+    if (!route.request().isNavigationRequest()) {
+      errors.push('Unexpected request')
+      return route.abort()
+    }
+    return route.fulfill({ contentType: 'text/html', body: html })
+  })
+  await page.goto('https://web.telegram.org/k/')
+  const call = (action, key, group = null, doc = 'page1') => {
+    const params = JSON.stringify([action, key, doc, group])
+    const readers = action === 'start' ? groups + '\n' + (group ? roster : '') : ''
+    return page.evaluate('(()=>{\n' + readers + '\n' + control + '\nreturn webkJob(...' + params + ');\n})()')
+  }
+  async function run(key, id) {
+    let result = await call('start', key, id)
+    for (let i=0; result.status === 'waiting' && i<120; i++) {
+      await page.waitForTimeout(100)
+      result = await call('poll', key, id)
+    }
+    return result
+  }
+  assert.equal((await run('login')).status, 'login')
+  await page.evaluate(() => {
+    document.body.className = ''
+    const title = (id, name) => '<div class="user-title"><span class="peer-title" data-peer-id="'+id+'">'+name+'</span></div>'
+    const row = (id, name) => '<a class="chatlist-chat" data-peer-id="'+id+'">'+title(id,name)+'<div class="dialog-subtitle">do not collect</div></a>'
+    document.querySelector('.chatlist').innerHTML = row(-42, 'Alpha') + row(-76, 'Beta') + row(19, 'DM')
+    window.onhashchange = () => {
+      const id = location.hash.slice(1)
+      document.body.classList.remove('is-right-column-shown')
+      const right = document.getElementById('column-right')
+      right.replaceChildren()
+      const center = document.getElementById('column-center')
+      center.innerHTML = '<div class="chat active"><div class="topbar"><div class="chat-info">'+title(id,'Conference')+'</div></div></div>'
+      center.querySelector('.chat-info').onclick = () => {
+        document.body.classList.add('is-right-column-shown')
+        right.innerHTML = '<div class="shared-media-container active"><div class="scrollable-y"><div class="profile-name">'+title(id,'Conference')+
+          '</div><div class="profile-subtitle-status">1 member</div><div class="search-super"><div class="search-super-tabs"><div class="menu-horizontal-div-item active">Members</div></div>'+
+          '<div class="search-super-tabs-container"><div class="search-super-container-members active"><div class="search-super-content-members"><ul class="chatlist">'+
+          row(id === '-42' ? 100 : 200, 'Name')+'</ul></div></div></div></div></div></div>'
+      }
+    }
+  })
+  const list = await run('list')
+  assert.deepEqual(list.groups.map(g => g.id), ['-42','-76'])
+  assert.equal(JSON.stringify(list).includes('do not collect'),false)
+  assert.equal((await call('start','bad','-42','other')).status, 'stale')
+  await call('start','abort','-42')
+  await call('clear','abort')
+  assert.equal((await call('poll','abort')).status, 'unavailable')
+  for (const [index, group] of list.groups.entries()) {
+    const result = await run('read'+index, group.id)
+    assert.equal(result.status, 'ok')
+    assert.deepEqual(result.members, [{ id: index ? '200' : '100', name:'Name' }])
+    assert.equal((await call('poll','read'+index)).status,'unavailable')
+  }
+  await page.reload()
+  assert.equal((await call('start','reloaded','-42')).status,'stale')
+  await page.goto('https://example.invalid/k/')
+  assert.equal((await call('start','foreign')).status, 'unavailable')
+  assert.deepEqual(errors,[])
+  console.log('OK: Web K reader, cancellation, consecutive groups, stale page and foreign origin')
+} finally { await browser.close() }

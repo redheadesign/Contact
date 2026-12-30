@@ -259,7 +259,7 @@ export function Desk(props: {
     }
     if (existing === cards.length && !linked) {
       close()
-      notify('Эта группа уже указана в картотеке')
+      notify('Выбранные контакты и чаты уже есть в картотеке')
       return
     }
     summarize({ existing, linked })
@@ -268,6 +268,9 @@ export function Desk(props: {
     allowExport(false)
     open('save')
   }
+  const multipleGroups = modal === 'save' && batch.some(
+    (card) => card.conferences.length > 1 || card.conferences[0] !== batch[0].conferences[0],
+  )
   const selectedId = current.id
   const saved = data.contacts.some((c) => c.id === selectedId)
   // Keep old local message links on saved cards only.
@@ -458,6 +461,8 @@ export function Desk(props: {
             />
           ) : (
             <Telegram
+              contacts={db.contacts}
+              save={saveSelection}
               add={() => {
                 view({ ...empty(), source: 'Telegram Web', exportable: false })
                 open('add')
@@ -566,14 +571,17 @@ export function Desk(props: {
                 <p>{batch.length === 1 ? batch[0].name : 'Выбрано контактов · ' + batch.length}</p>
                 {existing < batch.length && (
                   <p className="muted">
-                    Сохранятся видимые поля и название группы. Переписка останется в Telegram.
+                    Сохранятся видимые поля и {multipleGroups ? 'названия групп' : 'название группы'}.
+                    Переписка останется в Telegram.
                   </p>
                 )}
                 {existing > 0 && (
                   <p className="muted">
                     {linked
-                      ? 'К сохранённым контактам добавим только группу «' + batch[0].conferences[0] + '».'
-                      : 'У сохранённых контактов эта группа уже указана.'}
+                      ? multipleGroups
+                        ? 'К сохранённым контактам добавим только недостающие группы.'
+                        : 'К сохранённым контактам добавим только группу «' + batch[0].conferences[0] + '».'
+                      : 'У сохранённых контактов все группы уже указаны.'}
                   </p>
                 )}
                 {batch.some((c) => data.deleted[keyFor(c)]) && (
@@ -614,7 +622,7 @@ export function Desk(props: {
                         notify(
                           [
                             added && 'Добавлено контактов · ' + added,
-                            linked && 'Группа добавлена в карточки · ' + linked,
+                            linked && 'Обновлено карточек · ' + linked,
                           ]
                             .filter(Boolean)
                             .join('   '),

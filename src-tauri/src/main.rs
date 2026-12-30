@@ -11,6 +11,7 @@ mod update_windows;
 mod updates;
 mod vault;
 mod web_login;
+mod web_members;
 use vault::tg_key;
 
 use argon2::{
@@ -405,6 +406,10 @@ fn main() {
         tg_app::telegram_configure,
         tg_app::telegram_forget,
         web_login::telegram_web,
+        web_login::telegram_web_person,
+        web_members::telegram_web_groups,
+        web_members::telegram_web_members,
+        web_members::telegram_web_cancel,
         telegram::telegram
     ];
     tauri::Builder::default()
@@ -414,6 +419,7 @@ fn main() {
         .setup(move |app| {
             updates::cleanup();
             app.manage(updates::Updater::default());
+            app.manage(web_members::WebAccess::default());
             vault::init(dir.clone()).map_err(std::io::Error::other)?;
             app.manage(Session {
                 dir,

@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import { Button, Card, Form, Input, Label, Spinner } from '@heroui/react'
+import { Button, Form, Input, Label, Spinner } from '@heroui/react'
 import { QRCodeSVG } from 'qrcode.react'
-import { ArrowUpRight, LockKeyhole, QrCode, Send, UserRoundPlus } from 'lucide-react'
+import { ArrowUpRight, LockKeyhole, QrCode } from 'lucide-react'
 import { tg, reason } from './api'
 import { readTelegramPair } from './telegramSetup'
+import { WebImport, type WebImportProps } from './WebImport'
 
-type Props = {
-  add: () => void
+type Props = WebImportProps & {
   configured: boolean
   configure: (value: boolean) => void
   ready: (value: boolean) => void
@@ -22,69 +22,7 @@ type Session = {
 export function Telegram(props: Props) {
   const [direct, setDirect] = useState(props.configured)
   if (direct) return <DirectLogin {...props} web={() => setDirect(false)} />
-  return <WebLogin add={props.add} direct={() => setDirect(true)} />
-}
-
-function WebLogin({ add, direct }: { add: () => void; direct: () => void }) {
-  const [busy, wait] = useState(false)
-  const [opened, mark] = useState(false)
-  const [error, fail] = useState('')
-  async function launch(browser = false) {
-    if (busy) return
-    wait(true)
-    fail('')
-    try {
-      if (browser) await invoke('link', { target: 'telegram-web' })
-      else await invoke('telegram_web')
-      // Only the window was opened. Contact cannot observe Telegram Web sign-in.
-      mark(true)
-    } catch (e) {
-      fail(reason(e))
-    } finally {
-      wait(false)
-    }
-  }
-  return (
-    <Card className="connect stack telegram-login web-login">
-      <div className="web-symbol" aria-hidden>
-        <Send size={25} />
-      </div>
-      <h2>Telegram Web</h2>
-      <p className="muted">
-        {opened
-          ? 'Выберите человека в группе. Скопируйте его ник или ссылку и вставьте в карточку.'
-          : 'На телефоне откройте Telegram → Настройки → Устройства → Подключить устройство.'}
-      </p>
-      <Button variant="primary" className="primary" isDisabled={busy} onPress={() => void launch()}>
-        {busy ? <Spinner size="sm" /> : opened ? <ArrowUpRight size={17} /> : <QrCode size={17} />}
-        {opened ? 'Открыть Telegram Web' : 'Войти по QR-коду'}
-      </Button>
-      <Button variant="secondary" className="secondary" onPress={add}>
-        <UserRoundPlus size={16} /> Добавить контакт
-      </Button>
-      {!opened && <small>Участников смотрите в Telegram. В картотеку добавляйте вручную.</small>}
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
-      <div className="web-alternatives">
-        {(opened || error) && (
-          <Button
-            variant="ghost"
-            className="link"
-            isDisabled={busy}
-            onPress={() => void launch(true)}
-          >
-            Открыть в браузере
-          </Button>
-        )}
-        <Button variant="ghost" className="link quiet" isDisabled={busy} onPress={direct}>
-          Подключить через API
-        </Button>
-      </div>
-    </Card>
-  )
+  return <WebImport {...props} direct={() => setDirect(true)} />
 }
 
 function DirectLogin({ configured, configure, ready, notify, web }: Props & { web: () => void }) {
@@ -211,7 +149,7 @@ function DirectLogin({ configured, configure, ready, notify, web }: Props & { we
         <>
           <h2>Поиск через Telegram API</h2>
           <p className="muted">
-            Для поиска участников внутри Contact один раз вставьте ключи своего приложения.
+            Для поиска по сообщениям и обновления профилей один раз вставьте ключи приложения.
           </p>
           <Button
             variant="ghost"

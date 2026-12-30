@@ -371,6 +371,7 @@ export function ProfilePane({
 }) {
   const [busy, wait] = useState(false),
     [explain, toggle] = useState(false)
+  const [webError, setWebError] = useState('')
   const missing = Object.entries(fields)
     .filter(([k]) => !c[k as keyof typeof fields])
     .map(([, v]) => v.toLowerCase())
@@ -383,6 +384,20 @@ export function ProfilePane({
         </h2>
         <span className="muted">{[c.role, c.company].filter(Boolean).join(' · ')}</span>
         {c.telegram && <Jump demo={demo} value={c.telegram} />}
+        {!demo && !c.telegram && c.source === 'Telegram Web' && /^[1-9]\d{0,15}$/.test(c.tgId) && (
+          <Button
+            variant="ghost"
+            className="link"
+            onPress={() => {
+              setWebError('')
+              void invoke('telegram_web_person', { id: c.tgId }).catch(() =>
+                setWebError('Не удалось открыть Telegram Web.'),
+              )
+            }}
+          >
+            Открыть в Telegram Web <ArrowUpRight size={14} />
+          </Button>
+        )}
         {openPost && (
           <Button variant="ghost" className="link" onPress={openPost}>
             Открыть сообщение <ArrowUpRight size={14} />
@@ -390,6 +405,7 @@ export function ProfilePane({
         )}
       </div>
       {warning && <p className="error">{warning}</p>}
+      {webError && <p className="error" role="alert">{webError}</p>}
       {c.bio && (
         <div className="note">
           <small>О себе</small>

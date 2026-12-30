@@ -1,0 +1,35 @@
+.web-current {
+  overflow-wrap: anywhere;
+}
+.web-login > .link {
+  align-self: center;
+}
+.web-notices {
+  max-height: 7em;
+  overflow-y: auto;
+  padding-inline: 5px;
+}
+.web-notices p {
+  font-size: inherit;
+}
+.web-pages {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+}
+.web-picker .checkbox {
+  flex: none;
+}
+.web-picker .list-view .list-view__item:has(.checkbox[data-selected]) {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  box-shadow: inset 0 1px var(--paper), inset 0 -1px var(--paper);
+}
+.web-picker .group-avatar > svg {
+  color: inherit;
+  width: 20px;
+  height: 20px;
+}
+.web-picker .list-view__item {
+  scroll-margin-bottom: 84px;
+}

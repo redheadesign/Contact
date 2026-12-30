@@ -21,6 +21,9 @@ npm run build
 npm test
 node tests/visual.mjs
 node tests/desktop-flow.mjs
+node tests/webk-groups.mjs
+node tests/webk-roster.mjs
+node tests/webk-bridge.mjs
 node scripts/release-ui.mjs check
 node scripts/release-ui.mjs stage
 ```

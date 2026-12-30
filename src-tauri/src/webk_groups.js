@@ -1,0 +1,185 @@
+// Runs in a short-lived closure in the Web K window. Only dialog titles in
+// the active folder and the selected chat's profile header are in scope.
+// Web K renders negative chat peer IDs and positive user IDs (dialogElement.ts).
+function webkGroupId(id) {
+  return typeof id === 'string' && /^-[1-9]\d{0,15}$/.test(id) && Number(id) > -(2 ** 52)
+}
+
+function webkGroupsLocked() {
+  return !document.body || document.body.matches('.has-auth-pages, .deactivated') ||
+    !!document.querySelector('.passcode-lock-screen:not(.passcode-lock-screen--hidden)')
+}
+
+function webkGroupVisible(element) {
+  if (!element || element.closest('[hidden], [inert], [aria-hidden="true"]')) return false
+  const rect = element.getBoundingClientRect()
+  return rect.width > 0 && rect.height > 0 && rect.top < innerHeight && rect.bottom > 0 &&
+    rect.left < innerWidth && rect.right > 0 && getComputedStyle(element).visibility === 'visible'
+}
+
+function webkGroupFolder() {
+  const left = document.getElementById('column-left')
+  if (!left) return
+  // The Archive has its own scrollable. Never scan global search results,
+  // hidden folders, the topics view, or the right-hand sidebar as dialogs.
+  const candidates = left.querySelectorAll(
+    '.sidebar-slider-item.active [data-filter-id="1"], #chatlist-container.active #folders-container > .folders-scrollable.active',
+  )
+  return Array.from(candidates).find(folder => {
+    if (!webkGroupVisible(folder) || folder.closest('.sidebar-slider-item:not(.active)')) return false
+    const r = folder.getBoundingClientRect()
+    return folder.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+  })
+}
+
+async function webkGroups(cancelled) {
+  const found = new Map()
+  const missing = new Set()
+  const end = Date.now() + 30000
+  const finish = status => ({ status, groups: ['ok', 'partial'].includes(status) ? [...found.values()] : [] })
+  const pause = () => new Promise(resolve => setTimeout(resolve, 110))
+  let folder
+  for (let tries = 0; tries < 25; ++tries) {
+    if (cancelled()) return finish('cancelled')
+    if (webkGroupsLocked()) return finish('login')
+    folder = webkGroupFolder()
+    if (folder?.querySelector('.chatlist .chatlist-chat[data-peer-id]')) break
+    await pause()
+  }
+  if (cancelled()) return finish('cancelled')
+  if (webkGroupsLocked()) return finish('login')
+  if (!folder?.querySelector('.chatlist')) return finish('unsupported')
+  const start = folder.scrollTop
+  let bottomSince = 0
+  let blankSince = 0
+  let partial = false
+  let recognized = false
+  try {
+    folder.scrollTop = 0
+    while (Date.now() < end) {
+      await pause()
+      if (cancelled()) return finish('cancelled')
+      if (webkGroupsLocked()) return finish('login')
+      if (webkGroupFolder() !== folder) return finish('partial')
+      const bounds = folder.getBoundingClientRect()
+      // A virtual list can reserve its entire height before its next rows
+      // exist. Wait at a blank viewport rather than skipping unloaded groups.
+      // For non-group rows only the presence of a painted box is relevant.
+      const painted = Array.from(folder.querySelectorAll('.chatlist .chatlist-chat[data-peer-id]'))
+        .some(row => {
+          const r = row.getBoundingClientRect()
+          return r.bottom > bounds.top && r.top < bounds.bottom && webkGroupVisible(row)
+        })
+      if (!painted) {
+        blankSince ||= Date.now()
+        if (Date.now() - blankSince > 2400) return finish(recognized ? 'partial' : 'unsupported')
+        continue
+      }
+      blankSince = 0
+      recognized = true
+      for (const row of folder.querySelectorAll('.chatlist .chatlist-chat[data-peer-id^="-"]')) {
+        const id = row.dataset.peerId
+        if (!webkGroupId(id) || row.hasAttribute('data-thread-id') ||
+            row.hasAttribute('data-monoforum-parent-peer-id') || row.dataset.sponsored === 'true') continue
+        const r = row.getBoundingClientRect()
+        if (r.bottom <= bounds.top || r.top >= bounds.bottom || !webkGroupVisible(row)) continue
+        // The subtitle can contain another peer's name or a message. Never
+        // fall back to the row text, even when Web K is still rendering.
+        const name = row.querySelector('.user-title .peer-title[data-peer-id]')
+        if (name?.dataset.peerId !== id || !webkGroupVisible(name)) {
+          if (!found.has(id)) missing.add(id)
+          continue
+        }
+        const full = (name.querySelector('.peer-title-inner') || name).innerText
+          .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ')
+          .replace(/\s+/g, ' ').trim()
+        const title = full.slice(0, 128).replace(/[\ud800-\udbff]$/, '').trim()
+        if (full !== title) partial = true
+        if (!title) {
+          if (!found.has(id)) missing.add(id)
+          continue
+        }
+        missing.delete(id)
+        if (!found.has(id) && found.size >= 1000) return finish('partial')
+        // Web K shares the same row template for broadcast channels and
+        // groups. A forum is a group. Keep ambiguous candidates labelled.
+        const forum = row.querySelector('.dialog-avatar.is-forum, .avatar.is-forum')
+        found.set(id, forum ? { id, title } : { id, title, uncertain: true })
+      }
+      const max = folder.scrollHeight - folder.clientHeight
+      if (folder.scrollTop >= max - 1) {
+        // Web K appends another page after reaching the apparent bottom.
+        bottomSince ||= Date.now()
+        if (Date.now() - bottomSince >= 1650) {
+          return finish(partial || missing.size ? 'partial' : 'ok')
+        }
+      } else {
+        bottomSince = 0
+        folder.scrollTop = Math.min(max, folder.scrollTop + Math.max(1, folder.clientHeight * 0.72))
+      }
+    }
+    return finish('partial')
+  } finally {
+    if (!webkGroupsLocked() && folder === webkGroupFolder()) folder.scrollTop = start
+  }
+}
+
+async function webkOpenGroup(id, cancelled) {
+  if (cancelled()) return 'cancelled'
+  if (!webkGroupId(id) || webkGroupsLocked() || !document.getElementById('column-center')) return 'unavailable'
+  const end = Date.now() + 12000
+  const header = () => {
+    const names = document.querySelectorAll(
+      '#column-center .chat.active .topbar .chat-info .user-title .peer-title[data-peer-id]',
+    )
+    return Array.from(names).find(name =>
+      name.dataset.peerId === id && (!name.dataset.threadId || name.dataset.threadId === '0') && webkGroupVisible(name))
+  }
+  const profile = () => {
+    if (!document.body.classList.contains('is-right-column-shown')) return false
+    const panes = document.querySelectorAll('#column-right .shared-media-container.active')
+    if (panes.length !== 1 || !webkGroupVisible(panes[0])) return false
+    const names = panes[0].querySelectorAll('.profile-name .peer-title[data-peer-id]')
+    return names.length === 1 && names[0].dataset.peerId === id &&
+      (!names[0].dataset.threadId || names[0].dataset.threadId === '0') &&
+      !names[0].closest('[hidden], [inert], [aria-hidden="true"]')
+  }
+  // Rust admits only IDs from the latest user-selected list. Use Web K's
+  // own signed dialog fragment (href="#-…") even if the row is virtualized
+  // out of view. Navigating into the selected chat may mark it as read.
+  if (!header() && !profile()) location.hash = '#' + id
+  let openedForum = false
+  let clickedAt = 0
+  let pressed = false
+  while (Date.now() < end) {
+    if (cancelled()) return 'cancelled'
+    if (webkGroupsLocked()) return 'unavailable'
+    if (profile()) return 'ok'
+    const title = header()
+    if (title && !document.body.classList.contains('is-right-column-shown')) {
+      const info = title.closest('.chat-info')
+      if (!clickedAt) {
+        info.click()
+        clickedAt = Date.now()
+      } else if (!pressed && Date.now() - clickedAt >= 1200) {
+        // Touch-capable Web K builds may bind only to mousedown.
+        pressed = true
+        info.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+        info.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }))
+      }
+    } else if (!title && !openedForum && !clickedAt) {
+      // A forum fragment opens its topics first. Only the exact parent
+      // "All messages" row can open the group's own profile.
+      const all = document.querySelector(
+        '#column-left .topics-container.active .chatlist-chat[data-is-all-chats="true"][data-peer-id="' + id + '"]:not([data-thread-id])',
+      )
+      if (webkGroupVisible(all)) {
+        openedForum = true
+        all.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+        all.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }))
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  return cancelled() ? 'cancelled' : 'unavailable'
+}

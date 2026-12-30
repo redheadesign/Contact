@@ -1,5 +1,5 @@
-//! Standalone official WebK. This window owns its sign-in. No DOM bridge,
-//! token handoff or Telegram account information crosses into Contact.
+//! WebK handles its own sign-in. Only web_members reads the requested lists.
+//! The remote window has no Contact IPC permissions.
 use crate::{Reply, Session, LOCKED};
 use tauri::{
     webview::NewWindowResponse, AppHandle, Manager, State, Url, WebviewUrl, WebviewWindowBuilder,
@@ -9,7 +9,7 @@ pub(super) const ADDRESS: &str = "https://web.telegram.org/k/";
 pub(super) const LABEL: &str = "telegram-web";
 const UNAVAILABLE: &str = "Не удалось открыть Telegram Web в окне Contact.";
 
-fn allowed(url: &Url) -> bool {
+pub(super) fn allowed(url: &Url) -> bool {
     url.scheme() == "https"
         && url.host_str() == Some("web.telegram.org")
         && url.username().is_empty()
@@ -19,6 +19,7 @@ fn allowed(url: &Url) -> bool {
 }
 
 pub(super) fn dismiss(app: &AppHandle) -> bool {
+    crate::web_members::reset(app);
     if let Some(window) = app.get_webview_window(LABEL) {
         return window.destroy().or_else(|_| window.hide()).is_ok();
     }
@@ -27,14 +28,36 @@ pub(super) fn dismiss(app: &AppHandle) -> bool {
 
 #[tauri::command]
 pub async fn telegram_web(app: AppHandle, session: State<'_, Session>) -> Reply<()> {
+    open(app, session, None)
+}
+
+#[tauri::command]
+pub async fn telegram_web_person(
+    app: AppHandle,
+    session: State<'_, Session>,
+    id: String,
+) -> Reply<()> {
+    if !crate::web_members::numeric_id(&id) {
+        return Err("Не удалось открыть профиль.".into());
+    }
+    open(app, session, Some(id))
+}
+
+fn open(app: AppHandle, session: State<'_, Session>, person: Option<String>) -> Reply<()> {
     drop(session.guard()?);
+    let mut url = Url::parse(ADDRESS).map_err(|_| UNAVAILABLE)?;
+    url.set_fragment(person.as_deref());
     // Window creation can wait for the UI thread on Windows. Never hold the
     // session mutex during a window operation.
     let window = if let Some(existing) = app.get_webview_window(LABEL) {
+        if person.is_some() {
+            crate::web_members::reset(&app);
+            existing.navigate(url).map_err(|_| UNAVAILABLE)?;
+        }
         existing
     } else {
-        let url = Url::parse(ADDRESS).map_err(|_| UNAVAILABLE)?;
-        WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::External(url))
+        crate::web_members::reset(&app);
+        let new_window = WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::External(url))
             .title("Telegram Web · web.telegram.org")
             .inner_size(940., 730.)
             .min_inner_size(400., 510.)
@@ -46,7 +69,14 @@ pub async fn telegram_web(app: AppHandle, session: State<'_, Session>) -> Reply<
             .on_new_window(|_, _| NewWindowResponse::Deny)
             .on_download(|_, _| false)
             .build()
-            .map_err(|_| UNAVAILABLE)?
+            .map_err(|_| UNAVAILABLE)?;
+        let handle = app.clone();
+        new_window.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                crate::web_members::reset(&handle);
+            }
+        });
+        new_window
     };
     if session.guard().is_err()
         || !app

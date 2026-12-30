@@ -39,6 +39,9 @@ function installBridge(releaseVersion) {
     setups: 0,
     logins: 0,
     webOpens: 0,
+    webPages: [],
+    webLogin: false,
+    webCancel: 0,
     webUnavailable: false,
     profiles: 0,
     searches: [],
@@ -163,6 +166,38 @@ function installBridge(releaseVersion) {
           state.webOpens++
           if (state.webUnavailable) throw new Error('Окно Telegram Web недоступно.')
           return null
+        case 'telegram_web_groups':
+          if (!state.webLogin) return { state: 'login', groups: [] }
+          return {
+            state: 'ready',
+            groups: [
+              { id: '-71', title: 'Закрытый форум' },
+              { id: '-73', title: 'Дизайн' },
+              { id: '-77', title: 'Лишняя группа' },
+              { id: '-89', title: 'Скрытый состав', uncertain: true },
+            ],
+          }
+        case 'telegram_web_members':
+          state.webPages.push(args.groupId)
+          if (state.webPaused) await new Promise(resolve => { state.resumeWeb = resolve })
+          switch (args.groupId) {
+            case '-71': return { items: [
+              { id: '36', name: 'Ирина Демо', username: '' },
+              { id: '48', name: 'Егор Тестов', username: '' },
+            ], limited: false }
+            case '-73': return { items: [
+              { id: '36', name: 'Ирина Демо', username: 'test_ira' },
+              { id: '49', name: 'Лиза Пример', username: 'test_liza' },
+            ], limited: true }
+            case '-89': return { items: [], access: 'hidden', limited: true }
+            default: return invalid('unselected Web group')
+          }
+        case 'telegram_web_person':
+          state.opened.push('web:' + args.id)
+          return null
+        case 'telegram_web_cancel':
+          state.webCancel++
+          return null
         case 'link':
           state.opened.push(args.target)
           return null
@@ -242,6 +277,72 @@ async function exerciseWeb(page) {
   assert.deepEqual(state.exports, [])
   assert.deepEqual(state.failures, [])
   console.log('OK: Telegram Web без ключей, запасной браузер и ручное сохранение без экспорта')
+}
+
+async function exerciseWebGroups(page) {
+  const button = name => page.getByRole('button', { name, exact: true })
+  const check = name => page.getByRole('checkbox', { name: 'Выбрать ' + name, exact: true })
+  const row = name => page.locator('.web-picker .list-view__item').filter({ hasText: name })
+  await page.getByLabel('Пароль', { exact: true }).fill('fixture-vault')
+  await button('Открыть').click()
+  await button('Подключить Telegram').click()
+  await button('Войти по QR-коду').click()
+  await page.waitForFunction(() => window.fixture.webOpens === 1)
+  await page.evaluate(() => { window.fixture.webLogin = true })
+  await page.getByRole('heading', { name: 'Выберите чаты' }).waitFor()
+  await page.getByLabel('Найти чат').fill('форум')
+  await row('Закрытый форум').getByText('Закрытый форум').click()
+  assert.ok(await check('Закрытый форум').isChecked())
+  await button('Очистить поиск').click()
+  await row('Дизайн').locator('[data-slot="checkbox-control"]').click()
+  assert.ok(await check('Дизайн').isChecked())
+  await row('Скрытый состав').getByText('Скрытый состав').click()
+  await snapshot(page, 'web-groups')
+  await page.evaluate(() => { window.fixture.webPaused = true })
+  await button('Показать участников · 3').click()
+  await page.waitForFunction(() => !!window.fixture.resumeWeb)
+  await button('Отменить').click()
+  await page.evaluate(() => {
+    window.fixture.webPaused = false
+    window.fixture.resumeWeb()
+    delete window.fixture.resumeWeb
+  })
+  await page.waitForFunction(() => window.fixture.webCancel === 1)
+  assert.deepEqual(await page.evaluate(() => window.fixture.data.contacts), [])
+  await button('Показать участников · 3').click()
+  await page.getByText('Найдено · 3').waitFor()
+  await page.getByText(/Скрытый состав.*скрывает/).waitFor()
+  await page.getByText(/Дизайн.*часть списка/).waitFor()
+  assert.deepEqual(await page.evaluate(() => window.fixture.webPages), ['-71', '-71', '-73', '-89'])
+  assert.deepEqual(await page.evaluate(() => window.fixture.data.contacts), [])
+  assert.equal(await row('Ирина Демо').count(), 1)
+  await row('Ирина Демо').getByText(/@test_ira/).waitFor()
+  await page.getByLabel('Имя или @username').fill('закрытый')
+  await button('Выбрать всех').click()
+  await button('Очистить поиск').click()
+  assert.ok(await check('Ирина Демо').isChecked())
+  assert.ok(await check('Егор Тестов').isChecked())
+  assert.ok(!(await check('Лиза Пример').isChecked()))
+  await snapshot(page, 'web-members')
+  await button('Сохранить выбранных · 2').click()
+  const pane = page.getByRole('dialog', { name: 'В картотеку' })
+  const confirm = pane.getByRole('button', { name: 'Сохранить', exact: true })
+  assert.ok(await confirm.isDisabled())
+  await pane.getByText(/разрешение сохранить/).click()
+  await confirm.click()
+  await pane.waitFor({state:'hidden'})
+  const result = await page.evaluate(() => window.fixture)
+  assert.deepEqual(result.data.contacts.map(c=>c.tgId).sort(), ['36','48'])
+  assert.deepEqual(result.data.contacts.find(c=>c.tgId==='36').conferences.sort(), ['Дизайн','Закрытый форум'])
+  assert.ok(result.data.contacts.every(c=>!c.exportable && c.source==='Telegram Web'))
+  assert.deepEqual([result.setups,result.profiles,result.logins], [0,0,0])
+  assert.deepEqual(result.exports, [])
+  assert.deepEqual(result.failures, [])
+  await page.locator('.view-tabs').getByText('Картотека', { exact: true }).click()
+  await page.locator('.roster .list-view__item').filter({ hasText: 'Егор Тестов' }).click()
+  await button('Открыть в Telegram Web').click()
+  assert.deepEqual(await page.evaluate(() => window.fixture.opened), ['web:48'])
+  console.log('OK: вход WebK, выбор групп, отмена, скрытые и частичные списки, дубли, сохранение, ID без ника')
 }
 
 async function exercise(page) {
@@ -577,6 +678,8 @@ try {
     console.log('OK: отключённая автопроверка и проверка вручную')
     await page.getByRole('button', { name: 'Закрыть', exact: true }).click()
     await exerciseWeb(page)
+    await page.goto(origin + '/?picker#manual')
+    await exerciseWebGroups(page)
     assert.deepEqual(errors, [])
   } catch (error) {
     if (process.env.CONTACT_TEST_SCREENS)
