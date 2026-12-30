@@ -75,6 +75,49 @@ try {
     assert.deepEqual(result.members, [{ id: index ? '200' : '100', name:'Name' }])
     assert.equal((await call('poll','read'+index)).status,'unavailable')
   }
+  // A full result can exceed an individual webview callback. A new job
+  // cannot see the previous one's pending pages after cancellation.
+  await page.evaluate(() => {
+    const list = document.querySelector('#column-right .chatlist')
+    const template = list.firstElementChild
+    const make = (i) => {
+      const row = template.cloneNode(true)
+      row.dataset.peerId = row.querySelector('.peer-title').dataset.peerId = String(1000 + i)
+      row.style.height = '3px'
+      const avatar = document.createElement('div')
+      avatar.className = 'avatar dialog-avatar'
+      avatar.dataset.peerId = row.dataset.peerId
+      const image = document.createElement('canvas')
+      image.className = 'avatar-photo'
+      image.width = image.height = 64
+      image.style.cssText = 'height:2px;width:2px;float:left'
+      const ctx = image.getContext('2d')
+      ctx.fillStyle = '#007acc'
+      ctx.fillRect(0,0,64,64)
+      avatar.append(image)
+      row.prepend(avatar)
+      return row
+    }
+    list.replaceChildren(...Array.from({ length: 260 }, (_, i) => make(i)))
+    document.querySelector('.profile-subtitle-status').textContent = '260 members'
+  })
+  const partial = await run('abandoned','-76')
+  assert.equal(partial.status, 'batch')
+  assert.equal(partial.members.length, 128)
+  await call('clear','abandoned')
+  assert.equal((await call('poll','abandoned')).status,'unavailable')
+  assert.equal((await run('locked','-76')).status, 'batch')
+  await page.evaluate(() => document.body.classList.add('deactivated'))
+  assert.equal((await call('poll','locked')).status,'unavailable')
+  await page.evaluate(() => document.body.classList.remove('deactivated'))
+  const chunks = [await run('large','-76'), await call('poll','large'), await call('poll','large')]
+  assert.deepEqual(chunks.map(x => x.status), ['batch','batch','ok'])
+  assert.deepEqual(chunks.map(x => x.members.length), [128,128,4])
+  assert.ok(chunks.every(part => JSON.stringify(part).length < 1024 * 1024))
+  assert.ok(chunks.every(part => part.members.every(m => m.avatar.startsWith('data:image/jpeg;base64,'))))
+  assert.deepEqual(chunks.flatMap(x => x.members.map(m => m.id)),
+    Array.from({ length: 260 }, (_, i) => String(1000+i)))
+  assert.equal((await call('poll','large')).status,'unavailable')
   await page.reload()
   assert.equal((await call('start','reloaded','-42')).status,'stale')
   await page.goto('https://example.invalid/k/')

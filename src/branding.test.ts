@@ -1,5 +1,8 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { companyBrand, companyKey } from './companies'
+import { CompanyLogo, CompanyLogos } from './CompanyLogo'
+import { canonicalCompany, companyBrand, companyKey, companyLogoKey, companySearchTerms } from './companies'
 import { readTelegramPair } from './telegramSetup'
 
 describe('local company marks', () => {
@@ -27,7 +30,8 @@ describe('local company marks', () => {
     expect(companyBrand('GitHub, Inc.').icon?.path).toBeTruthy()
   })
 
-  it.each(['', '  ', 'ООО «Маяк»', 'VK Partner', 'SuperGoogle', 'Яндекс и Сбер', '__proto__'])(
+  it.each(['', '  ', 'ООО «Маяк»', 'VK Partner', 'SuperGoogle', 'Яндекс и Сбер', '__proto__',
+    'Альфа', 'ALFA', 'Альфа-Капитал', 'Участники Альфа-Банка', 'Т-Банк | Продукты'])(
     'does not guess a logo for "%s"',
     (name) => {
       const { icon, mark } = companyBrand(name)
@@ -35,6 +39,49 @@ describe('local company marks', () => {
       expect(mark).toBeUndefined()
     },
   )
+
+  it.each([
+    ['АО «АЛЬФА‑БАНК»', 'Альфа-Банк', 'alfa'],
+    ['Альфа Банка', 'Альфа-Банк', 'alfa'],
+    ['AlfaBank', 'Альфа-Банк', 'alfa'],
+    ['Т‑Банке', 'Т-Банк', 'tbank'],
+    ['Тинькофф Банка', 'Т-Банк', 'tbank'],
+    ['TBank', 'Т-Банк', 'tbank'],
+    ['T-Банк', 'Т-Банк', 'tbank'],
+    ['Tinkoff', 'Т-Банк', 'tbank'],
+  ])('links %s to the same company badge and quick filter', (name, canonical, slug) => {
+    expect(canonicalCompany(name)).toBe(canonical)
+    const markup = renderToStaticMarkup(createElement(CompanyLogo, { company: name }))
+    expect(markup).toContain('data-brand="' + slug + '"')
+    expect(markup).toContain('aria-label="Компания · ' + name + '"')
+    expect(markup).toContain('<path')
+    expect(markup).not.toContain('<text')
+  })
+
+  it('retains the original upload and avoids duplicate labels in a named filter', () => {
+    const original = 'data:image/png;base64,AAAA'
+    const value = { 'logo:тинькофф': original }
+    expect(companyLogoKey('T‑Bank')).toBe('logo:т-банк')
+    expect(companyLogoKey('Т‑Банк', value)).toBe('logo:тинькофф')
+    expect(companyLogoKey('Т-Банк', { ...value, 'logo:т-банк': original })).toBe('logo:т-банк')
+    const markup = renderToStaticMarkup(createElement(CompanyLogos.Provider, { value },
+      createElement(CompanyLogo, { company: 'Т-Банк', decorative: true })))
+    expect(markup).toContain('data-brand="custom"')
+    expect(markup).toContain(original)
+    expect(markup).toContain('aria-hidden="true"')
+    expect(markup).not.toContain('aria-label')
+  })
+
+  it('preserves independent filter names even when two teams use one badge', () => {
+    expect(canonicalCompany('  Сбербанк  ')).toBe('Сбер')
+    expect(canonicalCompany('Сбертех')).toBe('СберТех')
+    expect(companyLogoKey('СберТех', { 'logo:сбер': 'first' })).toBe('logo:сбертех')
+    expect(canonicalCompany('Яндекс.Маркет')).toBe('Яндекс Маркет')
+    expect(canonicalCompany('  Studio One Ltd  ')).toBe('Studio One Ltd')
+    expect(companySearchTerms('Т-Банк')).toContain('тинькофф')
+    expect(companySearchTerms('Альфа-Банк')).toContain('alfa')
+    expect(companySearchTerms('Альфа-Капитал')).toBe('')
+  })
 })
 
 describe('Telegram setup paste', () => {

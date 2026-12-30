@@ -3,7 +3,9 @@ import { useEffect, useRef, useState } from 'react'
 import { ListView, EmptyState } from '#contact-list'
 import { Illustration } from './Illustration'
 import { Search, SlidersHorizontal, X, Plus, Send } from 'lucide-react'
-import { matches, type Contact, type Filters } from './model'
+import { type Contact, type Filters } from './model'
+import { matchesIndexed, type ContactIndex } from './insights'
+import { QuickFilters } from './Analysis'
 import { Battery, ContactName, Portrait, filterText } from './parts'
 
 type Props = {
@@ -17,6 +19,9 @@ type Props = {
   connect: () => void
   exportRows: (list: Contact[]) => void
   inDemo: boolean
+  index: ContactIndex
+  inspect: () => void
+  fetchPhotos?: () => void
 }
 export function Directory({
   contacts,
@@ -29,13 +34,16 @@ export function Directory({
   connect,
   exportRows,
   inDemo,
+  index,
+  inspect,
+  fetchPhotos,
 }: Props) {
   const input = useRef<HTMLInputElement>(null)
   const [size, more] = useState(100)
-  const rows = contacts.filter((c) => matches(c, f))
+  const rows = contacts.filter((c) => matchesIndexed(c, f, index.byId.get(c.id)!))
   const { query, ...other } = f
   const active = !!(
-    other.company ||
+    other.insight || other.company ||
     other.conference ||
     other.role ||
     other.hasChannel !== undefined ||
@@ -98,6 +106,13 @@ export function Directory({
               <SlidersHorizontal size={19} />
             </Button>
           </div>
+          {!inDemo && <QuickFilters index={index} filters={f} choose={set} inspect={inspect} />}
+          {!inDemo && fetchPhotos && !active && !query && (
+            <div className="photo-update">
+              <span>В картотеке пока нет фото из Telegram</span>
+              <Button className="link" variant="ghost" onPress={fetchPhotos}>Загрузить фото</Button>
+            </div>
+          )}
           {active && (
             <div className="applied">
               <span>{filterText(other)}</span>
@@ -151,16 +166,21 @@ export function Directory({
                 if (c) select(c)
               }}
             >
-              {rows.slice(0, size).map((c) => (
+              {rows.slice(0, size).map((c) => {
+                const insight = index.byId.get(c.id)!
+                const company = insight.company || c.company
+                const hint = !c.company && company ? 'Возможно, ' + company : company
+                return (
                 <ListView.Item id={c.id} key={c.id} textValue={c.name}>
                   <ListView.ItemContent>
                     <Portrait c={c} />
                     <div className="brief">
                       <ListView.Title>
-                        <ContactName c={c} />
+                        <ContactName c={{...c, company}} />
                       </ListView.Title>
                       <ListView.Description>
-                        {[c.role, c.company].filter(Boolean).join(' · ') ||
+                        {[insight.role || c.role, hint].filter(Boolean).join(' · ') ||
+                          (insight.review && 'Проверить компанию') ||
                           c.telegram ||
                           c.conferences[0]}
                       </ListView.Description>
@@ -170,7 +190,7 @@ export function Directory({
                     <Battery c={c} />
                   </ListView.ItemAction>
                 </ListView.Item>
-              ))}
+              )})}
             </ListView>
           </div>
           {size < rows.length && (

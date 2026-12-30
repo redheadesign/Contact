@@ -182,7 +182,7 @@ function installBridge(releaseVersion) {
           if (state.webPaused) await new Promise(resolve => { state.resumeWeb = resolve })
           switch (args.groupId) {
             case '-71': return { items: [
-              { id: '36', name: 'Ирина Демо', username: '' },
+              { id: '36', name: 'Ирина Демо', username: '', avatar: state.photo },
               { id: '48', name: 'Егор Тестов', username: '' },
             ], limited: false }
             case '-73': return { items: [
@@ -214,6 +214,9 @@ function installBridge(releaseVersion) {
         case 'queue_cancel':
           state.cancelled.push(args.id)
           return null
+        case 'approve_analysis':
+          state.summary = args
+          return null
         default:
           return invalid(cmd)
       }
@@ -228,7 +231,7 @@ async function snapshot(page, label) {
   await page.screenshot({
     path: join(dir, label + '.png'),
     animations: 'disabled',
-    fullPage: true,
+    fullPage: false,
   })
 }
 
@@ -343,6 +346,82 @@ async function exerciseWebGroups(page) {
   await button('Открыть в Telegram Web').click()
   assert.deepEqual(await page.evaluate(() => window.fixture.opened), ['web:48'])
   console.log('OK: вход WebK, выбор групп, отмена, скрытые и частичные списки, дубли, сохранение, ID без ника')
+}
+
+async function exerciseInsights(page) {
+  const button = name => page.getByRole('button', {name,exact:true})
+  const dialog = name => page.getByRole('dialog',{name,exact:true})
+  const row = name => page.locator('.roster .list-view__item').filter({ hasText:name })
+  await page.evaluate(() => {
+    const cards = Array.from({length:3180}, (_,i) => ({
+      id:crypto.randomUUID(), tgId:String(i+36), name:'Гость ' + (i+1), telegram:'',
+      company:'', role:'', channel:'', channelSource:'Не проверен', bio:'',
+      updatedAt:'2026-02-01T10:00:00.000Z', conferences:['Закрытый форум'],
+      manual:[], source:'Telegram Web', exportable:false,
+    }))
+    cards[0].name='Анна Т-Банк Product Designer'
+    cards[1].name='Михаил / Тинькофф'
+    cards[2].name='Сергей · Альфа-Банк'
+    cards[3].name='Екатерина Alfa Bank'
+    cards[4].telegram='@test_alfa_bank'
+    cards[5].conferences=['Закрытый форум','Т-Банк']
+    cards[6].name='Только имя'
+    window.fixture.data={contacts:cards,deleted:{},mcp:true}
+    window.fixture.webLogin=true
+    const canvas=document.createElement('canvas')
+    canvas.width=canvas.height=64
+    const ctx=canvas.getContext('2d')
+    ctx.fillStyle='#0944aa'
+    ctx.fillRect(0,0,64,64)
+    window.fixture.photo=canvas.toDataURL('image/jpeg',.65)
+  })
+  await page.getByLabel('Пароль', { exact:true }).fill('fixture-vault')
+  await button('Открыть').click()
+  await button('Альфа-Банк · 2').waitFor()
+  await button('Т-Банк · 2').waitFor()
+  assert.equal(await page.locator('.index-tools [data-brand="alfa"]').count(),1)
+  assert.equal(await page.locator('.index-tools [data-brand="tbank"]').count(),1)
+  assert.equal(await page.evaluate(()=>window.fixture.webOpens),0)
+  assert.equal(await page.evaluate(()=>window.fixture.data.contacts[0].company),'')
+  await snapshot(page,'directory-3180')
+  await button('Т-Банк · 2').click()
+  assert.equal(await page.locator('.roster .list-view__item').count(),2)
+  await row('Анна').click()
+  await dialog('Контакт').getByText('Средняя уверенность').waitFor()
+  await snapshot(page,'evidence')
+  await button('Подтвердить компанию').click()
+  await dialog('Контакт').getByText('Подтверждено').waitFor()
+  await button('Закрыть').click()
+  assert.equal(await page.evaluate(()=>window.fixture.data.contacts[0].company),'Т-Банк')
+  await button('Сбросить фильтры').click()
+  await button('Разбор контактов').click()
+  await dialog('Разбор контактов').getByText('Компании',{exact:true}).waitFor()
+  await snapshot(page,'summary')
+  await dialog('Разбор контактов').getByRole('button',{name:/Проверить компанию/}).click()
+  assert.equal(await page.locator('.roster .list-view__item').count(),1)
+  await button('Сбросить фильтры').click()
+  await button('Загрузить фото').click()
+  await button('Найти фото · 1').click()
+  await button('Сохранить фото').click()
+  await row('Анна').locator('img.person-photo').waitFor()
+  assert.ok(await row('Анна').locator('img.person-photo').evaluate(el=>el.naturalWidth===64))
+  assert.deepEqual(await page.evaluate(()=>[window.fixture.data.contacts.length,window.fixture.data.contacts[0].company,
+    window.fixture.data.contacts[0].avatar===undefined, Object.keys(window.fixture.data.avatars),
+    window.fixture.webPages]),[3180,'Т-Банк',true,['36'],['-71']])
+  await snapshot(page,'with-photo')
+  await page.evaluate(()=>{window.fixture.pending={id:'fixture-insight',tool:'analyze_contacts',filters:{}}})
+  await dialog('Сводка для ассистента').waitFor()
+  assert.equal(await page.evaluate(()=>window.fixture.summary),undefined)
+  await button('Передать сводку').click()
+  await dialog('Сводка для ассистента').waitFor({state:'hidden'})
+  const result=await page.evaluate(()=>window.fixture.summary)
+  assert.equal(result.report.total,3180)
+  assert.equal(result.report.companies.length,2)
+  assert.deepEqual(result.report.groups,[{name:'Закрытый форум',count:3180}])
+  assert.doesNotMatch(JSON.stringify(result),/Анна|Михаил|base64|tgId|@test_alfa_bank/)
+  assert.deepEqual(await page.evaluate(()=>window.fixture.exports),[])
+  assert.deepEqual(await page.evaluate(()=>window.fixture.failures),[])
+  console.log('OK: 3180 старых карточек, разбор, быстрые фильтры, подтверждение, фото без дублей, сводка для MCP')
 }
 
 async function exercise(page) {
@@ -680,6 +759,8 @@ try {
     await exerciseWeb(page)
     await page.goto(origin + '/?picker#manual')
     await exerciseWebGroups(page)
+    await page.goto(origin + '/?index#manual')
+    await exerciseInsights(page)
     assert.deepEqual(errors, [])
   } catch (error) {
     if (process.env.CONTACT_TEST_SCREENS)

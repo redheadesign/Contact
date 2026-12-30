@@ -1,6 +1,8 @@
 import { Form, Label, Input, TextArea } from '@heroui/react'
 import { CheckField } from './Kit'
-import { useState, type ReactNode } from 'react'
+import { createContext, useContext, useState, type ReactNode } from 'react'
+import { isPhoto } from './photos'
+import type { Insight } from './insights'
 import { Avatar, Button, Meter, Modal as HeroModal } from '@heroui/react'
 import {
   X,
@@ -111,10 +113,15 @@ export function ContactName({
   )
 }
 
-export function Portrait({ c, big = false }: { c: Pick<Contact, 'name' | 'avatar'>; big?: boolean }) {
+export const LocalPhotos = createContext<Record<string,string>>({})
+export function Portrait({ c, big = false }: {
+  c: Pick<Contact, 'name' | 'avatar'> & { tgId?: string }; big?: boolean
+}) {
+  const photo = useContext(LocalPhotos)[c.tgId || ''] || c.avatar
   const index = (c.name.codePointAt(0) || 0) % 6
   return (
     <Avatar aria-hidden size={big ? 'lg' : 'md'} className={'a' + index + (big ? ' big' : '')}>
+      {isPhoto(photo) && <Avatar.Image src={photo} alt="" className="person-photo" />}
       <Avatar.Fallback>
         {c.avatar && /^demo-[0-4]$/.test(c.avatar) ? (
           <Illustration id={c.avatar} />
@@ -122,6 +129,7 @@ export function Portrait({ c, big = false }: { c: Pick<Contact, 'name' | 'avatar
           c.name
             .trim()
             .split(/\s+/)
+            .filter((p) => /^[\p{L}\p{N}]/u.test(p))
             .slice(0, 2)
             .map((p) => Array.from(p)[0]?.toUpperCase())
             .join('') || '?'
@@ -178,7 +186,7 @@ export function FilterForm({
           label={label}
           value={f[field] || ''}
           options={choices(contacts.flatMap((c) => (field === 'conference' ? c.conferences : c[field])))}
-          onChange={(value) => set({ ...f, [field]: value })}
+          onChange={(value) => set({ ...f, [field]: value, insight: field === 'company' && value ? undefined : f.insight })}
         />
       ))}
       <FilterSelect
@@ -358,6 +366,9 @@ export function ProfilePane({
   save,
   warning,
   openPost,
+  insight,
+  confirmCompany,
+  photosOnly,
 }: {
   c: Contact
   demo: boolean
@@ -366,6 +377,9 @@ export function ProfilePane({
   remove: () => void
   refresh?: () => Promise<void>
   openPost?: () => void
+  insight?: Insight
+  confirmCompany?: (name: string) => void
+  photosOnly?: boolean
   save: () => void
   warning?: string
 }) {
@@ -380,9 +394,9 @@ export function ProfilePane({
       <div className="person">
         <Portrait c={c} big />
         <h2>
-          <ContactName c={c} />
+          <ContactName c={{ ...c, company: insight?.company || c.company }} />
         </h2>
-        <span className="muted">{[c.role, c.company].filter(Boolean).join(' · ')}</span>
+        <span className="muted">{[insight?.role || c.role, c.company].filter(Boolean).join(' · ')}</span>
         {c.telegram && <Jump demo={demo} value={c.telegram} />}
         {!demo && !c.telegram && c.source === 'Telegram Web' && /^[1-9]\d{0,15}$/.test(c.tgId) && (
           <Button
@@ -406,6 +420,24 @@ export function ProfilePane({
       </div>
       {warning && <p className="error">{warning}</p>}
       {webError && <p className="error" role="alert">{webError}</p>}
+      {insight && (
+        <div className="evidence">
+          <div className="line">
+            <strong>{insight.company || insight.suggestion || 'Компания не определена'}</strong>
+            <small data-level={insight.confidence}>{{
+              manual: 'Подтверждено', high: 'Высокая уверенность', medium: 'Средняя уверенность',
+              low: 'Низкая уверенность', conflict: 'Есть противоречия', unknown: 'Мало данных',
+            }[insight.confidence]}</small>
+          </div>
+          <small>{insight.reason}</small>
+          {confirmCompany && !c.company && (insight.company || insight.suggestion) && (
+            <Button className="link" variant="ghost"
+              onPress={() => confirmCompany(insight.company || insight.suggestion)}>
+              Подтвердить компанию
+            </Button>
+          )}
+        </div>
+      )}
       {c.bio && (
         <div className="note">
           <small>О себе</small>
@@ -475,7 +507,7 @@ export function ProfilePane({
                 }}
               >
                 <RefreshCw size={16} />
-                Обновить
+                {photosOnly ? 'Обновить фото' : 'Обновить'}
               </Button>
             )}
             <Button variant="primary" className="primary" onPress={edit}>
@@ -598,6 +630,7 @@ export function filterText(f: Filters) {
       f.role,
       f.company,
       f.conference,
+      f.insight === 'review' ? 'Проверить компанию' : f.insight === 'unknown' ? 'Без компании' : '',
       f.hasChannel == null ? '' : f.hasChannel ? 'С каналом' : 'Канал не указан',
       f.minCompleteness ? 'От ' + f.minCompleteness + ' из 5' : '',
     ]

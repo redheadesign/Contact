@@ -19,11 +19,14 @@ export interface Data {
   contacts: Contact[]
   deleted: Record<string, string>
   companyLogos?: Record<string, string>
+  // Kept only in this device's encrypted vault. Never part of a portable card.
+  avatars?: Record<string, string>
   desktopPosts?: Record<string, string>
   exportDir?: string
   mcp?: boolean
 }
 export type Filters = {
+  insight?: 'review' | 'unknown'
   query?: string
   role?: string
   company?: string
@@ -162,10 +165,15 @@ export function fromProfile(p: Profile, conference: string, existing?: Contact):
 export function addMany(data: Data, incoming: Contact[]) {
   const contacts = new Map(data.contacts.map((c) => [keyFor(c), c]))
   const deleted = { ...data.deleted }
-  for (const c of incoming) {
+  for (const { avatar: _local, ...c } of incoming) {
     const key = keyFor(c)
     const old = contacts.get(key)
-    contacts.set(key, old ? { ...old, conferences: uniq([...old.conferences, ...c.conferences]) } : c)
+    contacts.set(key, old ? {
+      ...old,
+      telegram: c.source === 'Telegram Web' && !old.telegram && !old.manual.includes('telegram')
+        ? c.telegram : old.telegram,
+      conferences: uniq([...old.conferences, ...c.conferences]),
+    } : c)
     delete deleted[key]
   }
   return { ...data, contacts: Array.from(contacts.values()), deleted }

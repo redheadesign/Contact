@@ -1,9 +1,10 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { Profile } from './model'
-export type Hit = Profile & { warning?: string; channelState?: 'available' | 'none' | 'unknown' }
+export type Hit = Profile & { avatar?: string; warning?: string; channelState?: 'available' | 'none' | 'unknown' }
 export type Page = {
   items: Hit[]
   limited: boolean
+  avatarsLimited?: boolean
   next: string
   access?: 'hidden' | 'denied'
 }

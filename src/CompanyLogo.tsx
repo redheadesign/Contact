@@ -1,7 +1,7 @@
 import { createContext, useContext, useRef, useState } from 'react'
 import { Button, Input } from '@heroui/react'
 import { X } from 'lucide-react'
-import { companyBrand, companyKey } from './companies'
+import { companyBrand, companyKey, companyLogoKey } from './companies'
 import './company.css'
 
 export const CompanyLogos = createContext<Record<string, string>>({})
@@ -17,16 +17,18 @@ export function CompanyLogo({
   company,
   preview,
   demo,
+  decorative = false,
 }: {
   company: string
   preview?: string | null
   demo?: boolean
+  decorative?: boolean
 }) {
   const library = useContext(CompanyLogos)
   const key = companyKey(company)
   if (!key) return null
   const { icon, slug, mark } = companyBrand(company)
-  const logo = preview === undefined ? library['logo:' + key] : preview
+  const logo = preview === undefined ? library[companyLogoKey(company, library)] : preview
   const custom = typeof logo === 'string' && logo.startsWith('data:image/png;base64,') ? logo : ''
   const title = 'Компания · ' + company
   const first = [...key][0].toUpperCase()
@@ -50,10 +52,11 @@ export function CompanyLogo({
     <span
       className="company-logo"
       title={title}
-      aria-label={title}
-      role="img"
+      aria-label={decorative ? undefined : title}
+      role={decorative ? undefined : 'img'}
+      aria-hidden={decorative || undefined}
       data-brand={custom ? 'custom' : icon || mark || example ? slug : 'initial'}
-      style={{ background: custom ? 'white' : bg, color: ink }}
+      style={{ background: custom ? 'white' : slug === 'tbank' ? 'transparent' : bg, color: ink }}
     >
       {custom ? (
         <img src={custom} alt="" />
@@ -61,6 +64,17 @@ export function CompanyLogo({
         <svg viewBox="0 0 24 24" aria-hidden>
           {example ? (
             <path fill="white" fillRule="evenodd" d={example[1]} />
+          ) : mark && slug === 'alfa' ? (
+            <path
+              fill="#fff"
+              fillRule="evenodd"
+              d="M5.2 16.4 9.6 5.2C10 4 10.8 3.5 12 3.5s2 .5 2.4 1.7l4.4 11.2h-3.5l-.8-2.4h-5l-.8 2.4zm5.2-5h3.2L12 6.7zM5 18.3h14v2.5H5z"
+            />
+          ) : mark && slug === 'tbank' ? (
+            <>
+              <path fill={bg} d="M1 1h22v11.2c0 4.2-2.4 6.4-6.1 8.5L12 23.5l-4.9-2.8C3.4 18.6 1 16.4 1 12.2z" />
+              <path fill="#171717" d="M5.1 5.8h13.8v4.1c-.7-.8-1.6-1-3-1h-2v6.2c0 1.3.2 2.1.7 2.8H9.4c.5-.7.7-1.5.7-2.8V8.9h-2c-1.4 0-2.3.2-3 1z" />
+            </>
           ) : slug === 'sber' ? (
             <>
               <path fill="none" stroke="white" strokeWidth="2" d="M20 10a8.3 8.3 0 1 1-4-5.3" />
@@ -87,22 +101,19 @@ export function CompanyLogo({
               />
             ))
           ) : (
-            <>
-              <text
-                x="12"
-                y="12.8"
-                dominantBaseline="central"
-                textAnchor="middle"
-                fill="currentColor"
-                fontWeight={slug === 'yandex' ? 550 : 750}
-                fontSize={
-                  mark?.[1].length === 3 ? 9 : mark?.[1].length === 2 ? 12 : slug === 'yandex' ? 19 : 15
-                }
-              >
-                {mark?.[1] || first}
-              </text>
-              {slug === 'alfa' && <path fill="currentColor" d="M6 20h12v1.5H6z" />}
-            </>
+            <text
+              x="12"
+              y="12.8"
+              dominantBaseline="central"
+              textAnchor="middle"
+              fill="currentColor"
+              fontWeight={slug === 'yandex' ? 550 : 750}
+              fontSize={
+                mark?.[1].length === 3 ? 9 : mark?.[1].length === 2 ? 12 : slug === 'yandex' ? 19 : 15
+              }
+            >
+              {mark?.[1] || first}
+            </text>
           )}
         </svg>
       )}
@@ -128,7 +139,7 @@ export function LogoField({
   const library = useContext(CompanyLogos)
   const [error, setError] = useState('')
   const [busy, wait] = useState(false)
-  const key = 'logo:' + companyKey(company)
+  const key = companyLogoKey(company, library)
   const image = value?.key === key ? value.image : library[key]
   async function choose(files: FileList | null) {
     const file = files?.[0]

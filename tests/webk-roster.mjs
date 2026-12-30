@@ -85,6 +85,85 @@ try {
   })
   assert.deepEqual(await page.evaluate(() => window.touched), ['members'])
 
+  // Only fully rendered photos from this row's own avatar. Web K often
+  // renders a story ring first, followed by a low-resolution preview.
+  await profile({
+    count: '9 members',
+    rows: Array.from({ length: 9 }, (_, i) => row(i + 1, 'Photo ' + (i + 1))).join(''),
+  })
+  await page.evaluate(() => {
+    const make = (cls) => {
+      const el = document.createElement('canvas')
+      el.width = 120
+      el.height = 80
+      el.className = cls
+      const ctx = el.getContext('2d')
+      ctx.fillStyle = '#ff0000'
+      ctx.fillRect(0, 0, 120, 80)
+      return el
+    }
+    for (const [i, el] of [...document.querySelectorAll('#list .chatlist-chat')].entries()) {
+      const holder = document.createElement('div')
+      holder.className = 'avatar avatar-like dialog-avatar has-stories'
+      holder.dataset.peerId = i === 3 ? '900' : el.dataset.peerId
+      holder.style.cssText = 'float:left;width:42px;height:42px;overflow:hidden'
+      el.prepend(holder)
+      if (i === 0 || i === 8) {
+        const image = new Image()
+        image.className = 'avatar-photo'
+        image.src = make('').toDataURL()
+        // The second image is made available only as its row approaches.
+        if (i === 0) setTimeout(() => holder.append(image), 300)
+        else document.querySelector('.scrollable-y').addEventListener('scroll', () => {
+          if (holder.getBoundingClientRect().top < 200) holder.append(image)
+        })
+      } else if (i === 1) {
+        holder.append(make('avatar-stories-svg'))
+      } else if (i === 2) {
+        holder.append(make('avatar-photo avatar-photo-thumbnail'))
+      } else if (i === 4) {
+        el.querySelector('.dialog-subtitle').append(make('avatar-photo'))
+      } else if (i === 5) {
+        holder.hidden = true
+        holder.append(make('avatar-photo'))
+      } else if (i === 6) {
+        holder.textContent = 'AB'
+      } else {
+        holder.append(make('avatar-photo'))
+      }
+    }
+  })
+  const withPhotos = await read()
+  assert.equal(withPhotos.status, 'ok')
+  assert.deepEqual(withPhotos.members.filter(m => m.avatar).map(m => m.id), ['1', '8', '9'])
+  for (const { avatar } of withPhotos.members.filter(m => m.avatar)) {
+    assert.match(avatar, /^data:image\/jpeg;base64,\/9j\//)
+    assert.ok(avatar.length <= 4096)
+    assert.deepEqual(await page.evaluate(async src => {
+      const img = new Image()
+      img.src = src
+      await img.decode()
+      return [img.naturalWidth, img.naturalHeight]
+    }, avatar), [64, 64])
+  }
+  assert.deepEqual(await page.evaluate(() => window.touched), ['members'])
+
+  await profile({ rows: row(32, 'No access'), count: '1 member' })
+  await page.evaluate(() => {
+    document.querySelector('#list .chatlist-chat').insertAdjacentHTML('afterbegin',
+      '<div class="dialog-avatar" data-peer-id="32"><canvas class="avatar-photo"></canvas></div>')
+    const encode = HTMLCanvasElement.prototype.toDataURL
+    HTMLCanvasElement.prototype.toDataURL = function (...args) {
+      if (args[0] === 'image/jpeg') throw new DOMException('Unavailable avatar', 'SecurityError')
+      return encode.apply(this, args)
+    }
+    window.restoreCanvas = () => { HTMLCanvasElement.prototype.toDataURL = encode }
+  })
+  assert.deepEqual(await read(), {
+    status: 'ok', members: [{ id: '32', name: 'No access' }], avatarsLimited: true,
+  })
+  await page.evaluate(() => window.restoreCanvas())
+
   await profile({ rows: row(11, 'First') + row(12, 'Second') + row(13, 'Third'), count: '4 members' })
   await page.evaluate((markup) => {
     document.querySelector('.scrollable-y').addEventListener('scroll', () => {

@@ -65,8 +65,8 @@ try {
   const hello = messages.find((r) => r.id === 1)?.result
   assert.ok(hello?.protocolVersion === '2025-11-25' && hello.capabilities?.tools)
   const tools = messages.find((r) => r.id === 2)?.result?.tools
-  assert.ok(tools?.length === 1 && tools[0].name === 'export_contacts')
-  assert.ok(tools[0].inputSchema?.additionalProperties === false)
+  assert.deepEqual(tools.map(t => t.name).sort(), ['analyze_contacts', 'export_contacts'])
+  assert.ok(tools.every(t => t.inputSchema?.additionalProperties === false))
   assert.ok(messages.find((r) => r.id === 3)?.error?.code === -32602)
   assert.ok(!output.includes('invalid-path.json'), 'Сервер отразил недопустимый путь.')
   console.log('MCP работает. Рукопожатие, список инструментов и отклонение пути проверены.')

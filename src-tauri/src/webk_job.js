@@ -17,13 +17,28 @@ function webkJob(action, key, page, id) {
     const job = window[slot]
     if (job?.key !== key) return { status: 'unavailable' }
     if (!job.result) return { status: 'waiting' }
+    if (job.result.members?.length && !job.hasProfile()) {
+      clearTimeout(job.timer)
+      delete window[slot]
+      return { status: 'unavailable' }
+    }
+    // Keep individual WebView2/WKWebView callbacks small even if most of
+    // the roster has photos. Native code releases the list only on success.
+    if (job.result.members?.length > 128) {
+      return { status: 'batch', members: job.result.members.splice(0, 128) }
+    }
     clearTimeout(job.timer)
     delete window[slot]
     return job.result
   }
   if (id && window[marker] !== page) return { status: 'stale' }
   if (!id) delete window[marker]
-  const job = { key }
+  const job = {
+    key,
+    hasProfile: () => !webkGroupsLocked() && document.body.classList.contains('is-right-column-shown') &&
+      document.querySelector('#column-right .shared-media-container.active .profile-name .peer-title')
+        ?.dataset.peerId === id,
+  }
   if (window[slot]) clearTimeout(window[slot].timer)
   window[slot] = job
   const stop = () => window[slot] !== job || !here()

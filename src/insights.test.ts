@@ -1,0 +1,142 @@
+import { describe, expect, it } from 'vitest'
+import { analyzeContact, indexContacts, matchesIndexed } from './insights'
+import { completeness, empty, fromProfile, type Contact } from './model'
+
+const card = (values: Partial<Contact> = {}): Contact => ({
+  ...empty(), name: 'Ирина Демо', source: 'Telegram Web', exportable: false, ...values,
+})
+
+describe('local affiliation evidence', () => {
+  it.each([
+    ['Ирина | Альфа-Банк', 'Альфа-Банк', ''],
+    ['Ирина Т‑Банк', 'Т-Банк', ''],
+    ['Ирина Т-Банк Product Designer', 'Т-Банк', 'Product Designer'],
+    ['Денис Альфа-Банк команда платежей', 'Альфа-Банк', ''],
+    ['Ирина | PM @Tinkoff', 'Т-Банк', 'PM'],
+    ['Ирина / Альфабанк / аналитик', 'Альфа-Банк', 'аналитик'],
+    ['Ирина · CTO · Yandex', 'Яндекс', 'CTO'],
+    ['Ирина (VK Tech)', 'VK Tech', ''],
+    ['Ирина из Т-Банка', 'Т-Банк', ''],
+    ['Ирина | QA (Сбер)', 'Сбер', 'QA'],
+    ['Ирина — HR в Ozon', 'Ozon', 'HR'],
+    ['Ирина | Дизайнер в Сбербанке', 'Сбер', 'Дизайнер'],
+    ['Ирина | CTO at Forma', 'Forma', 'CTO'],
+  ])('reads an explicit name label from %s', (name, company, role) => {
+    const insight = analyzeContact(card({ name }))
+    expect(insight).toMatchObject({ company, role, confidence: 'medium', review: false })
+    expect(insight.reason).toMatch(/имен/)
+  })
+
+  it.each([
+    ['Я продакт в Альфа-Банке. Пишу про дизайн.', 'Альфа-Банк', 'продакт'],
+    ['I work at JetBrains', 'JetBrains', ''],
+    ['Работаю в компании Яндекс Маркет', 'Яндекс Маркет', ''],
+    ['CTO@Acme', 'Acme', 'CTO'],
+    ['ex-CEO at Alfa Bank, сейчас PM в Т-Банке', 'Т-Банк', 'PM'],
+    ['QA в Ozon Банк', 'Ozon Банк', 'QA'],
+    ['Раньше работал в Tinkoff; теперь аналитик в Авито', 'Авито', 'аналитик'],
+  ])('recognizes the current employer in %s', (bio, company, role) => {
+    const insight = analyzeContact(card({ bio }))
+    expect(insight).toMatchObject({ company, role, confidence: 'high', review: false })
+    expect(insight.reason).toMatch(/описани/)
+  })
+
+  it.each([
+    { name: 'Иван Альфа' },
+    { name: 'Олег Тинькофф' },
+    { name: 'Альфа-Банк' },
+    { name: 'Мария | Альфа' },
+    { name: 'Ирина | ex-Т-Банк' },
+    { name: 'Ирина | ex-CEO | Т-Банк' },
+    { bio: 'Меня интересует Т-Банк' },
+    { bio: 'Ищем разработчика в Альфа-Банк' },
+    { bio: 'Ищу работу в Т-Банке | Ozon' },
+    { bio: 'Больше не работаю в Т-Банке' },
+    { bio: 'Бывший CTO в Альфа-Банке' },
+    { bio: 'Ex-CTO at T-Bank. Looking for a job' },
+    { bio: 'Дизайнер в Москве' },
+    { bio: 'Разработчик из Казани' },
+    { name: 'Ирина | клиент Т-Банк' },
+    { bio: 'Я продакт в финтехе' },
+    { bio: 'Figma | Telegram | Notion' },
+    { bio: 'Работаю в Альфе' },
+    { telegram: '@ivan_alfabanker' },
+    { telegram: '@firstname_alfa' },
+    { channel: '@tbank' },
+    { conferences: ['Встреча Т-Банк', 'Т-Банк', 'Tinkoff IT'] },
+  ])('makes no employment claim from %o', (values) => {
+    expect(analyzeContact(card(values))).toMatchObject({
+      confidence: 'unknown', company: '', suggestion: '', review: false,
+    })
+  })
+  it('keeps handles as review suggestions, regardless of chat count', () => {
+    const row = card({ telegram: '@user_alfa_bank', conferences: ['Alfa Bank', 'День Альфа-Банка'] })
+    expect(analyzeContact(row)).toMatchObject({
+      confidence: 'low', review: true, company: '', suggestion: 'Альфа-Банк',
+    })
+    expect(indexContacts([row]).companies).toEqual([])
+  })
+  it('surfaces conflicting self-descriptions but treats spelling variants as one employer', () => {
+    const c = card({ name: 'Ирина | Tinkoff', bio: 'CTO в Альфа-Банке' })
+    const conflict = analyzeContact(c)
+    expect(conflict).toMatchObject({ confidence: 'conflict', review: true, company: '' })
+    expect(conflict.reason).toContain('Альфа-Банк')
+    expect(conflict.reason).toContain('Т-Банк')
+    expect(analyzeContact({ ...c, bio: 'CTO в Т-Банке' })).toMatchObject({
+      company: 'Т-Банк', confidence: 'high', review: false,
+    })
+  })
+  it('honors manual corrections, including explicitly blank company or role', () => {
+    const c = card({ company: 'Сбербанк', manual: ['company', 'role'], bio: 'CTO at Alfa Bank' })
+    expect(analyzeContact(c)).toMatchObject({ company: 'Сбер', confidence: 'manual', role: '' })
+    expect(analyzeContact({ ...c, company: '' })).toMatchObject({ company: '', confidence: 'unknown' })
+  })
+  it('keeps former employers out of the directory even if the old parser extracted a label', () => {
+    const old = fromProfile({ id: '1', name: 'Демо', username: '', bio: 'CTO в Москве' }, 'Форум')
+    expect(old.company).toBe('Москве')
+    expect(analyzeContact(old).confidence).toBe('unknown')
+    expect(analyzeContact(card({ company: 'ex-Яндекс' })).company).toBe('')
+  })
+})
+
+describe('directory recommendations', () => {
+  it('ranks facets by distinct contacts and keeps unknown and review separate', () => {
+    const rows = [
+      card({ name: 'Демо | Tinkoff', conferences: ['DevFest', 'devfest'] }),
+      card({ company: 'Т-Банк', role: 'PM', conferences: ['DevFest', 'Quant'] }),
+      card({ name: 'Макет — Альфа Банк', role: 'pm' }),
+      card({ name: 'Тест | Яндекс Маркет' }),
+      card({ name: 'Тест | Яндекс' }),
+      card({ conferences: ['Альфа-Банк'] }),
+      card({ telegram: '@alex_tbank' }),
+    ]
+    const original = structuredClone(rows)
+    const index = indexContacts([...rows, rows[1]])
+    expect(index.byId.size).toBe(rows.length)
+    expect(index.companies.length).toBe(4)
+    expect(index.companies[0]).toEqual({ name: 'Т-Банк', count: 2 })
+    expect(index.groups[0]).toEqual({ name: 'DevFest', count: 2 })
+    expect(index.roles).toEqual([{ name: 'PM', count: 2 }])
+    expect(index.unknown).toBe(1)
+    expect(index.review).toBe(1)
+    expect(rows).toEqual(original)
+  })
+  it('applies alias searches and filters without inflating battery or changing stored fields', () => {
+    const c = card({ name: 'Ирина | Т-Банк | аналитик', conferences: ['DevFest'] })
+    const row = analyzeContact(c)
+    expect(matchesIndexed(c, { query: 'tinkoff аналитик', company: 'T Bank', role: 'аналитик' }, row)).toBe(true)
+    expect(matchesIndexed(c, { query: 'тинькофф', conference: 'другое' }, row)).toBe(false)
+    expect(matchesIndexed(c, { minCompleteness: 2 }, row)).toBe(false)
+    expect(completeness(c)).toBe(1)
+    expect(c.company).toBe('')
+    expect(c.role).toBe('')
+    expect(c.exportable).toBe(false)
+  })
+  it('does not advertise a weak suggestion as confirmed', () => {
+    const c = card({ telegram: '@anna_tbank' })
+    const row = analyzeContact(c)
+    expect(matchesIndexed(c, { insight: 'review' }, row)).toBe(true)
+    expect(matchesIndexed(c, { insight: 'unknown' }, row)).toBe(false)
+    expect(matchesIndexed(c, { company: 'Т-Банк' }, row)).toBe(false)
+  })
+})

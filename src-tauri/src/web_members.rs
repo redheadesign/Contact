@@ -1,6 +1,7 @@
 //! User-initiated list reader for the bundled WebK window. Only the local
 //! main window can start a job. The remote page never gets a command bridge.
 use crate::{web_login::LABEL, Reply, Session};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -17,6 +18,11 @@ const REOPEN: &str = "Откройте Telegram Web в Contact и снова з�
 const RETRY: &str = "Не удалось прочитать список Telegram Web. Обновите список или откройте нужную папку в веб-окне.";
 const CANCELLED: &str = "Загрузка отменена.";
 const BUSY: &str = "Дождитесь загрузки или нажмите «Отменить».";
+const PHOTO_PREFIX: &str = "data:image/jpeg;base64,";
+const PHOTO_LIMIT: usize = 4096;
+const PHOTO_BUDGET: usize = 16 * 1024 * 1024;
+const BATCH_SIZE: usize = 128;
+const MAX_MEMBERS: usize = 10000;
 
 #[derive(Default)]
 pub struct WebAccess(Mutex<Access>);
@@ -95,6 +101,8 @@ struct Member {
     name: String,
     #[serde(default)]
     username: String,
+    #[serde(default)]
+    avatar: Option<String>,
 }
 #[derive(Deserialize)]
 struct ResultPage {
@@ -103,6 +111,55 @@ struct ResultPage {
     groups: Vec<Group>,
     #[serde(default)]
     members: Vec<Member>,
+    #[serde(default, rename = "avatarsLimited")]
+    avatars_limited: bool,
+}
+
+// Accept the bounded baseline JPEG canvas output only. Check the actual
+// frame dimensions before giving it to the UI. Do not retain EXIF, comments
+// or other metadata even if the remote page supplies a modified data URI.
+fn thumbnail(uri: &str) -> Option<String> {
+    if uri.len() > PHOTO_LIMIT {
+        return None;
+    }
+    let bytes = STANDARD.decode(uri.strip_prefix(PHOTO_PREFIX)?).ok()?;
+    let mut rest = bytes
+        .strip_prefix(&[0xff, 0xd8])?
+        .strip_suffix(&[0xff, 0xd9])?;
+    let mut clean = vec![0xff, 0xd8];
+    let (mut frame, mut quant, mut huffman) = (false, false, false);
+    while let [0xff, marker, hi, lo, ..] = rest {
+        let length = usize::from(u16::from_be_bytes([*hi, *lo])) + 2;
+        let segment = rest.get(..length)?;
+        let body = segment.get(4..)?;
+        rest = &rest[length..];
+        match *marker {
+            0xe0..=0xef | 0xfe => continue,
+            0xdb if body.len() >= 65 => quant = true,
+            0xc4 if body.len() >= 18 => huffman = true,
+            0xdd if body.len() == 2 => {}
+            0xc0 if !frame && body.len() == 15 && body.starts_with(&[8, 0, 64, 0, 64, 3]) => {
+                frame = true;
+            }
+            0xda if frame && quant && huffman && body.len() == 10 && body[0] == 3 => {
+                if rest.is_empty()
+                    || rest.ends_with(&[0xff])
+                    || rest
+                        .windows(2)
+                        .any(|p| p[0] == 0xff && !matches!(p[1], 0x00 | 0xd0..=0xd7))
+                {
+                    return None;
+                }
+                clean.extend_from_slice(segment);
+                clean.extend_from_slice(rest);
+                clean.extend_from_slice(&[0xff, 0xd9]);
+                return Some(format!("{PHOTO_PREFIX}{}", STANDARD.encode(clean)));
+            }
+            _ => return None,
+        }
+        clean.extend_from_slice(segment);
+    }
+    None
 }
 
 // Never forward free-form values returned by a website to the main window.
@@ -119,9 +176,11 @@ fn checked(data: ResultPage, roster: bool) -> Reply<(Value, Option<HashSet<Strin
     let mut ids = HashSet::new();
     let mut rows = vec![];
     if roster {
-        if data.members.len() > 10000 || !data.groups.is_empty() {
+        if data.members.len() > MAX_MEMBERS || !data.groups.is_empty() {
             return Err(RETRY.into());
         }
+        let mut photo_budget = PHOTO_BUDGET;
+        let mut avatars_limited = data.avatars_limited;
         for item in data.members {
             let name = clean(&item.name);
             if !numeric_id(&item.id) || name.is_empty() {
@@ -139,9 +198,21 @@ fn checked(data: ResultPage, roster: bool) -> Reply<(Value, Option<HashSet<Strin
             } else {
                 ""
             };
-            rows.push(json!({"id":item.id,"name":name,"username":user}));
+            let mut row = json!({"id":item.id,"name":name,"username":user});
+            if let Some(raw) = item.avatar {
+                if let Some(photo) = thumbnail(&raw).filter(|s| s.len() <= photo_budget) {
+                    photo_budget -= photo.len();
+                    row["avatar"] = Value::String(photo);
+                } else {
+                    avatars_limited = true;
+                }
+            }
+            rows.push(row);
         }
         let mut reply = json!({"items":rows,"limited":limited});
+        if avatars_limited {
+            reply["avatarsLimited"] = Value::Bool(true);
+        }
         match data.status.as_str() {
             "hidden" => reply["access"] = json!("hidden"),
             "unavailable" => reply["access"] = json!("denied"),
@@ -169,7 +240,7 @@ fn checked(data: ResultPage, roster: bool) -> Reply<(Value, Option<HashSet<Strin
     }
 }
 
-fn evaluate(window: &WebviewWindow, script: String) -> Reply<ResultPage> {
+fn evaluate(window: &WebviewWindow, script: String, budget: &mut usize) -> Reply<ResultPage> {
     let (tx, rx) = mpsc::sync_channel(1);
     window
         .eval_with_callback(script, move |result| {
@@ -179,10 +250,35 @@ fn evaluate(window: &WebviewWindow, script: String) -> Reply<ResultPage> {
     let raw = rx
         .recv_timeout(Duration::from_secs(6))
         .map_err(|_| REOPEN)?;
-    if raw.len() > 12 * 1024 * 1024 {
+    if raw.len() > 2 * 1024 * 1024 {
         return Err(RETRY.into());
     }
+    *budget = budget.checked_sub(raw.len()).ok_or(RETRY)?;
     serde_json::from_str(&raw).map_err(|_| RETRY.into())
+}
+
+// A batch is an intermediate callback, not a result. Discard its photos if
+// the window goes away, the page changes or access is revoked mid-transfer.
+fn append_batch(pending: &mut Vec<Member>, page: &mut ResultPage) -> Reply<()> {
+    if !page.groups.is_empty()
+        || page.members.len() > BATCH_SIZE
+        || pending.len() + page.members.len() > MAX_MEMBERS
+    {
+        return Err(RETRY.into());
+    }
+    if page.status == "batch" {
+        if page.members.len() != BATCH_SIZE {
+            return Err(RETRY.into());
+        }
+        pending.append(&mut page.members);
+    } else if !pending.is_empty() {
+        if !matches!(page.status.as_str(), "ok" | "partial") || page.members.is_empty() {
+            return Err(REOPEN.into());
+        }
+        pending.append(&mut page.members);
+        page.members = std::mem::take(pending);
+    }
+    Ok(())
 }
 
 fn script(action: &str, key: u128, page: u128, group: Option<&str>) -> String {
@@ -207,6 +303,8 @@ fn run(app: &AppHandle, group: Option<&str>) -> Reply<Value> {
         let limit = Duration::from_secs(if group.is_some() { 105 } else { 45 });
         let poll = script("poll", key, page, group);
         let mut first = true;
+        let mut pending = vec![];
+        let mut budget = PHOTO_BUDGET + 12 * 1024 * 1024;
         loop {
             if access.0.lock().map_err(|_| RETRY)?.active != Some(key) {
                 return Err(CANCELLED.into());
@@ -229,7 +327,13 @@ fn run(app: &AppHandle, group: Option<&str>) -> Reply<Value> {
                 poll.clone()
             };
             first = false;
-            let response = evaluate(&window, code)?;
+            let mut response = evaluate(&window, code, &mut budget)?;
+            if group.is_some() {
+                append_batch(&mut pending, &mut response)?;
+                if response.status == "batch" {
+                    continue;
+                }
+            }
             if response.status != "waiting" {
                 return checked(response, group.is_some());
             }
@@ -281,6 +385,74 @@ mod tests {
     use super::*;
     fn page(value: Value) -> ResultPage {
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn photos_are_small_local_jpegs_without_metadata() {
+        // Uniform red canvas, 64x64, encoded by Chromium at quality 0.74.
+        let red = "/9j/2wBDAAgGBgcGBQgHBwcJCQgKDBUODAsLDBkSEw8VHhsgHx4bHR0hJTApISMtJB0dKjkqLTEzNjY2ICg7Pzo0PjA1NjP/2wBDAQkJCQwLDBgODhgzIh0iMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzP/wAARCABAAEADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAYH/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AiwEy3EAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB/9k=";
+        let uri = format!("{PHOTO_PREFIX}{red}");
+        assert_eq!(thumbnail(&uri).as_deref(), Some(uri.as_str()));
+        let encode = |bytes| format!("{PHOTO_PREFIX}{}", STANDARD.encode(bytes));
+        let mut bytes = STANDARD.decode(red).unwrap();
+        bytes.splice(2..2, [0xff, 0xe1, 0, 6, 1, 2, 3, 4]);
+        assert_eq!(thumbnail(&encode(bytes)).as_deref(), Some(uri.as_str()));
+        let mut bytes = STANDARD.decode(red).unwrap();
+        let frame = bytes
+            .windows(2)
+            .position(|pair| pair == [0xff, 0xc0])
+            .unwrap();
+        bytes[frame + 5] = 128; // Incorrect encoded height.
+        assert_eq!(thumbnail(&encode(bytes)), None);
+        assert_eq!(thumbnail(&uri.replace("jpeg", "png")), None);
+        assert_eq!(thumbnail("https://example.invalid/avatar.jpg"), None);
+        assert_eq!(
+            thumbnail(&format!("{PHOTO_PREFIX}{}", "a".repeat(4096))),
+            None
+        );
+        assert_eq!(thumbnail(&format!("{PHOTO_PREFIX}/9j/2Q==")), None);
+        let (answer, _) = checked(
+            page(json!({"status":"ok","members":[
+                {"id":"1","name":"Photo","avatar":uri},
+                {"id":"2","name":"No photo","avatar":"file:///x.jpg"}
+            ]})),
+            true,
+        )
+        .unwrap();
+        assert_eq!(answer["items"][0]["avatar"], uri);
+        assert!(answer["items"][1].get("avatar").is_none());
+        assert_eq!(answer["avatarsLimited"], true);
+        assert_eq!(answer["limited"], false);
+    }
+
+    #[test]
+    fn only_a_complete_set_of_packets_reaches_the_picker() {
+        let chunk = || {
+            page(json!({"status":"batch","members":
+                (1..=128).map(|id| json!({"id":id.to_string(),"name":"example"})).collect::<Vec<_>>()
+            }))
+        };
+        let mut pending = vec![];
+        assert!(append_batch(
+            &mut pending,
+            &mut page(json!({"status":"batch","members":[]}))
+        )
+        .is_err());
+        append_batch(&mut pending, &mut chunk()).unwrap();
+        assert_eq!(pending.len(), 128);
+        assert!(append_batch(&mut pending, &mut page(json!({"status":"unavailable"}))).is_err());
+        let mut pending = vec![];
+        append_batch(&mut pending, &mut chunk()).unwrap();
+        let mut last = page(json!({"status":"partial","members":[{"id":"129","name":"end"}]}));
+        append_batch(&mut pending, &mut last).unwrap();
+        assert!(pending.is_empty());
+        assert_eq!(last.members.len(), 129);
+        assert_eq!(last.members[0].id, "1");
+        assert_eq!(last.members[128].id, "129");
+        for _ in 0..78 {
+            append_batch(&mut pending, &mut chunk()).unwrap()
+        }
+        assert!(append_batch(&mut pending, &mut chunk()).is_err());
     }
     #[test]
     fn only_listed_group_ids_and_current_request_are_valid() {

@@ -9,17 +9,24 @@ import { EmptyState, ListView } from '#contact-list'
 import { ContactName, Portrait } from './parts'
 import { fromProfile, handle, normalize, type Contact, type Group } from './model'
 import { reason, type Hit, type Page } from './api'
+import { collectPhotos, sourceChats } from './photos'
 import './web-import.css'
 
 export type WebImportProps = {
   add: () => void
   contacts: Contact[]
   save: (batch: Contact[]) => void
+  photoMode?: {
+    target?: string
+    avatars?: Record<string, string>
+    commit: (avatars: Record<string, string>, count: number) => Promise<void>
+    close: () => void
+  }
 }
 
 type Chat = Group & { uncertain?: boolean }
 type ChatList = { state: 'login' | 'ready'; groups: Chat[]; limited?: boolean }
-type Member = Pick<Hit, 'id' | 'name' | 'username'> & { chats: Set<string> }
+type Member = Pick<Hit, 'id' | 'name' | 'username' | 'avatar'> & { chats: Set<string> }
 type Roster = { members: Member[]; notices: string[] }
 type Progress = { title: string; index: number; total: number }
 
@@ -27,21 +34,24 @@ type Progress = { title: string; index: number; total: number }
 // Neither a display name nor a reusable username is an identity.
 function mergeMembers(people: Map<string, Member>, chat: Chat, page: Omit<Page, 'next'>) {
   if (page.access === 'denied') return 'Список участников недоступен'
-  for (const { id, name, username } of page.items) {
+  for (const { id, name, username, avatar } of page.items) {
     let member = people.get(id)
     if (!member) {
       member = { id, name, username: handle(username), chats: new Set() }
       people.set(id, member)
     }
     if (!member.username) member.username = handle(username)
+    if (!member.avatar && avatar) member.avatar = avatar
     member.chats.add(chat.title)
   }
   if (page.access === 'hidden') return 'Telegram скрывает часть участников'
+  if (page.avatarsLimited && page.limited) return 'Получена часть списка и фотографий'
+  if (page.avatarsLimited) return 'Не все фотографии загрузились'
   if (page.limited) return 'Получена только часть списка'
   if (!page.items.length) return 'Нет доступных участников'
 }
 
-export function WebImport({ contacts, save, add, direct }: WebImportProps & { direct: () => void }) {
+export function WebImport({ contacts, save, add, direct, photoMode }: WebImportProps & { direct: () => void }) {
   const [chats, setChats] = useState<ChatList>()
   const [picked, pick] = useState(new Set<string>())
   const [progress, setProgress] = useState<Progress>()
@@ -60,6 +70,11 @@ export function WebImport({ contacts, save, add, direct }: WebImportProps & { di
     running.current = false
   }
   useEffect(() => cancel, [])
+  useEffect(() => {
+    if (!photoMode) return
+    const launch = window.setTimeout(() => void connect(), 0)
+    return () => clearTimeout(launch)
+  }, [])
 
   async function connect() {
     if (running.current) return
@@ -80,6 +95,12 @@ export function WebImport({ contacts, save, add, direct }: WebImportProps & { di
           if (list.state === 'login') {
             timer.current = window.setTimeout(check, 1200)
             return
+          }
+          if (photoMode) {
+            const sources = sourceChats(contacts, photoMode.target)
+            const titles = new Map<string, number>()
+            for (const row of list.groups) titles.set(row.title, (titles.get(row.title) || 0) + 1)
+            pick(new Set(list.groups.filter(g => sources.has(g.title) && titles.get(g.title) === 1).map(g => g.id)))
           }
           setChats(list)
         } catch (e) {
@@ -139,6 +160,10 @@ export function WebImport({ contacts, save, add, direct }: WebImportProps & { di
     </Card>
   )
 
+  if (roster && photoMode) return (
+    <PhotoReview mode={photoMode} contacts={contacts} roster={roster} back={() => show(undefined)} />
+  )
+
   if (roster) return (
     <MemberList
       roster={roster}
@@ -164,10 +189,10 @@ export function WebImport({ contacts, save, add, direct }: WebImportProps & { di
     <>
       <header className="line chat-heading">
         <Button isIconOnly variant="ghost" className="icon white" aria-label="К входу в Telegram"
-          onPress={() => setChats(undefined)}>
+          onPress={() => photoMode ? photoMode.close() : setChats(undefined)}>
           <ArrowLeft size={19} />
         </Button>
-        <h1>Выберите чаты</h1>
+        <h1>{photoMode ? 'Фото контактов' : 'Выберите чаты'}</h1>
         <Button variant="ghost" className="link" onPress={() =>
           void invoke('telegram_web').then(() => switchFolder(true), (e) => {
             fail(reason(e))
@@ -183,13 +208,14 @@ export function WebImport({ contacts, save, add, direct }: WebImportProps & { di
       {chats.groups.length ? (
         <>
           <p className="muted">
+            {photoMode && 'Проверьте выбранные чаты. Обновим только фото сохранённых людей по Telegram ID. '}
             Telegram может отметить выбранные чаты как прочитанные.
             {chats.limited && ' Загружена часть списка.'}
           </p>
           <Picker rows={chats.groups} selected={picked} select={pick} />
           <Button variant="primary" className="primary sticky" isDisabled={!picked.size}
             onPress={() => void fetchPeople()}>
-            <UsersRound size={17} /> Показать участников{picked.size ? ' · ' + picked.size : ''}
+            <UsersRound size={17} /> {photoMode ? 'Найти фото' : 'Показать участников'}{picked.size ? ' · ' + picked.size : ''}
           </Button>
         </>
       ) : (
@@ -214,7 +240,8 @@ export function WebImport({ contacts, save, add, direct }: WebImportProps & { di
       {waiting && (
         <Button variant="ghost" className="link" onPress={() => { cancel(); wait(false) }}>Отменить</Button>
       )}
-      <small>Выберите чаты после входа. Участники появятся в одном списке для выбора.</small>
+      <small>{photoMode ? 'Выберите чаты для обновления фотографий.' : 'Выберите чаты после входа. Участники появятся в одном списке для выбора.'}</small>
+      {photoMode && <Button variant="ghost" className="link" onPress={photoMode.close}>В картотеку</Button>}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="web-alternatives">
         {error && (
@@ -223,9 +250,43 @@ export function WebImport({ contacts, save, add, direct }: WebImportProps & { di
             Открыть в браузере
           </Button>
         )}
-        <Button variant="ghost" className="link" onPress={add}>Добавить контакт</Button>
-        <Button variant="ghost" className="link quiet" onPress={direct}>Подключить через API</Button>
+        {!photoMode && <Button variant="ghost" className="link" onPress={add}>Добавить контакт</Button>}
+        {!photoMode && <Button variant="ghost" className="link quiet" onPress={direct}>Подключить через API</Button>}
       </div>
+    </Card>
+  )
+}
+
+function PhotoReview({ mode, contacts, roster, back }: {
+  mode: NonNullable<WebImportProps['photoMode']>
+  contacts: Contact[]
+  roster: Roster
+  back: () => void
+}) {
+  const [pending, setPending] = useState(false)
+  const [error, fail] = useState('')
+  const summary = useMemo(() => collectPhotos(
+    { contacts, avatars: mode.avatars, deleted: {} },
+    roster.members.filter(m => !mode.target || m.id === mode.target),
+  ), [contacts, mode.avatars, mode.target, roster])
+  const changed = roster.members.filter(m => summary.avatars[m.id] && summary.avatars[m.id] !== mode.avatars?.[m.id])
+  return (
+    <Card className="connect stack telegram-login web-login">
+      <h2>{summary.changed ? 'Новые фото · ' + summary.changed : 'Новых фото нет'}</h2>
+      {!!changed.length && <div className="line">{changed.slice(0, 5).map(m => <Portrait key={m.id} c={m} />)}</div>}
+      <p className="muted">{summary.changed
+        ? 'Сохранятся только фотографии в зашифрованной картотеке на этом устройстве.'
+        : 'Telegram мог скрыть фотографии или не успеть их загрузить. Старые фото сохранены.'}</p>
+      {!!summary.skipped && <small>Достигнут лимит фото. Пропущено · {summary.skipped}</small>}
+      {roster.notices.map((s,i) => <small key={i}>{s}</small>)}
+      {error && <p className="error">{error}</p>}
+      {!!summary.changed && <Button variant="primary" className="primary" isDisabled={pending} onPress={async () => {
+        setPending(true)
+        try { await mode.commit(summary.avatars, summary.changed) }
+        catch (e) { fail(reason(e)); setPending(false) }
+      }}>Сохранить фото</Button>}
+      <Button variant="ghost" className="link" isDisabled={pending} onPress={back}>К списку чатов</Button>
+      <Button variant="ghost" className="link" isDisabled={pending} onPress={mode.close}>В картотеку</Button>
     </Card>
   )
 }
@@ -244,6 +305,7 @@ function MemberList({ roster, contacts, save, back, retry }: Pick<WebImportProps
   function submit() {
     const cards = roster.members.filter((p) => selected.has(p.id)).map((p) => ({
       ...fromProfile(p, ''),
+      avatar: p.avatar,
       conferences: [...p.chats],
       source: 'Telegram Web',
     }))

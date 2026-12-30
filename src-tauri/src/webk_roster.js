@@ -3,9 +3,13 @@
 // a member: that would open a private conversation, not just a profile.
 async function webkRoster(id, cancelled) {
   const people = new Map()
+  const rows = new WeakMap()
+  let photoBudget = 16 * 1024 * 1024
+  let avatarsLimited = false
   const finish = (status) => ({
     status,
     members: status === 'ok' || status === 'partial' ? [...people.values()] : [],
+    ...(avatarsLimited && (status === 'ok' || status === 'partial') ? { avatarsLimited: true } : {}),
   })
   if (!/^-[1-9]\d{0,15}$/.test(id)) return finish('unavailable')
   const start = Date.now()
@@ -78,19 +82,78 @@ async function webkRoster(id, cancelled) {
   const readRows = (list) => {
     for (const row of list.querySelectorAll('.chatlist-chat[data-peer-id]')) {
       const uid = row.dataset.peerId
-      if (!/^[1-9]\d{0,15}$/.test(uid) || Number(uid) >= 2 ** 52 || people.has(uid) || !visible(row)) continue
+      if (rows.get(row)?.id === uid || !/^[1-9]\d{0,15}$/.test(uid) ||
+          Number(uid) >= 2 ** 52 || !visible(row)) continue
       const title = row.querySelector('.dialog-title .peer-title, .user-title .peer-title')
       if (!visible(title) || (title.dataset.peerId && title.dataset.peerId !== uid)) continue
       const label = title.querySelector('.peer-title-inner') || title
       const name = label.innerText.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ')
         .replace(/\s+/g, ' ').trim()
       if (!name) continue
-      const member = { id: uid, name: Array.from(name).slice(0, 128).join('') }
+      const member = people.get(uid) || { id: uid, name: Array.from(name).slice(0, 128).join('') }
       const sub = row.querySelector('.dialog-subtitle .username') || row.querySelector('.dialog-subtitle')
       const handle = visible(sub) && sub.innerText.trim().match(/^@([a-z][a-z0-9_]{0,31})$/i)
       if (handle) member.username = handle[1]
       people.set(uid, member)
+      rows.set(row, member)
       if (people.size >= 10000) break
+    }
+  }
+
+  // Web K loads photos lazily. Revisit rendered photos even after a row's
+  // title was indexed. Never fetch a URL, open a user, or copy a story ring,
+  // stripped preview, initials, badges, message images or the original file.
+  const canvas = document.createElement('canvas')
+  canvas.height = 64
+  const unavailable = new WeakSet()
+  let lastPhoto = 0
+  const readPhotos = (list) => {
+    const root = '.dialog-avatar[data-peer-id]'
+    for (const media of list.querySelectorAll(
+      root + ' img.avatar-photo:not(.avatar-photo-thumbnail), ' +
+      root + ' canvas.avatar-photo:not(.avatar-photo-thumbnail)',
+    )) {
+      const row = media.closest('.chatlist-chat')
+      const member = rows.get(row)
+      if (!member || member.avatar || unavailable.has(media) || row.dataset.peerId !== member.id ||
+          media.closest(root).dataset.peerId !== member.id || !visible(media) ||
+          getComputedStyle(media).opacity === '0') continue
+      if (photoBudget <= 0) { avatarsLimited = true; break }
+      try {
+        let w = media.width, h = media.height
+        if (media instanceof HTMLImageElement) {
+          if (!media.complete || !media.currentSrc) continue
+          const src = media.currentSrc
+          if (!/^data:image\/(?:jpeg|webp|png);base64,/i.test(src)) {
+            const url = new URL(src)
+            if (!['https:', 'blob:'].includes(url.protocol) || url.origin !== 'https://web.telegram.org')
+              continue
+          }
+          w = media.naturalWidth
+          h = media.naturalHeight
+        }
+        const side = Math.min(w, h)
+        if (side < 16 || Math.max(w, h) > 8192) continue
+        // Reset the canvas before every draw, including after a tainted image.
+        canvas.width = 64
+        const ctx = canvas.getContext('2d', { alpha: false })
+        ctx.drawImage(media, (w - side) / 2, (h - side) / 2, side, side, 0, 0, 64, 64)
+        let data = canvas.toDataURL('image/jpeg', 0.74)
+        if (data.length > 4096) data = canvas.toDataURL('image/jpeg', 0.45)
+        if (!data.startsWith('data:image/jpeg;base64,') || data.length > 4096 ||
+            data.length > photoBudget) {
+          unavailable.add(media)
+          avatarsLimited = true
+          continue
+        }
+        member.avatar = data
+        photoBudget -= data.length
+        lastPhoto = Date.now()
+      } catch {
+        // Some renderers disallow reading a cross-origin canvas. Keep the name.
+        unavailable.add(media)
+        avatarsLimited = true
+      }
     }
   }
 
@@ -111,17 +174,25 @@ async function webkRoster(id, cancelled) {
         scroll.scrollTop = 0
       }
       readRows(list)
+      readPhotos(list)
       if (people.size >= 10000) return finish('partial')
       if (size !== people.size || previousTop !== scroll.scrollTop) lastProgress = Date.now()
       previousTop = scroll.scrollTop
       const bottom = scroll.scrollHeight - scroll.clientHeight
       const idle = Date.now() - lastProgress
+      const lazyPhotos = !!list.querySelector('.dialog-avatar[data-peer-id]')
       if (bottom - scroll.scrollTop > 2) {
         // SortedUserList keeps rendered rows. For a virtualized variant step
         // through overlapping viewports so no recycled entries are lost.
         const virtual = list.closest('.virtual-chatlist') || list.querySelector('.virtual-chatlist')
-        scroll.scrollTop = virtual ? scroll.scrollTop + Math.max(1, scroll.clientHeight * 0.8) : bottom
-      } else if (people.size && idle >= 450 && expected && people.size === expected) {
+        // Pass through each viewport so Web K itself can render the photos.
+        // Preserve enough time at the end for the rest of a long member list.
+        const stepPhotos = lazyPhotos && Date.now() - start < 45000 && photoBudget > 0
+        if (lazyPhotos && !stepPhotos) avatarsLimited = true
+        scroll.scrollTop = virtual || stepPhotos
+          ? scroll.scrollTop + Math.max(1, scroll.clientHeight * 0.8) : bottom
+      } else if (people.size && idle >= (lazyPhotos ? 950 : 450) && expected &&
+                 people.size === expected && (Date.now() - lastPhoto >= 600 || idle >= 4000)) {
         return finish('ok')
       }
     }
@@ -129,7 +200,7 @@ async function webkRoster(id, cancelled) {
     // everyone. Return a partial list when the count is missing or larger.
     if (Date.now() - lastProgress > (people.size ? 4000 : 7000))
       return finish(people.size ? 'partial' : 'unavailable')
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await new Promise((resolve) => setTimeout(resolve, 100))
   }
   return finish(people.size ? 'partial' : 'unavailable')
 }

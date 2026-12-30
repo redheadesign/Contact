@@ -282,11 +282,32 @@ async fn link(target: String) -> Reply<()> {
 #[tauri::command]
 async fn queue_poll(session: State<'_, Session>) -> Reply<Option<Value>> {
     let _guard = session.guard()?;
-    mcp::poll(&session.dir)
+    let request = mcp::poll(&session.dir)?;
+    if let Some(id) = request.as_ref().and_then(|r| r["id"].as_str()) {
+        if vault::load()?["data"]["mcp"] != true {
+            mcp::finish(&session.dir, id, "cancelled")?;
+            return Ok(None);
+        }
+    }
+    Ok(request)
 }
 #[tauri::command]
 async fn queue_cancel(session: State<'_, Session>, id: String) -> Reply<()> {
     mcp::finish(&session.dir, &id, "cancelled")
+}
+
+#[tauri::command]
+async fn approve_analysis(app: tauri::AppHandle, id: String, report: Value) -> Reply<()> {
+    // Keep approval serialized with locking and changes to MCP permissions.
+    // The local handoff is bounded and runs off the event loop.
+    tauri::async_runtime::spawn_blocking(move || {
+        let session = app.state::<Session>();
+        let _guard = session.guard()?;
+        let doc = vault::load()?;
+        tauri::async_runtime::block_on(mcp::approve(&session.dir, &id, &doc["data"], &report))
+    })
+    .await
+    .map_err(|_| "Не удалось передать сводку.")?
 }
 
 fn nullable(value: &Value) -> Value {
@@ -402,6 +423,7 @@ fn main() {
         link,
         queue_poll,
         queue_cancel,
+        approve_analysis,
         export_json,
         tg_app::telegram_configure,
         tg_app::telegram_forget,

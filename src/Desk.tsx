@@ -1,6 +1,6 @@
 import { Button } from '@heroui/react'
 import { CheckField } from './Kit'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import {
   Settings2,
@@ -27,7 +27,6 @@ import {
   examples,
   fromProfile,
   keyFor,
-  matches,
   type Contact,
   type Data,
   type Filters,
@@ -43,7 +42,12 @@ import { validateTransfer } from './transfer'
 import { Updates, useUpdates, type UpdatesInfo } from './Updates'
 import { Navbar, Segment } from '#contact-list'
 import { CompanyLogos, type LogoChange } from './CompanyLogo'
-import { companyKey } from './companies'
+import { companyKey, companyLogoKey } from './companies'
+import { indexContacts, matchesIndexed } from './insights'
+import { Analysis, report } from './Analysis'
+import { WebImport } from './WebImport'
+import { LocalPhotos } from './parts'
+import { collectPhotos } from './photos'
 
 const titles = {
   settings: 'Настройки',
@@ -61,11 +65,13 @@ const titles = {
   logout: 'Отключить Telegram?',
   json: 'Выгрузка JSON',
   approve: 'Запрос через MCP',
+  analysis: 'Разбор контактов',
+  shareSummary: 'Сводка для ассистента',
   refresh: 'Обновление профиля',
   loading: 'Профиль Telegram',
 }
 type Dialog = keyof typeof titles
-type Request = { id: string; filters: Filters }
+type Request = { id: string; filters: Filters; tool?: 'analyze_contacts' }
 const native = isTauri()
 
 export function Desk(props: {
@@ -83,13 +89,19 @@ export function Desk(props: {
   const [demo, simulate] = useState(!native),
     [sample, simulateWrite] = useState<Data>(() => ({ contacts: examples(), deleted: {} }))
   const data = demo ? sample : db
+  const index = useMemo(() => indexContacts(data.contacts), [data.contacts])
+  const counts = useMemo(() => report(index), [index])
+  const [pictures, setPictures] = useState<{target?: string}>()
+  const totalTg = data.contacts.filter(c => c.tgId).length
+  const photoCount = Object.keys(data.avatars || {}).length
+  const search = (c: Contact, f: Filters) => matchesIndexed(c, f, index.byId.get(c.id)!)
   const [tab, go] = useState<'contacts' | 'tg'>('contacts'),
     [ready, online] = useState(false)
   const [modal, open] = useState<Dialog>(),
     [current, view] = useState<Contact>(empty),
     [warn, warning] = useState('')
   const [batch, prepare] = useState<Contact[]>([]),
-    [{ existing, linked }, summarize] = useState({ existing: 0, linked: 0 }),
+    [{ existing, linked, refreshed }, summarize] = useState({ existing: 0, linked: 0, refreshed: 0 }),
     [permit, allow] = useState(false),
     [outbound, allowExport] = useState(false)
   const [filters, filter] = useState<Filters>({}),
@@ -107,6 +119,8 @@ export function Desk(props: {
       return
     }
     validateTransfer({ version: 1, contacts: next.contacts })
+    if (next.avatars && next.contacts !== data.contacts)
+      next = { ...next, avatars: collectPhotos(next).avatars }
     if (next.desktopPosts && next.contacts !== data.contacts) {
       const active = new Set(next.contacts.map((c) => c.tgId))
       next = {
@@ -174,7 +188,7 @@ export function Desk(props: {
     return () => clearInterval(timer)
   }, [ready, demo])
   useEffect(() => {
-    if (!db.mcp || !db.exportDir || modal || demo || request || !native) return
+    if (!db.mcp || modal || demo || request || !native || tab !== 'contacts') return
     let alive = true,
       checking = false
     const timer = setInterval(async () => {
@@ -188,7 +202,7 @@ export function Desk(props: {
           return
         }
         ask(r)
-        open('approve')
+        open(r.tool === 'analyze_contacts' ? 'shareSummary' : 'approve')
       } catch (e) {
         notify(reason(e))
       } finally {
@@ -199,7 +213,7 @@ export function Desk(props: {
       alive = false
       clearInterval(timer)
     }
-  }, [db, modal, demo, request])
+  }, [db, modal, demo, request, tab])
   useEffect(() => {
     if (request) {
       const t = setTimeout(() => {
@@ -215,11 +229,13 @@ export function Desk(props: {
       return
     }
     if (t === 'tg') simulate(false)
+    setPictures(undefined)
     go(t)
     filter({})
     close()
   }
   const toggleDemo = (value: boolean) => {
+    setPictures(undefined)
     if (value) simulateWrite({ contacts: examples(), deleted: {} })
     simulate(value)
     go('contacts')
@@ -236,7 +252,7 @@ export function Desk(props: {
       ? data.contacts.map((x) => (x.id === c.id ? c : x))
       : [c, ...data.contacts]
     const next = { ...data, contacts }
-    if (logo && companyKey(c.company) && logo.key === 'logo:' + companyKey(c.company)) {
+    if (logo && companyKey(c.company) && logo.key === companyLogoKey(c.company, data.companyLogos)) {
       const library = { ...data.companyLogos }
       if (logo.image) library[logo.key] = logo.image
       else delete library[logo.key]
@@ -249,20 +265,21 @@ export function Desk(props: {
   }
   const saveSelection = (cards: Contact[]) => {
     const selected = new Map(cards.map((c) => [keyFor(c), c]))
-    let existing = 0,
-      linked = 0
+    let existing = 0, linked = 0, refreshed = 0
     for (const local of data.contacts) {
       const card = selected.get(keyFor(local))
       if (!card) continue
       existing++
       if (card.conferences.some((name) => !local.conferences.includes(name))) linked++
+      if ((card.avatar && card.avatar !== data.avatars?.[local.tgId]) ||
+          (card.source === 'Telegram Web' && card.telegram && !local.telegram && !local.manual.includes('telegram'))) refreshed++
     }
-    if (existing === cards.length && !linked) {
+    if (existing === cards.length && !linked && !refreshed) {
       close()
       notify('Выбранные контакты и чаты уже есть в картотеке')
       return
     }
-    summarize({ existing, linked })
+    summarize({ existing, linked, refreshed })
     prepare(cards)
     allow(false)
     allowExport(false)
@@ -293,6 +310,10 @@ export function Desk(props: {
     open('profile')
   }
   const refresh = async () => {
+    if (current.source === 'Telegram Web' && !ready && !configured) {
+      startPhotos(current.tgId)
+      return
+    }
     if (!ready && !configured) {
       close()
       jump('tg')
@@ -328,7 +349,7 @@ export function Desk(props: {
       fail(reason(e))
     }
   }
-  const exportsFor = request ? data.contacts.filter((c) => matches(c, request.filters)) : batch
+  const exportsFor = request ? data.contacts.filter((c) => search(c, request.filters)) : batch
   const allowed = exportsFor.filter((c) => c.exportable)
   async function folder() {
     const path = await invoke<string | null>('choose_folder')
@@ -343,12 +364,19 @@ export function Desk(props: {
     notify('Сохранено · ' + filename)
   }
   const list = () => {
+    setPictures(undefined)
     rerender((k) => k + 1)
     filter({})
     go('contacts')
     close()
   }
+  function startPhotos(target?: string) {
+    close()
+    setPictures({target})
+    go('tg')
+  }
   return (
+    <LocalPhotos.Provider value={data.avatars ?? {}}>
     <CompanyLogos.Provider value={data.companyLogos ?? {}}>
       <main className="shell">
         <Navbar>
@@ -435,6 +463,9 @@ export function Desk(props: {
           {tab === 'contacts' ? (
             <Directory
               key={windowKey}
+              index={index}
+              inspect={() => { notify(''); open('analysis') }}
+              fetchPhotos={!demo && totalTg && !photoCount ? () => startPhotos() : undefined}
               contacts={data.contacts}
               filters={filters}
               setFilters={filter}
@@ -451,6 +482,19 @@ export function Desk(props: {
                 prepare(cards)
                 open('json')
               }}
+            />
+          ) : pictures ? (
+            <WebImport
+              contacts={data.contacts}
+              photoMode={{
+                ...pictures, avatars: data.avatars, close: list,
+                commit: async (avatars, count) => {
+                  await save({...data, avatars})
+                  list()
+                  notify('Обновлено фото · ' + count)
+                }
+              }}
+              add={() => open('add')} direct={list} save={saveSelection}
             />
           ) : ready ? (
             <Chats
@@ -478,15 +522,26 @@ export function Desk(props: {
         {modal && (
           <Modal key={modal} title={titles[modal]} close={close} wide={modal === 'import'}>
             {modal === 'loading' && <p className="muted">Получаем сведения профиля…</p>}
+            {modal === 'analysis' && <Analysis index={index} photos={photoCount} total={totalTg}
+              refresh={!demo && totalTg ? () => startPhotos() : undefined}
+              choose={f => { filter(f); close() }} />}
             {modal === 'profile' && (
               <ProfilePane
                 c={current}
                 demo={demo}
                 saved={saved}
+                insight={saved && !demo ? index.byId.get(current.id) : undefined}
+                confirmCompany={name => {
+                  const confirmed = { ...current, company: name, updatedAt:clock(),
+                    manual: [...new Set([...current.manual, 'company'])] }
+                  void task(() => save({...data, contacts: data.contacts.map(c=>c.id === current.id ? confirmed : c)}),
+                    () => { view(confirmed); notify('Компания подтверждена') })
+                }}
                 warning={warn}
                 edit={() => open('edit')}
                 remove={() => open('delete')}
                 refresh={refresh}
+                photosOnly={current.source === 'Telegram Web' && !ready && !configured}
                 openPost={
                   post && /^post:[1-9]\d{0,15}:[1-9]\d{0,9}$/.test(post)
                     ? () =>
@@ -502,8 +557,11 @@ export function Desk(props: {
             {modal === 'filters' && (
               <FilterForm
                 start={filters}
-                contacts={data.contacts}
-                count={(f) => data.contacts.filter((c) => matches(c, f)).length}
+                contacts={data.contacts.map(c => {
+                  const insight = index.byId.get(c.id)!
+                  return {...c, company: insight.company, role: insight.role}
+                })}
+                count={(f) => data.contacts.filter((c) => search(c, f)).length}
                 apply={(f) => {
                   filter({ ...f, query: filters.query })
                   close()
@@ -577,7 +635,7 @@ export function Desk(props: {
                 )}
                 {existing > 0 && (
                   <p className="muted">
-                    {linked
+                    {refreshed ? 'Обновим доступные фото и недостающие ники. Сохраним ручные правки и добавим новые чаты.' : linked
                       ? multipleGroups
                         ? 'К сохранённым контактам добавим только недостающие группы.'
                         : 'К сохранённым контактам добавим только группу «' + batch[0].conferences[0] + '».'
@@ -615,14 +673,21 @@ export function Desk(props: {
                       batch.map((c) => ({ ...c, exportable: outbound })),
                     )
                     const added = next.contacts.length - data.contacts.length
+                    const photos = collectPhotos(next, batch.map(c=>({id:c.tgId,avatar:c.avatar})))
+                    if (photos.changed) next.avatars = photos.avatars
+                    const web = batch.some(c => c.source === 'Telegram Web')
                     void task(
                       () => save(next),
                       () => {
-                        close()
+                        if (web) list()
+                        else close()
                         notify(
                           [
                             added && 'Добавлено контактов · ' + added,
                             linked && 'Обновлено карточек · ' + linked,
+                            photos.changed && 'Фото · ' + photos.changed,
+                            photos.skipped && 'Лимит фото. Пропущено · ' + photos.skipped,
+                            refreshed && !photos.changed && !linked && 'Карточки обновлены',
                           ]
                             .filter(Boolean)
                             .join('   '),
@@ -770,7 +835,7 @@ export function Desk(props: {
                 />
                 <CheckField
                   isSelected={!!db.mcp}
-                  isDisabled={!db.exportDir || busy}
+                  isDisabled={busy}
                   onChange={(selected) => {
                     const mcp = selected
                     void task(() => save({ ...db, mcp }))
@@ -778,10 +843,26 @@ export function Desk(props: {
                 >
                   Принимать запросы MCP
                 </CheckField>
+                <p className="muted">В Codex вызовите analyze_contacts. Перед передачей сводки вы увидите её целиком. Для сводки папка JSON не нужна.</p>
                 <p className="muted">
                   Файлы JSON открываются без пароля. Исключите эту папку из облачной синхронизации и
                   доступа ассистента.
                 </p>
+              </div>
+            )}
+            {modal === 'shareSummary' && request && (
+              <div className="stack">
+                <p>Передать через MCP только эту сводку? Ассистент может обрабатывать её в облаке. Карточки, фото и ники останутся на компьютере.</p>
+                <div className="note">
+                  <p>Контактов · {counts.total} · Без компании · {counts.unknown} · Проверить · {counts.review}</p>
+                  {(['companies','groups','roles'] as const).map((field,i) => !!counts[field].length &&
+                    <p key={field}><b>{['Компании','Чаты','Должности'][i]}</b><br/>
+                    {counts[field].map(x => x.name + ' · ' + x.count).join(', ')}</p>)}
+                </div>
+                <Button variant="primary" className="primary" isDisabled={busy} onPress={() =>
+                  void task(() => invoke('approve_analysis',{id:request.id,report:counts}),
+                    () => {ask(undefined); open(undefined); notify('Сводка передана')})}>Передать сводку</Button>
+                <Button variant="ghost" className="link" onPress={close}>Отмена</Button>
               </div>
             )}
             {(modal === 'approve' || modal === 'json') && (
@@ -839,5 +920,6 @@ export function Desk(props: {
         )}
       </main>
     </CompanyLogos.Provider>
+    </LocalPhotos.Provider>
   )
 }
