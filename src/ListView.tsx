@@ -1,3 +1,4 @@
+import { Group, Panel, Separator } from 'react-resizable-panels'
 import type { ReactNode } from 'react'
 import type { Key } from 'react-aria-components'
 import { ListBox, ToggleButton, ToggleButtonGroup } from '@heroui/react'
@@ -63,3 +64,5 @@ export const ListView = Object.assign(Root, {
   Title: ({ children }: Slot) => <span className="list-view__title">{children}</span>,
   Description: ({ children }: Slot) => <span className="list-view__description">{children}</span>,
 })
+
+export const Resizable = Object.assign(Group, { Panel, Handle: Separator })

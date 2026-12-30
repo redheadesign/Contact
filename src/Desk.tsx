@@ -3,11 +3,9 @@ import { CheckField } from './Kit'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import {
-  Settings2,
   ArrowDownCircle,
-  UsersRound,
+  Search,
   Send,
-  Lock,
   FileDown,
   FileUp,
   FolderOpen,
@@ -37,12 +35,14 @@ import {
 import { reason, tg, type Hit } from './api'
 import { TransferDialog } from './TransferDialog'
 import { Telegram } from './Telegram'
-import { Directory } from './Directory'
+import { Directory, useDirectory } from './Directory'
 import { Chats } from './Chats'
-import { Modal, Option, PasswordForm, Editor, ProfilePane, FilterForm, filterText } from './parts'
+import { Option, PasswordForm, Editor, ProfilePane, FilterForm, filterText } from './parts'
 import { validateTransfer } from './transfer'
 import { Updates, useUpdates, type UpdatesInfo } from './Updates'
-import { Navbar, Segment } from '#contact-list'
+import { Resizable, EmptyState } from '#contact-list'
+import { Navigation, Pane } from './Workspace'
+import { Illustration } from './Illustration'
 import { CompanyLogos, type LogoChange } from './CompanyLogo'
 import { companyKey, companyLogoKey } from './companies'
 import { analyzeContact, indexContacts, matchesIndexed } from './insights'
@@ -78,7 +78,7 @@ const titles = {
   refresh: 'Обновление профиля',
   loading: 'Профиль Telegram',
 }
-type Dialog = keyof typeof titles
+type Page = keyof typeof titles
 type Request = { id: string; filters: Filters; tool?: 'analyze_contacts' }
 const native = isTauri()
 
@@ -109,8 +109,8 @@ export function Desk(props: {
   const search = (c: Contact, f: Filters) => matchesIndexed(c, f, index.byId.get(c.id)!)
   const [tab, go] = useState<'contacts' | 'tg'>('contacts'),
     [ready, online] = useState(false)
-  const [modal, open] = useState<Dialog>(),
-    [current, view] = useState<Contact>(empty),
+  const [page, open] = useState<Page>(),
+    [pending, view] = useState<Contact>(empty),
     [warn, warning] = useState('')
   const [batch, prepare] = useState<Contact[]>([]),
     [{ existing, linked, refreshed }, summarize] = useState({ existing: 0, linked: 0, refreshed: 0 }),
@@ -122,7 +122,10 @@ export function Desk(props: {
     [busy, wait] = useState(false)
   const [request, ask] = useState<Request>(),
     [changes, compare] = useState<Contact>()
-  const [windowKey, rerender] = useState(0)
+  const directory = useDirectory(active, filters, index)
+  const fromSettings = useRef(false)
+  const current = !page && tab === 'contacts' ? directory.focused ?? pending
+    : data.contacts.find(c => c.id === pending.id) ?? pending
   const opening = useRef(0),
     working = useRef(false)
   const save = async (next: Data, backup = false) => {
@@ -143,8 +146,16 @@ export function Desk(props: {
         ),
       }
     }
-    await invoke('store_save', { data: next, backup })
-    write(next)
+    // Editors can also save outside task(). Keep navigation from detaching
+    // them while the native store is writing the active vault.
+    const ownsLock = !working.current
+    if (ownsLock) { working.current = true; wait(true) }
+    try {
+      await invoke('store_save', { data: next, backup })
+      write(next)
+    } finally {
+      if (ownsLock) { working.current = false; wait(false) }
+    }
   }
   const close = () => {
     if (working.current) return
@@ -153,7 +164,7 @@ export function Desk(props: {
       ask(undefined)
     }
     opening.current++
-    open(modal === 'profile' ? backTo.current : undefined)
+    open(page && ['profile', 'edit', 'refresh', 'delete'].includes(page) ? backTo.current : undefined)
     backTo.current = undefined
     fail('')
     prepare([])
@@ -187,7 +198,7 @@ export function Desk(props: {
   }, [note])
   useEffect(() => {
     fail('')
-  }, [modal])
+  }, [page])
   useEffect(() => {
     if (!ready || demo) return
     const timer = setInterval(async () => {
@@ -202,7 +213,7 @@ export function Desk(props: {
     return () => clearInterval(timer)
   }, [ready, demo])
   useEffect(() => {
-    if (!db.mcp || modal || demo || request || !native || tab !== 'contacts') return
+    if (!db.mcp || page || demo || request || !native || tab !== 'contacts') return
     let alive = true,
       checking = false
     const timer = setInterval(async () => {
@@ -215,6 +226,7 @@ export function Desk(props: {
           await invoke('queue_cancel', { id: r.id })
           return
         }
+        opening.current++
         ask(r)
         open(r.tool === 'analyze_contacts' ? 'shareSummary' : 'approve')
       } catch (e) {
@@ -227,7 +239,7 @@ export function Desk(props: {
       alive = false
       clearInterval(timer)
     }
-  }, [db, modal, demo, request, tab])
+  }, [db, page, demo, request, tab])
   useEffect(() => {
     if (request) {
       const t = setTimeout(() => {
@@ -238,6 +250,7 @@ export function Desk(props: {
     }
   }, [request])
   const jump = (t: typeof tab) => {
+    if (working.current) return
     if (demo && t === 'tg' && !native) {
       notify('Подключение доступно в приложении Contact.')
       return
@@ -245,11 +258,13 @@ export function Desk(props: {
     if (t === 'tg') simulate(false)
     setPictures(undefined)
     go(t)
-    filter({})
     close()
+    open(undefined)
   }
   const toggleDemo = (value: boolean) => {
     setPictures(undefined)
+    directory.select(undefined)
+    directory.sort('original')
     if (value) simulateWrite({ contacts: examples(), deleted: {} })
     simulate(value)
     go('contacts')
@@ -264,7 +279,7 @@ export function Desk(props: {
   }
   function move(c: Contact, reason?: ArchiveReason) {
     void task(() => save(moveCard(data, c, reason)), () => {
-      if (modal === 'profile') close()
+      if (page === 'profile') close()
       notify(reason ? 'Контакт в архиве' : 'Контакт возвращён в картотеку')
     })
   }
@@ -277,7 +292,6 @@ export function Desk(props: {
       await save(next)
       setSummary(counts)
     }, () => {
-      filter({})
       open('analysis')
     })
   }
@@ -293,7 +307,11 @@ export function Desk(props: {
       next.companyLogos = library
     }
     await save(next)
-    if (modal === 'add') filter({})
+    if (page === 'add') {
+      filter({})
+      directory.select(c.id)
+      directory.sort('original')
+    }
     close()
     notify('Контакт сохранён')
   }
@@ -319,7 +337,7 @@ export function Desk(props: {
     allowExport(false)
     open('save')
   }
-  const multipleGroups = modal === 'save' && batch.some(
+  const multipleGroups = page === 'save' && batch.some(
     (card) => card.conferences.length > 1 || card.conferences[0] !== batch[0].conferences[0],
   )
   const selectedId = current.id
@@ -349,14 +367,15 @@ export function Desk(props: {
       return
     }
     if (!ready && !configured) {
-      close()
       jump('tg')
       notify('Подключите Telegram для обновления.')
       return
     }
+    const ticket = ++opening.current
     try {
       if (!ready) {
         const s = await tg<{ state: string }>('start')
+        if (ticket !== opening.current) return
         if (s.state !== 'ready') {
           jump('tg')
           return
@@ -364,6 +383,7 @@ export function Desk(props: {
         online(true)
       }
       const p = await tg<Hit>('profile', { userId: current.tgId })
+      if (ticket !== opening.current) return
       const after = fromProfile(p, '', current)
       if (p.channelState === 'unknown' && !after.channel) {
         after.channel = current.channel
@@ -380,7 +400,7 @@ export function Desk(props: {
       compare(after)
       open('refresh')
     } catch (e) {
-      fail(reason(e))
+      if (ticket === opening.current) fail(reason(e))
     }
   }
   const exportsFor = request ? active.filter((c) => search(c, request.filters)) : batch
@@ -395,578 +415,580 @@ export function Desk(props: {
       ids: allowed.map((c) => c.id),
     })
     ask(undefined)
-    notify('Сохранено · ' + filename)
+    notify('Сохранено в ' + filename)
   }
   const list = () => {
     setPictures(undefined)
-    rerender((k) => k + 1)
-    filter({})
+    if (page === 'import') { filter({}); directory.select(undefined) }
     go('contacts')
     close()
   }
   function startPhotos(target?: string) {
-    close()
+    if (working.current) return
+    navigate()
     setPictures({target})
     go('tg')
   }
+  const focused = !page && tab === 'contacts' ? directory.focused : undefined
+  const screen = page || (focused ? 'profile' : undefined)
+  const isSettings = page && ['settings', 'mcp', 'import', 'export', 'password', 'updates'].includes(page)
+  const section = tab === 'tg' ? 'tg' : isSettings ? 'settings'
+    : page === 'assistant' || page === 'archive' || page === 'analysis' ? page
+    : backTo.current || 'contacts'
+
+  function navigate(next?: Page) {
+    if (working.current) return
+    close()
+    open(next)
+    go('contacts')
+    setPictures(undefined)
+    notify('')
+  }
+  function back() {
+    if (working.current) return
+    if (!page && tab === 'tg') return jump('contacts')
+    if (page && ['edit', 'delete', 'refresh'].includes(page) && backTo.current) {
+      open('profile')
+      return
+    }
+    close()
+    if (isSettings && page !== 'settings' && (page !== 'updates' || fromSettings.current))
+      open('settings')
+  }
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing ||
+        document.querySelector('[data-slot="popover"],[role="menu"],.filter-options')) return
+      const nested = !page && tab === 'tg' && document.querySelector<HTMLButtonElement>('#telegram-toolbar .chat-heading > button')
+      if (nested) nested.click()
+      else if (page || tab === 'tg') back()
+    }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  })
+
   return (
     <LocalPhotos.Provider value={data.avatars ?? {}}>
     <CompanyLogos.Provider value={data.companyLogos ?? {}}>
       <main className="shell">
-        <Navbar>
-          <div className="brand">
-            <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden>
-              <rect x="1" y="1" width="30" height="30" rx="9" fill="#1464fa" />
-              <path
-                d="M20 9a8 8 0 1 0 0 14"
-                stroke="white"
-                fill="none"
-                strokeWidth="3.6"
-                strokeLinecap="round"
-              />
-              <circle cx="22" cy="16" r="3" fill="white" />
-            </svg>
-            Contact
-          </div>
-          <Segment
-            aria-label="Раздел"
-            className="view-tabs"
-            selectedKey={tab}
-            onSelectionChange={(id) => jump(id === 'tg' ? 'tg' : 'contacts')}
-          >
-            <Segment.Item id="contacts">
-              <UsersRound size={16} />
-              Картотека
-            </Segment.Item>
-            <Segment.Item id="tg">
-              <Send size={15} />
-              Telegram
-            </Segment.Item>
-          </Segment>
-          <div className="navright">
-            {!demo && updates.notice && (
-              <Button
-                variant="primary"
-                className="update-pill"
-                aria-label="Доступно обновление"
-                onPress={() => open('updates')}
-              >
-                <ArrowDownCircle size={16} />
-                <span>Обновить</span>
-              </Button>
-            )}
-            {hasPass && !demo && (
-              <Button
-                variant="ghost"
-                isIconOnly
-                className="icon"
-                aria-label="Заблокировать"
-                onPress={() =>
-                  void task(async () => {
-                    if (ready) await tg('close')
-                    await invoke('store_lock')
-                  }, props.lock)
-                }
-              >
-                <Lock size={17} />
-              </Button>
-            )}
-            <Button
-              variant="ghost"
-              isIconOnly
-              className="icon"
-              aria-label="Настройки"
-              onPress={() => open('settings')}
-            >
-              <Settings2 size={20} />
-            </Button>
-          </div>
-        </Navbar>
-
-        <div className="content">
-          {demo && (
-            <div className="demo">
-              <span>Вымышленные данные</span>
-              {native && (
-                <Button variant="ghost" onPress={() => toggleDemo(false)}>
+        <Navigation
+          selected={page === 'updates' && updates.notice ? 'updates' : section}
+          count={archived.length} demo={demo} update={!demo && !!updates.notice}
+          navigate={next => {
+            if (working.current) return
+            fromSettings.current = false
+            if (next === 'contacts' || next === 'tg') {
+              if (next !== tab || page) jump(next)
+              return
+            }
+            if (next === 'analysis' && page !== 'analysis') setSummary(undefined)
+            navigate(next)
+          }}
+          lock={hasPass && !demo ? () => {
+            if (working.current) return
+            navigate()
+            void task(async () => {
+              if (ready) await tg('close')
+              await invoke('store_lock')
+            }, props.lock)
+          } : undefined}
+        />
+        <Resizable orientation="horizontal" className="workspace">
+          <Resizable.Panel id="people" defaultSize="39%" minSize="278px" maxSize="490px">
+            <div className="people-pane" inert={busy}>
+              {demo && <div className="demo">
+                <span>Вымышленные данные</span>
+                {native && <Button variant="ghost" onPress={() => toggleDemo(false)}>
                   Выйти из примера <ArrowUpRight size={14} />
-                </Button>
-              )}
+                </Button>}
+              </div>}
+              <Directory
+                directory={directory}
+                index={index}
+                status={c => status(c, index.byId.get(c.id)!, data.reviews?.[keyFor(c)])}
+                fetchPhotos={!demo && totalTg && !photoCount ? () => startPhotos() : undefined}
+                filters={filters}
+                setFilters={f => {
+                  if (working.current) return
+                  if (!page && tab === 'contacts') opening.current++
+                  filter(f)
+                  if (page === 'filters' || page === 'json') navigate()
+                }}
+                active={!!focused}
+                select={c => {
+                  if (working.current) return
+                  navigate()
+                  directory.select(c.id)
+                }}
+                filter={() => navigate(page === 'filters' ? undefined : 'filters')}
+                add={() => { navigate('add'); view(empty()) }}
+                inDemo={demo}
+                exportRows={cards => { navigate('json'); prepare(cards) }}
+              />
             </div>
-          )}
-          {tab === 'contacts' ? (
-            <Directory
-              key={windowKey}
-              index={index}
-              inspect={() => { notify(''); setSummary(undefined); open('analysis') }}
-              askCodex={() => { notify(''); open('assistant') }}
-              analyze={runAnalysis}
-              archive={() => { notify(''); open('archive') }}
-              archiveSize={archived.length}
-              status={c => status(c, index.byId.get(c.id)!, data.reviews?.[keyFor(c)])}
-              fetchPhotos={!demo && totalTg && !photoCount ? () => startPhotos() : undefined}
-              contacts={active}
-              filters={filters}
-              setFilters={filter}
-              select={localContact}
-              filter={() => open('filters')}
-              add={() => {
-                view(empty())
-                open('add')
-              }}
-              demo={() => toggleDemo(true)}
-              connect={() => jump('tg')}
-              inDemo={demo}
-              exportRows={(cards) => {
-                prepare(cards)
-                open('json')
-              }}
-            />
-          ) : pictures ? (
-            <WebImport
-              contacts={active}
-              photoMode={{
-                ...pictures, avatars: data.avatars, close: list,
-                commit: async (avatars, count) => {
-                  await save({...data, avatars})
-                  list()
-                  notify('Обновлено фото · ' + count)
-                }
-              }}
-              add={() => open('add')} direct={list} save={saveSelection}
-            />
-          ) : ready ? (
-            <Chats
-              contacts={db.contacts}
-              open={(p, g) => void fromChat(p, g)}
-              save={saveSelection}
-              logout={() => open('logout')}
-            />
-          ) : (
-            <Telegram
-              contacts={db.contacts}
-              save={saveSelection}
-              add={() => {
-                view({ ...empty(), source: 'Telegram Web', exportable: false })
-                open('add')
-              }}
-              configured={configured}
-              configure={configure}
-              ready={online}
-              notify={notify}
-            />
-          )}
-          {!modal && msg && <p className="error">{msg}</p>}
-        </div>
-        {modal && (
-          <Modal key={modal} title={titles[modal]} close={close}
-            wide={modal === 'import' || modal === 'assistant' || modal === 'archive'}>
-            {modal === 'processing' && !msg && <p className="muted" role="status">Проверяем сохранённые карточки…</p>}
-            {modal === 'assistant' && <CodexChat contacts={active} index={index} history={dialogue}
-              change={setDialogue} select={c => localContact(c, 'assistant')} />}
-            {modal === 'archive' && <ArchiveList cards={archived} reviews={data.reviews || {}}
-              select={c => localContact(c, 'archive')} restore={c => move(c)} busy={busy} />}
-            {modal === 'loading' && <p className="muted">Получаем сведения профиля…</p>}
-            {modal === 'analysis' && <Analysis index={index} photos={photoCount} total={totalTg}
-              summary={summary} archive={() => open('archive')} missing={active.filter(profileMissing).length}
-              assistant={() => open('assistant')}
-              refresh={!demo && totalTg ? () => startPhotos() : undefined}
-              choose={f => { filter(f); close() }} />}
-            {modal === 'profile' && (
-              <ProfilePane
-                c={current}
-                demo={demo}
-                saved={saved}
-                insight={saved && !demo ? index.byId.get(current.id) ?? analyzeContact(current) : undefined}
-                review={data.reviews?.[keyFor(current)]}
-                move={saved && !demo ? reason => move(current, reason) : undefined}
-                confirmCompany={name => {
-                  const confirmed = { ...current, company: name, updatedAt:clock(),
-                    manual: [...new Set([...current.manual, 'company'])] }
-                  void task(() => save({...data, contacts: data.contacts.map(c=>c.id === current.id ? confirmed : c)}),
-                    () => { view(confirmed); notify('Компания подтверждена') })
-                }}
-                warning={warn}
-                edit={() => open('edit')}
-                remove={() => open('delete')}
-                refresh={data.reviews?.[keyFor(current)]?.archived ? undefined : refresh}
-                photosOnly={current.source === 'Telegram Web' && !ready && !configured}
-                openPost={
-                  post && /^post:[1-9]\d{0,15}:[1-9]\d{0,9}$/.test(post)
-                    ? () =>
-                        void invoke('link', { target: post }).catch(() =>
-                          fail('Не удалось открыть сообщение в Telegram Desktop.'),
-                        )
-                    : undefined
-                }
-                save={() => saveSelection([current])}
-              />
-            )}
-            {(modal === 'edit' || modal === 'add') && <Editor contact={current} save={edit} />}
-            {modal === 'filters' && (
-              <FilterForm
-                start={filters}
-                contacts={active.map(c => {
-                  const insight = index.byId.get(c.id)!
-                  return {...c, company: insight.company, role: insight.role}
-                })}
-                count={(f) => active.filter((c) => search(c, f)).length}
-                apply={(f) => {
-                  filter({ ...f, query: filters.query })
-                  close()
-                }}
-              />
-            )}
-            {modal === 'delete' && (
-              <div className="stack">
-                <p>
-                  {current.name} исчезнет из картотеки на этом компьютере. При объединении со старой
-                  копией запись можно восстановить.
-                </p>
-                <Button
-                  variant="primary"
-                  className="primary red"
-                  isDisabled={busy}
-                  onPress={() =>
-                    void task(
-                      () =>
-                        save({
-                          ...data,
-                          contacts: data.contacts.filter((c) => c.id !== current.id),
-                          deleted: { ...data.deleted, [keyFor(current)]: clock() },
-                        }),
-                      () => {
-                        close()
-                        notify('Контакт удалён')
-                      },
-                    )
-                  }
-                >
-                  Удалить
-                </Button>
-                <Button variant="ghost" className="link" onPress={close}>
-                  Отмена
-                </Button>
-              </div>
-            )}
-            {modal === 'refresh' && changes && (
-              <div className="stack">
-                {(['name', 'telegram', 'role', 'company', 'bio', 'channel'] as const).map(
-                  (field, i) =>
-                    changes[field] !== current[field] && (
-                      <div className="note" key={field}>
-                        <small>
-                          {['Имя', 'Telegram', 'Должность', 'Компания', 'Описание', 'Канал'][i]}
-                        </small>
-                        <s>{current[field] || '—'}</s>
-                        <p>{changes[field] || '—'}</p>
-                      </div>
-                    ),
-                )}
-                <p className="muted">Ручные правки сохранятся.</p>
-                <Button
-                  variant="primary"
-                  className="primary"
-                  onPress={() => void edit(changes).catch((e) => fail(reason(e)))}
-                >
-                  Применить изменения
-                </Button>
-              </div>
-            )}
-            {modal === 'save' && (
-              <div className="stack">
-                <p>{batch.length === 1 ? batch[0].name : 'Выбрано контактов · ' + batch.length}</p>
-                {existing < batch.length && (
-                  <p className="muted">
-                    Сохранятся видимые поля и {multipleGroups ? 'названия групп' : 'название группы'}.
-                    Переписка останется в Telegram.
-                  </p>
-                )}
-                {existing > 0 && (
-                  <p className="muted">
-                    {refreshed ? 'Обновим доступные фото и недостающие ники. Сохраним ручные правки и добавим новые чаты.' : linked
-                      ? multipleGroups
-                        ? 'К сохранённым контактам добавим только недостающие группы.'
-                        : 'К сохранённым контактам добавим только группу «' + batch[0].conferences[0] + '».'
-                      : 'У сохранённых контактов все группы уже указаны.'}
-                  </p>
-                )}
-                {batch.some((c) => data.deleted[keyFor(c)]) && (
-                  <p className="muted">
-                    Среди выбранных есть удалённые контакты. При сохранении они вернутся в картотеку.
-                  </p>
-                )}
-                <CheckField isSelected={permit} onChange={(selected) => allow(selected)}>
-                  У меня есть разрешение сохранить эти сведения.
-                </CheckField>
-                {existing < batch.length && (
-                  <CheckField isSelected={outbound} onChange={allowExport}>
-                    Разрешена выгрузка в JSON для новых контактов.
-                  </CheckField>
-                )}
-                <Button
-                  variant="ghost"
-                  className="link"
-                  onPress={() => void invoke('link', { target: 'terms' })}
-                >
-                  Правила Telegram
-                  <ArrowUpRight size={14} />
-                </Button>
-                <Button
-                  variant="primary"
-                  className="primary"
-                  isDisabled={!permit || busy}
-                  onPress={() => {
-                    const next = addMany(
-                      data,
-                      batch.map((c) => ({ ...c, exportable: outbound })),
-                    )
-                    const added = next.contacts.length - data.contacts.length
-                    const photos = collectPhotos(next, batch.map(c=>({id:c.tgId,avatar:c.avatar})))
-                    if (photos.changed) next.avatars = photos.avatars
-                    const web = batch.some(c => c.source === 'Telegram Web')
-                    void task(
-                      () => save(next),
-                      () => {
-                        if (web) list()
-                        else close()
-                        notify(
-                          [
-                            added && 'Добавлено контактов · ' + added,
-                            linked && 'Обновлено карточек · ' + linked,
-                            photos.changed && 'Фото · ' + photos.changed,
-                            photos.skipped && 'Лимит фото. Пропущено · ' + photos.skipped,
-                            refreshed && !photos.changed && !linked && 'Карточки обновлены',
-                          ]
-                            .filter(Boolean)
-                            .join('   '),
-                        )
-                      },
-                    )
-                  }}
-                >
-                  Сохранить
-                </Button>
-              </div>
-            )}
-            {modal === 'updates' && <Updates app={updates} task={task} busy={busy} close={close} />}
-            {modal === 'settings' &&
-              (demo ? (
-                <div className="stack">
-                  <p>Пример открыт отдельно от вашей картотеки. Изменения в нём не сохраняются.</p>
-                  <Button
-                    variant="primary"
-                    className="primary"
-                    onPress={() => {
-                      if (native) toggleDemo(false)
-                      else toggleDemo(true)
-                    }}
-                  >
-                    {native ? 'Вернуться к картотеке' : 'Сбросить пример'}
-                  </Button>
-                </div>
-              ) : (
-                <div className="options">
-                  <Option
-                    icon={<FileUp />}
-                    title="Перенести картотеку"
-                    sub="Создать зашифрованный файл"
-                    click={() => open('export')}
-                  />
-                  <Option
-                    icon={<FileDown />}
-                    title="Импортировать файл"
-                    sub="Объединить или заменить контакты"
-                    click={() => open('import')}
-                  />
-                  <Option
-                    icon={<Plug />}
-                    title="Личный MCP"
-                    sub={db.mcp ? 'Включён' : 'Codex и Claude'}
-                    click={() => open('mcp')}
-                  />
-                  <Option
-                    icon={<LockKeyhole />}
-                    title="Пароль приложения"
-                    sub={hasPass ? 'Включён' : 'Не задан'}
-                    click={() => open('password')}
-                  />
-                  {updates.version && (
-                    <Option
-                      icon={<ArrowDownCircle />}
-                      title="Обновления"
-                      sub={updates.next ? 'Доступна ' + updates.next : 'Contact ' + updates.version}
-                      click={() => open('updates')}
+          </Resizable.Panel>
+          <Resizable.Handle className="divider" aria-label="Ширина списка контактов" />
+          <Resizable.Panel id="details" minSize="338px">
+            <div className="detail-pane">
+              {tab === 'tg' && (
+                <Pane name="tg" title="Telegram" back={back} hidden={!!page}>
+                  {pictures ? (
+                    <WebImport
+                      contacts={active}
+                      photoMode={{
+                        ...pictures, avatars: data.avatars, close: list,
+                        commit: async (avatars, count) => {
+                          await save({...data, avatars})
+                          list()
+                          notify('Обновлено фото ' + count)
+                        }
+                      }}
+                      add={() => open('add')} direct={list} save={saveSelection}
+                    />
+                  ) : ready ? (
+                    <Chats
+                      contacts={db.contacts}
+                      open={(p, g) => void fromChat(p, g)}
+                      save={saveSelection}
+                      logout={() => open('logout')}
+                    />
+                  ) : (
+                    <Telegram
+                      contacts={db.contacts}
+                      save={saveSelection}
+                      add={() => {
+                        view({ ...empty(), source: 'Telegram Web', exportable: false })
+                        open('add')
+                      }}
+                      configured={configured}
+                      configure={configure}
+                      ready={online}
+                      notify={notify}
                     />
                   )}
-                  <Option icon={<Eye />} title="Посмотреть пример" click={() => toggleDemo(true)} />
-                  {ready && (
-                    <Option icon={<Unplug />} title="Отключить Telegram" click={() => open('logout')} />
-                  )}
-                  <div className="privacy">
-                    <ShieldCheck size={15} />
-                    Картотека хранится на этом устройстве
+                </Pane>
+              )}
+              {tab === 'contacts' && !screen && !active.length && (
+                <EmptyState className="start welcome">
+                  <div className="people" aria-hidden>
+                    {['demo-1', 'demo-0', 'demo-2'].map(id => <Illustration key={id} id={id} />)}
                   </div>
-                </div>
-              ))}
-            {modal === 'password' && (
-              <PasswordForm
-                enabled={hasPass}
-                submit={async (old, next) => {
-                  await invoke('store_password', { old, new: next })
-                  protect(!!next)
-                  close()
-                  notify(next ? 'Пароль сохранён' : 'Пароль отключён')
-                }}
-              />
-            )}
-            {modal === 'logout' && (
-              <div className="stack">
-                <p>Сеанс на этом компьютере завершится. Сохранённые контакты останутся в картотеке.</p>
-                <Button
-                  variant="primary"
-                  className="primary red"
-                  isDisabled={busy}
-                  onPress={() =>
-                    void task(
-                      async () => {
-                        await tg('logout')
-                        go('contacts')
-                        online(false)
-                      },
-                      () => {
-                        jump('contacts')
-                        notify('Telegram отключён')
-                      },
-                    )
-                  }
-                >
-                  Отключить
-                </Button>
-                <Button variant="ghost" className="link" onPress={close}>
-                  Отмена
-                </Button>
-              </div>
-            )}
-            {(modal === 'import' || modal === 'export') && (
-              <TransferDialog mode={modal} data={db} save={save} close={list} notify={notify} />
-            )}
-            {modal === 'mcp' && (
-              <div className="stack">
-                <p className="muted">
-                  Укажите локальную команду в Codex или Claude. Каждый запрос требует подтверждения в
-                  Contact.
-                </p>
-                <div className="note">
-                  <small>Команда</small>
-                  <code>{props.executable}</code>
-                  <small>Аргумент</small>
-                  <code>--mcp</code>
-                </div>
-                <Button
-                  variant="ghost"
-                  className="link"
-                  onPress={() =>
-                    void navigator.clipboard
-                      .writeText(props.executable)
-                      .then(() => notify('Путь скопирован'))
-                      .catch(() => fail('Скопируйте путь из поля выше.'))
-                  }
-                >
-                  <Copy size={14} />
-                  Скопировать путь
-                </Button>
-                <Option
-                  icon={<FolderOpen />}
-                  title="Папка JSON"
-                  sub={db.exportDir || 'Выберите локальную папку'}
-                  click={() => void task(folder)}
-                />
-                <CheckField
-                  isSelected={!!db.mcp}
-                  isDisabled={busy}
-                  onChange={(selected) => {
-                    const mcp = selected
-                    void task(() => save({ ...db, mcp }))
-                  }}
-                >
-                  Принимать запросы MCP
-                </CheckField>
-                <p className="muted">В Codex вызовите analyze_contacts. Перед передачей сводки вы увидите её целиком. Для сводки папка JSON не нужна.</p>
-                <p className="muted">
-                  Файлы JSON открываются без пароля. Исключите эту папку из облачной синхронизации и
-                  доступа ассистента.
-                </p>
-              </div>
-            )}
-            {modal === 'shareSummary' && request && (
-              <div className="stack">
-                <p>Передать через MCP только эту сводку? Ассистент может обрабатывать её в облаке. Карточки, фото и ники останутся на компьютере.</p>
-                <div className="note">
-                  <p>Контактов · {counts.total} · Без компании · {counts.unknown} · Проверить · {counts.review}</p>
-                  {(['companies','groups','roles'] as const).map((field,i) => !!counts[field].length &&
-                    <p key={field}><b>{['Компании','Чаты','Должности'][i]}</b><br/>
-                    {counts[field].map(x => x.name + ' · ' + x.count).join(', ')}</p>)}
-                </div>
-                <Button variant="primary" className="primary" isDisabled={busy} onPress={() =>
-                  void task(() => invoke('approve_analysis',{id:request.id,report:counts}),
-                    () => {ask(undefined); open(undefined); notify('Сводка передана')})}>Передать сводку</Button>
-                <Button variant="ghost" className="link" onPress={close}>Отмена</Button>
-              </div>
-            )}
-            {(modal === 'approve' || modal === 'json') && (
-              <div className="stack">
-                <p>
-                  <b>{filterText(request?.filters || filters)}</b>
-                </p>
-                <div className="note">
-                  Выгрузить · {allowed.length}
-                  {exportsFor.length > allowed.length && (
-                    <small>Без разрешения на экспорт · {exportsFor.length - allowed.length}</small>
+                  <h2>Добавьте первый контакт</h2>
+                  <Button variant="primary" className="primary" onPress={() => jump('tg')}>
+                    <Send size={16} /> Подключить Telegram
+                  </Button>
+                  {!demo && <Button variant="ghost" className="link" onPress={() => toggleDemo(true)}>
+                    Посмотреть пример
+                  </Button>}
+                </EmptyState>
+              )}
+              {tab === 'contacts' && !screen && !!active.length && (
+                <EmptyState className="start welcome">
+                  <Search size={30} />
+                  <Button variant="ghost" className="link" onPress={() => navigate('filters')}>Изменить фильтры</Button>
+                </EmptyState>
+              )}
+              {screen && (
+                <Pane key={screen === 'profile' ? current.id : screen} name={screen}
+                  title={titles[screen]} back={page ? back : undefined}>
+                  {page === 'processing' && !msg && <p className="muted" role="status">Проверяем сохранённые карточки…</p>}
+                  {page === 'assistant' && <CodexChat contacts={active} index={index} history={dialogue}
+                    change={setDialogue} select={c => localContact(c, 'assistant')} />}
+                  {page === 'archive' && <ArchiveList cards={archived} reviews={data.reviews || {}}
+                    select={c => localContact(c, 'archive')} restore={c => move(c)} busy={busy} />}
+                  {page === 'loading' && <p className="muted">Получаем сведения профиля…</p>}
+                  {page === 'analysis' && <Analysis run={active.length ? runAnalysis : undefined} index={index} photos={photoCount} total={totalTg}
+                    summary={summary} archive={() => open('archive')} missing={active.filter(profileMissing).length}
+                    assistant={() => open('assistant')}
+                    refresh={!demo && totalTg ? () => startPhotos() : undefined}
+                    choose={f => { filter(f); close() }} />}
+                  {screen === 'profile' && (
+                    <ProfilePane
+                      c={current}
+                      demo={demo}
+                      saved={saved}
+                      insight={saved && !demo ? index.byId.get(current.id) ?? analyzeContact(current) : undefined}
+                      review={data.reviews?.[keyFor(current)]}
+                      move={saved && !demo ? reason => move(current, reason) : undefined}
+                      confirmCompany={name => {
+                        const confirmed = { ...current, company: name, updatedAt:clock(),
+                          manual: [...new Set([...current.manual, 'company'])] }
+                        void task(() => save({...data, contacts: data.contacts.map(c=>c.id === current.id ? confirmed : c)}),
+                          () => { view(confirmed); notify('Компания подтверждена') })
+                      }}
+                      warning={warn}
+                      edit={() => { opening.current++; view(current); open('edit') }}
+                      remove={() => { opening.current++; view(current); open('delete') }}
+                      refresh={data.reviews?.[keyFor(current)]?.archived ? undefined : () => { view(current); return refresh() }}
+                      photosOnly={current.source === 'Telegram Web' && !ready && !configured}
+                      openPost={
+                        post && /^post:[1-9]\d{0,15}:[1-9]\d{0,9}$/.test(post)
+                          ? () =>
+                              void invoke('link', { target: post }).catch(() =>
+                                fail('Не удалось открыть сообщение в Telegram Desktop.'),
+                              )
+                          : undefined
+                      }
+                      save={() => saveSelection([current])}
+                    />
                   )}
-                </div>
-                <Option
-                  icon={<FolderOpen />}
-                  title="Папка JSON"
-                  sub={db.exportDir || 'Выберите папку на этом устройстве'}
-                  click={() => void task(folder)}
-                />
-                <p className="muted">
-                  Файл содержит полные карточки без шифрования.
-                  {request ? ' Ассистент получит только статус.' : ''}
-                </p>
-                <Button
-                  variant="primary"
-                  className="primary"
-                  isDisabled={busy || !db.exportDir}
-                  onPress={() =>
-                    void task(next, () => {
-                      open(undefined)
-                      prepare([])
-                    })
-                  }
-                >
-                  <Check size={17} />
-                  Сохранить JSON
-                </Button>
-                <Button variant="ghost" className="link" onPress={close}>
-                  Отмена
-                </Button>
-              </div>
-            )}
-            {msg && <p className="error">{msg}</p>}
-            {note && (
-              <p role="status" className="muted">
-                {note}
-              </p>
-            )}
-          </Modal>
-        )}
-        {note && !modal && (
-          <div role="status" className="toast">
-            {note}
-          </div>
-        )}
+                  {(page === 'edit' || page === 'add') && <Editor contact={current} save={edit} />}
+                  {page === 'filters' && (
+                    <FilterForm
+                      start={filters}
+                      contacts={active.map(c => {
+                        const insight = index.byId.get(c.id)!
+                        return {...c, company: insight.company, role: insight.role}
+                      })}
+                      count={(f) => active.filter((c) => search(c, f)).length}
+                      apply={(f) => {
+                        filter({ ...f, query: filters.query })
+                        close()
+                      }}
+                    />
+                  )}
+                  {page === 'delete' && (
+                    <div className="stack">
+                      <p>
+                        {current.name} исчезнет из картотеки на этом компьютере. При объединении со старой
+                        копией запись можно восстановить.
+                      </p>
+                      <Button
+                        variant="primary"
+                        className="primary red"
+                        isDisabled={busy}
+                        onPress={() =>
+                          void task(
+                            () =>
+                              save({
+                                ...data,
+                                contacts: data.contacts.filter((c) => c.id !== current.id),
+                                deleted: { ...data.deleted, [keyFor(current)]: clock() },
+                              }),
+                            () => {
+                              close()
+                              notify('Контакт удалён')
+                            },
+                          )
+                        }
+                      >
+                        Удалить
+                      </Button>
+                      <Button variant="ghost" className="link" onPress={close}>
+                        Отмена
+                      </Button>
+                    </div>
+                  )}
+                  {page === 'refresh' && changes && (
+                    <div className="stack">
+                      {(['name', 'telegram', 'role', 'company', 'bio', 'channel'] as const).map(
+                        (field, i) =>
+                          changes[field] !== current[field] && (
+                            <div className="note" key={field}>
+                              <small>
+                                {['Имя', 'Telegram', 'Должность', 'Компания', 'Описание', 'Канал'][i]}
+                              </small>
+                              <s>{current[field] || '—'}</s>
+                              <p>{changes[field] || '—'}</p>
+                            </div>
+                          ),
+                      )}
+                      <p className="muted">Ручные правки сохранятся.</p>
+                      <Button
+                        variant="primary"
+                        className="primary"
+                        onPress={() => void edit(changes).catch((e) => fail(reason(e)))}
+                      >
+                        Применить изменения
+                      </Button>
+                    </div>
+                  )}
+                  {page === 'save' && (
+                    <div className="stack">
+                      <p>{batch.length === 1 ? batch[0].name : 'Выбрано контактов ' + batch.length}</p>
+                      {existing < batch.length && (
+                        <p className="muted">
+                          Сохранятся видимые поля и {multipleGroups ? 'названия групп' : 'название группы'}.
+                          Переписка останется в Telegram.
+                        </p>
+                      )}
+                      {existing > 0 && (
+                        <p className="muted">
+                          {refreshed ? 'Обновим доступные фото и недостающие ники. Сохраним ручные правки и добавим новые чаты.' : linked
+                            ? multipleGroups
+                              ? 'К сохранённым контактам добавим только недостающие группы.'
+                              : 'К сохранённым контактам добавим только группу «' + batch[0].conferences[0] + '».'
+                            : 'У сохранённых контактов все группы уже указаны.'}
+                        </p>
+                      )}
+                      {batch.some((c) => data.deleted[keyFor(c)]) && (
+                        <p className="muted">
+                          Среди выбранных есть удалённые контакты. При сохранении они вернутся в картотеку.
+                        </p>
+                      )}
+                      <CheckField isSelected={permit} onChange={(selected) => allow(selected)}>
+                        У меня есть разрешение сохранить эти сведения.
+                      </CheckField>
+                      {existing < batch.length && (
+                        <CheckField isSelected={outbound} onChange={allowExport}>
+                          Разрешена выгрузка в JSON для новых контактов.
+                        </CheckField>
+                      )}
+                      <Button
+                        variant="ghost"
+                        className="link"
+                        onPress={() => void invoke('link', { target: 'terms' })}
+                      >
+                        Правила Telegram
+                        <ArrowUpRight size={14} />
+                      </Button>
+                      <Button
+                        variant="primary"
+                        className="primary"
+                        isDisabled={!permit || busy}
+                        onPress={() => {
+                          const next = addMany(
+                            data,
+                            batch.map((c) => ({ ...c, exportable: outbound })),
+                          )
+                          const added = next.contacts.length - data.contacts.length
+                          const photos = collectPhotos(next, batch.map(c=>({id:c.tgId,avatar:c.avatar})))
+                          if (photos.changed) next.avatars = photos.avatars
+                          const web = batch.some(c => c.source === 'Telegram Web')
+                          void task(
+                            () => save(next),
+                            () => {
+                              if (web) list()
+                              else close()
+                              notify(
+                                [
+                                  added && 'Добавлено контактов ' + added,
+                                  linked && 'Обновлено карточек ' + linked,
+                                  photos.changed && 'Фото ' + photos.changed,
+                                  photos.skipped && 'Лимит фото. Пропущено ' + photos.skipped,
+                                  refreshed && !photos.changed && !linked && 'Карточки обновлены',
+                                ]
+                                  .filter(Boolean)
+                                  .join('   '),
+                              )
+                            },
+                          )
+                        }}
+                      >
+                        Сохранить
+                      </Button>
+                    </div>
+                  )}
+                  {page === 'updates' && <Updates app={updates} task={task} busy={busy} close={close} />}
+                  {page === 'settings' &&
+                    (demo ? (
+                      <div className="stack">
+                        <p>Изменения в примере не сохраняются.</p>
+                        <Button
+                          variant="primary"
+                          className="primary"
+                          onPress={() => {
+                            if (native) toggleDemo(false)
+                            else toggleDemo(true)
+                          }}
+                        >
+                          {native ? 'Вернуться к картотеке' : 'Сбросить пример'}
+                        </Button>
+                      </div>
+                    ) : (
+                      <div className="options">
+                        <Option
+                          icon={<FileUp />}
+                          title="Перенести картотеку"
+                          sub="Зашифрованный файл"
+                          click={() => open('export')}
+                        />
+                        <Option
+                          icon={<FileDown />}
+                          title="Импортировать файл"
+                          click={() => open('import')}
+                        />
+                        <Option
+                          icon={<Plug />}
+                          title="Личный MCP"
+                          sub={db.mcp ? 'Включён' : 'Codex и Claude'}
+                          click={() => open('mcp')}
+                        />
+                        <Option
+                          icon={<LockKeyhole />}
+                          title="Пароль приложения"
+                          sub={hasPass ? 'Включён' : 'Не задан'}
+                          click={() => open('password')}
+                        />
+                        {updates.version && (
+                          <Option
+                            icon={<ArrowDownCircle />}
+                            title="Обновления"
+                            sub={updates.next ? 'Доступна ' + updates.next : 'Contact ' + updates.version}
+                            click={() => { fromSettings.current = true; open('updates') }}
+                          />
+                        )}
+                        <Option icon={<Eye />} title="Посмотреть пример" click={() => toggleDemo(true)} />
+                        {ready && (
+                          <Option icon={<Unplug />} title="Отключить Telegram" click={() => open('logout')} />
+                        )}
+                        <div className="privacy">
+                          <ShieldCheck size={15} />
+                          Картотека хранится на этом устройстве
+                        </div>
+                      </div>
+                    ))}
+                  {page === 'password' && (
+                    <PasswordForm
+                      enabled={hasPass}
+                      submit={async (old, next) => {
+                        await invoke('store_password', { old, new: next })
+                        protect(!!next)
+                        close()
+                        notify(next ? 'Пароль сохранён' : 'Пароль отключён')
+                      }}
+                    />
+                  )}
+                  {page === 'logout' && (
+                    <div className="stack">
+                      <p>Сеанс на этом компьютере завершится. Сохранённые контакты останутся в картотеке.</p>
+                      <Button
+                        variant="primary"
+                        className="primary red"
+                        isDisabled={busy}
+                        onPress={() =>
+                          void task(
+                            async () => {
+                              await tg('logout')
+                              go('contacts')
+                              online(false)
+                            },
+                            () => {
+                              jump('contacts')
+                              notify('Telegram отключён')
+                            },
+                          )
+                        }
+                      >
+                        Отключить
+                      </Button>
+                      <Button variant="ghost" className="link" onPress={close}>
+                        Отмена
+                      </Button>
+                    </div>
+                  )}
+                  {(page === 'import' || page === 'export') && (
+                    <TransferDialog mode={page} data={db} save={save} close={list} notify={notify} />
+                  )}
+                  {page === 'mcp' && (
+                    <div className="stack">
+                      <p className="muted">
+                        Подключите Contact в Codex или Claude. Каждый запрос нужно подтвердить здесь.
+                      </p>
+                      <div className="note">
+                        <small>Команда</small>
+                        <code>{props.executable}</code>
+                        <small>Аргумент</small>
+                        <code>--mcp</code>
+                      </div>
+                      <Button
+                        variant="ghost"
+                        className="link"
+                        onPress={() =>
+                          void navigator.clipboard
+                            .writeText(props.executable)
+                            .then(() => notify('Путь скопирован'))
+                            .catch(() => fail('Скопируйте путь из поля выше.'))
+                        }
+                      >
+                        <Copy size={14} />
+                        Скопировать путь
+                      </Button>
+                      <Option
+                        icon={<FolderOpen />}
+                        title="Папка JSON"
+                        sub={db.exportDir || 'Выберите локальную папку'}
+                        click={() => void task(folder)}
+                      />
+                      <CheckField
+                        isSelected={!!db.mcp}
+                        isDisabled={busy}
+                        onChange={(selected) => {
+                          const mcp = selected
+                          void task(() => save({ ...db, mcp }))
+                        }}
+                      >
+                        Принимать запросы MCP
+                      </CheckField>
+                      <p className="muted">Для сводки вызовите analyze_contacts. Папка JSON не нужна.</p>
+                      <p className="muted">
+                        Файлы JSON открываются без пароля. Исключите эту папку из облачной синхронизации и
+                        доступа ассистента.
+                      </p>
+                    </div>
+                  )}
+                  {page === 'shareSummary' && request && (
+                    <div className="stack">
+                      <p>Передать через MCP только эту сводку? Ассистент может обрабатывать её в облаке. Карточки, фото и ники останутся на компьютере.</p>
+                      <div className="note">
+                        <p>Контактов {counts.total}<br />Без компании {counts.unknown}<br />Проверить {counts.review}</p>
+                        {(['companies','groups','roles'] as const).map((field,i) => !!counts[field].length &&
+                          <p key={field}><b>{['Компании','Чаты','Должности'][i]}</b><br/>
+                          {counts[field].map(x => x.name + ' (' + x.count + ')').join(', ')}</p>)}
+                      </div>
+                      <Button variant="primary" className="primary" isDisabled={busy} onPress={() =>
+                        void task(() => invoke('approve_analysis',{id:request.id,report:counts}),
+                          () => {ask(undefined); open(undefined); notify('Сводка передана')})}>Передать сводку</Button>
+                      <Button variant="ghost" className="link" onPress={close}>Отмена</Button>
+                    </div>
+                  )}
+                  {(page === 'approve' || page === 'json') && (
+                    <div className="stack">
+                      <p>
+                        <b>{filterText(request?.filters || filters)}</b>
+                      </p>
+                      <div className="note">
+                        Выгрузить {allowed.length}
+                        {exportsFor.length > allowed.length && (
+                          <small>Без разрешения на экспорт {exportsFor.length - allowed.length}</small>
+                        )}
+                      </div>
+                      <Option
+                        icon={<FolderOpen />}
+                        title="Папка JSON"
+                        sub={db.exportDir || 'Выберите папку на этом устройстве'}
+                        click={() => void task(folder)}
+                      />
+                      <p className="muted">
+                        Файл содержит полные карточки без шифрования.
+                        {request ? ' Ассистент получит только статус.' : ''}
+                      </p>
+                      <Button
+                        variant="primary"
+                        className="primary"
+                        isDisabled={busy || !db.exportDir}
+                        onPress={() =>
+                          void task(next, () => {
+                            open(undefined)
+                            prepare([])
+                          })
+                        }
+                      >
+                        <Check size={17} />
+                        Сохранить JSON
+                      </Button>
+                      <Button variant="ghost" className="link" onPress={close}>
+                        Отмена
+                      </Button>
+                    </div>
+                  )}
+                </Pane>
+              )}
+              {msg && <p className="error pane-error" role="alert">{msg}</p>}
+              {note && <div role="status" className="toast">{note}</div>}
+            </div>
+          </Resizable.Panel>
+        </Resizable>
       </main>
     </CompanyLogos.Provider>
     </LocalPhotos.Provider>

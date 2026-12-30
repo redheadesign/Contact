@@ -1,11 +1,3 @@
-.update-pill {
-  background: var(--accent);
-  color: #fff;
-  border-radius: 20px;
-  padding: 8px 13px;
-  font-size: 13px;
-  font-weight: 550;
-}
 .version-line {
   display: flex;
   align-items: center;
@@ -21,12 +13,4 @@
 .version-line ~ .actions .primary {
   flex: 1.65;
   white-space: nowrap;
-}
-@media (max-width: 755px) {
-  .update-pill span {
-    display: none;
-  }
-  .update-pill {
-    padding: 8px;
-  }
 }

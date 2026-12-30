@@ -35,7 +35,7 @@ export function BatterySort({
         aria-label="Сортировка по заполненности"
         aria-description={label}
       >
-        <span title={'Заполненность · ' + label}>
+        <span title={'Заполненность, ' + label}>
           <Icon size={20} aria-hidden />
         </span>
       </Button>

@@ -1,4 +1,5 @@
-import { Button, Checkbox, Form, Input, Spinner } from '@heroui/react'
+import { Button } from './Kit'
+import { Checkbox, Form, Input, Spinner } from '@heroui/react'
 import {
   ArrowLeft,
   ArrowRight,
@@ -7,11 +8,14 @@ import {
   LockKeyhole,
   MessagesSquare,
   Search,
+  TriangleAlert,
+  Unplug,
   UsersRound,
   UserRoundPlus,
   X,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { EmptyState, ListView, Segment } from '#contact-list'
 import { ContactName, Portrait } from './parts'
 import { fromProfile, normalize, type Contact, type Group } from './model'
@@ -23,6 +27,35 @@ type ChatProps = {
   open: (p: Hit, group: Group) => void
   save: (batch: Contact[]) => void
   logout: () => void
+}
+
+// Keep nested navigation in the workspace toolbar, above the scrolling list.
+export function ChatToolbar({ title, back, label, children }: {
+  title: string
+  back: () => void
+  label: string
+  children?: ReactNode
+}) {
+  const [host, setHost] = useState<HTMLElement | null>(null)
+  useLayoutEffect(() => setHost(document.getElementById('telegram-toolbar')), [])
+  const heading = (
+    <div className="chat-heading">
+      <Button isIconOnly variant="ghost" className="icon" aria-label={label} title={label} onPress={back}>
+        <ArrowLeft size={19} />
+      </Button>
+      <h2 title={title}>{title}</h2>
+      {children}
+    </div>
+  )
+  return host ? createPortal(heading, host) : heading
+}
+
+export function SavedMark() {
+  return (
+    <span className="chat-known" role="img" aria-label="В картотеке" title="В картотеке">
+      <Check size={16} />
+    </span>
+  )
 }
 
 function Loading() {
@@ -60,31 +93,37 @@ export function Chats(props: ChatProps) {
   const filter = normalize(term)
   const shown = groups?.filter((g) => normalize(g.title).includes(filter))
   return (
-    <>
-      <header className="line">
-        <h1>Telegram</h1>
-        <Button variant="ghost" className="link" onPress={props.logout}>
-          Отключить
+    <div className="chat-pane">
+      <div className="bar">
+        <div className="search">
+          <Search size={18} />
+          <Input
+            value={term}
+            onChange={(e) => setTerm(e.target.value)}
+            placeholder="Найти чат конференции"
+            aria-label="Найти чат конференции"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && term) {
+                e.stopPropagation()
+                setTerm('')
+              }
+            }}
+          />
+          {term && (
+            <Button
+              isIconOnly
+              variant="ghost"
+              aria-label="Очистить поиск"
+              onPress={() => setTerm('')}
+            >
+              <X size={15} />
+            </Button>
+          )}
+        </div>
+        <Button variant="ghost" className="icon" isIconOnly aria-label="Отключить"
+          title="Отключить Telegram" onPress={props.logout}>
+          <Unplug size={18} />
         </Button>
-      </header>
-      <div className="search">
-        <Search size={18} />
-        <Input
-          value={term}
-          onChange={(e) => setTerm(e.target.value)}
-          placeholder="Найти чат конференции"
-          aria-label="Найти чат конференции"
-        />
-        {term && (
-          <Button
-            isIconOnly
-            variant="ghost"
-            aria-label="Очистить поиск"
-            onPress={() => setTerm('')}
-          >
-            <X size={15} />
-          </Button>
-        )}
       </div>
       {shown?.length ? (
         <section className="roster chat-groups">
@@ -96,9 +135,7 @@ export function Chats(props: ChatProps) {
             {shown.map((g) => (
               <ListView.Item id={g.id} key={g.id} textValue={g.title}>
                 <ListView.ItemContent>
-                  <span className="group-avatar">
-                    <UsersRound size={20} />
-                  </span>
+                  <Portrait c={{ name: g.title }} />
                   <div className="brief">
                     <ListView.Title>{g.title}</ListView.Title>
                   </div>
@@ -133,7 +170,7 @@ export function Chats(props: ChatProps) {
           )}
         </EmptyState>
       )}
-    </>
+    </div>
   )
 }
 
@@ -234,18 +271,8 @@ function ChatResults({
   const hidden = page?.access === 'hidden'
   const selectable = !!rows.length && !denied
   return (
-    <>
-      <header className="line chat-heading">
-        <Button
-          isIconOnly
-          variant="ghost"
-          className="icon white"
-          aria-label="К списку групп"
-          onPress={back}
-        >
-          <ArrowLeft size={19} />
-        </Button>
-        <h1 title={group.title}>{group.title}</h1>
+    <div className="chat-pane">
+      <ChatToolbar title={group.title} back={back} label="К списку групп">
         {selectable && (
           <Button
             variant="ghost"
@@ -255,7 +282,7 @@ function ChatResults({
             {selected ? 'Отмена' : 'Выбрать'}
           </Button>
         )}
-      </header>
+      </ChatToolbar>
       <Segment
         className="view-tabs"
         aria-label="Где искать"
@@ -289,7 +316,10 @@ function ChatResults({
               aria-label={placeholder}
               onChange={(e) => changeQuery(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Escape' && query) changeQuery('')
+                if (e.key === 'Escape' && query) {
+                  e.stopPropagation()
+                  changeQuery('')
+                }
               }}
             />
             {query && (
@@ -325,28 +355,24 @@ function ChatResults({
         <EmptyState className="start">
           <LockKeyhole size={28} />
           <h2>Список участников недоступен</h2>
-          <p>Telegram не разрешает вашему аккаунту просматривать участников этой группы.</p>
+          <p>Telegram ограничил доступ для вашего аккаунта.</p>
           <Button variant="ghost" className="link" onPress={() => changeQuery('')}>
             Проверить снова
           </Button>
         </EmptyState>
       ) : (
         <>
-          {!page && !busy && !error && (
+          {!page && !busy && !error && !query.trim() && (
             <EmptyState className="start">
               {members ? <UsersRound /> : <MessagesSquare />}
-              <p>
-                {query.trim()
-                  ? 'Нажмите Enter для поиска.'
-                  : 'Введите фразу, чтобы увидеть сообщения и их авторов.'}
-              </p>
+              <p>Найдите сообщения по фразе.</p>
             </EmptyState>
           )}
           {page && (
             <div className="chat-count muted" role="status">
               {selectable && (
                 <span>
-                  {members ? 'Показано' : 'Авторов'} · {rows.length}
+                  {members ? 'Показано' : 'Авторов'} {rows.length}
                 </span>
               )}
               {hidden ? (
@@ -377,6 +403,23 @@ function ChatResults({
                   return (
                     <ListView.Item id={hit.id} key={hit.id} textValue={card.name}>
                       <ListView.ItemContent>
+                        <Portrait c={saved || card} />
+                        <div className="brief">
+                          <ListView.Title>
+                            <ContactName
+                              c={{ name: card.name, company: saved?.company || card.company }}
+                            />
+                          </ListView.Title>
+                          {(hit.snippet || card.telegram) && (
+                            <ListView.Description>{hit.snippet || card.telegram}</ListView.Description>
+                          )}
+                        </div>
+                        {hit.warning && (
+                          <span className="chat-warning" role="img" title="Предупреждение Telegram" aria-label="Предупреждение Telegram">
+                            <TriangleAlert size={16} />
+                          </span>
+                        )}
+                        {saved && <SavedMark />}
                         {selected && (
                           <Checkbox
                             aria-label={'Выбрать ' + card.name}
@@ -390,28 +433,10 @@ function ChatResults({
                             </Checkbox.Content>
                           </Checkbox>
                         )}
-                        <Portrait c={card} />
-                        <div className="brief">
-                          <ListView.Title>
-                            <ContactName
-                              c={{ name: card.name, company: saved?.company || card.company }}
-                            />
-                          </ListView.Title>
-                          <ListView.Description>
-                            {hit.snippet || card.telegram || 'Участник'}
-                            {hit.warning ? ' · Метка Telegram' : ''}
-                          </ListView.Description>
-                        </div>
                       </ListView.ItemContent>
-                      <ListView.ItemAction>
-                        {saved ? (
-                          <span className="chat-known">
-                            <Check size={14} /> В картотеке
-                          </span>
-                        ) : (
-                          !selected && <ChevronRight size={17} />
-                        )}
-                      </ListView.ItemAction>
+                      {!selected && !saved && !hit.warning && (
+                        <ListView.ItemAction><ChevronRight size={17} /></ListView.ItemAction>
+                      )}
                     </ListView.Item>
                   )
                 })}
@@ -436,18 +461,18 @@ function ChatResults({
           {selected && (
             <Button
               variant="primary"
-              className="primary sticky"
+              className="primary chat-submit"
               isDisabled={!selected.size}
               onPress={() =>
                 save(rows.filter(({ hit }) => selected.has(hit.id)).map(({ card }) => card))
               }
             >
               <UserRoundPlus size={17} />
-              Сохранить выбранных · {selected.size}
+              Сохранить выбранных <span>{selected.size}</span>
             </Button>
           )}
         </>
       )}
-    </>
+    </div>
   )
 }

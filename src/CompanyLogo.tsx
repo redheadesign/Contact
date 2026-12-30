@@ -30,7 +30,7 @@ export function CompanyLogo({
   const { icon, slug, mark } = companyBrand(company)
   const logo = preview === undefined ? library[companyLogoKey(company, library)] : preview
   const custom = typeof logo === 'string' && logo.startsWith('data:image/png;base64,') ? logo : ''
-  const title = 'Компания · ' + company
+  const title = 'Компания ' + company
   const first = [...key][0].toUpperCase()
   const hue = [...key].reduce((n, c) => (n * 31 + c.codePointAt(0)!) % 360, 50)
   const example = demo ? examples.get(key) : undefined

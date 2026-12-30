@@ -22,7 +22,7 @@ export async function exerciseBattery(page) {
   // so the first page must now include the previously unseen 101st card.
   assert.deepEqual(await names.allTextContents(), [...initial.slice(1), 'Гость 101'])
 
-  await button('Т-Банк · 2').click()
+  await button('Т-Банк 2').click()
   assert.deepEqual(await names.allTextContents(), [initial[1], initial[0]])
   await sort.click()
   assert.equal(await item('Сначала пустые').getAttribute('aria-checked'), 'true')

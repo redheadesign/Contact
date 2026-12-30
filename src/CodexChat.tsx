@@ -1,7 +1,8 @@
-import { Button, Form, TextArea } from '@heroui/react'
+import { Button } from './Kit'
+import { Form, TextArea } from '@heroui/react'
 import { invoke } from '@tauri-apps/api/core'
-import { ArrowUp, ArrowUpLeft, ChevronRight, History, LockKeyhole, RotateCcw, Trash2 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowUp, ArrowUpLeft, ChevronRight, History, LockKeyhole, RotateCcw, Sparkles, Trash2 } from 'lucide-react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ContactIndex } from './insights'
 import { localIntent, recommend, type Intent } from './matching'
 import type { Contact } from './model'
@@ -19,25 +20,25 @@ type Props = {
 
 const example = 'Хочу устроиться продуктовым дизайнером в Т-Банк'
 const groups = {
-  direct: 'По вашему запросу',
   related: 'Могут помочь',
   review: 'Стоит проверить',
 }
 const page = 12
 // The parent keeps the conversation alive across profile views. Keep only the
 // matching scroll position, page and draft for as long as that history exists.
-const positions = new WeakMap<Conversation, { top: number; size: number; draft: string }>()
+const positions = new WeakMap<Conversation, { top: number; size: number; draft: string; expanded: boolean }>()
 
 export function CodexChat({ contacts, index, history, change, select }: Props) {
   const [draft, setDraft] = useState(() => positions.get(history)?.draft || '')
   const [size, setSize] = useState(() => positions.get(history)?.size || page)
   const [pending, setPending] = useState(false)
   const [found, setFound] = useState<boolean>()
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(() => positions.get(history)?.expanded || false)
   const input = useRef<HTMLTextAreaElement>(null)
   const scroll = useRef<HTMLDivElement>(null)
   const active = useRef<symbol | null>(null)
   const latest = history.at(-1)
+  const intentLabel = latest && [latest.intent.company, latest.intent.role, latest.intent.group].filter(Boolean).join(', ')
   const rows = useMemo(() => latest ? recommend(contacts, index, latest.intent) : [],
     [contacts, index, latest])
 
@@ -56,10 +57,15 @@ export function CodexChat({ contacts, index, history, change, select }: Props) {
       stop()
     }
   }, [])
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (scroll.current) scroll.current.scrollTop = positions.get(history)?.top || 0
-    positions.delete(history)
   }, [history])
+  useLayoutEffect(() => {
+    const node = scroll.current
+    return () => {
+      positions.set(history, { top: node?.scrollTop || 0, size, draft, expanded })
+    }
+  }, [history, size, draft, expanded])
 
   async function send(retry = false) {
     const question = retry ? latest?.question : draft.trim()
@@ -93,17 +99,21 @@ export function CodexChat({ contacts, index, history, change, select }: Props) {
   }
 
   return (
-    <div className="codex-chat">
+    <div className="codex-chat" data-empty={!latest}>
       {latest && (
         <div className="codex-toolbar">
-          <small className="codex-intent">{[latest.intent.company, latest.intent.role, latest.intent.group].filter(Boolean).join(' · ')}</small>
+          <small className="codex-intent" title={intentLabel}>{intentLabel}</small>
           {history.length > 1 && (
-            <Button className="link" variant="ghost" aria-expanded={expanded}
-              onPress={() => setExpanded(!expanded)}>
-              <History size={15} /> Ранее · {history.length - 1}
+            <Button className="icon" variant="ghost" isIconOnly aria-expanded={expanded}
+              aria-label="История запросов" title="История запросов"
+              onPress={() => {
+                if (scroll.current) scroll.current.scrollTop = 0
+                setExpanded(!expanded)
+              }}>
+              <History size={17} />
             </Button>
           )}
-          <Button className="icon pale" variant="ghost" isIconOnly aria-label="Очистить историю"
+          <Button className="icon" variant="ghost" isIconOnly aria-label="Очистить историю" title="Очистить историю"
             isDisabled={pending} onPress={() => {
               change([])
               setDraft('')
@@ -117,10 +127,14 @@ export function CodexChat({ contacts, index, history, change, select }: Props) {
       )}
       <div className="codex-results" ref={scroll}>
         {!latest ? (
-          <Button variant="ghost" className="codex-example" isDisabled={pending}
-            onPress={() => { setDraft(example); input.current?.focus() }}>
-            <span>{example}</span><ArrowUpLeft size={17} />
-          </Button>
+          <div className="codex-intro">
+            <Sparkles size={32} aria-hidden />
+            <h2>Кого найти?</h2>
+            <Button variant="ghost" className="codex-example" isDisabled={pending}
+              onPress={() => { setDraft(example); input.current?.focus() }}>
+              <span>{example}</span><ArrowUpLeft size={17} />
+            </Button>
+          </div>
         ) : (
           <>
             {expanded && history.slice(0, -1).map(({ question, intent }, i) => (
@@ -142,18 +156,15 @@ export function CodexChat({ contacts, index, history, change, select }: Props) {
               </div>
             )}
             <div className="codex-count" role="status">
-              {rows.length ? 'Найдено · ' + rows.length : 'Никого не нашли'}
+              {rows.length ? 'Найдено ' + rows.length.toLocaleString('ru-RU') : 'Никого не нашли'}
             </div>
             {!rows.length && <small>Попробуйте указать только компанию или должность.</small>}
             {rows.slice(0, size).map(({ contact, reason, tier }, i) => (
               <div key={contact.id}>
-                {rows[i - 1]?.tier !== tier && (tier !== 'direct' || rows.at(-1)?.tier !== tier) &&
+                {rows[i - 1]?.tier !== tier && tier !== 'direct' &&
                   <h3>{groups[tier]}</h3>}
                 <Button className="codex-result" variant="ghost" aria-label={'Открыть ' + contact.name}
-                  isDisabled={pending} onPress={() => {
-                    positions.set(history, { top: scroll.current?.scrollTop || 0, size, draft })
-                    select(contact)
-                  }}>
+                  isDisabled={pending} onPress={() => select(contact)}>
                   <Portrait c={contact} />
                   <span className="brief">
                     <ContactName c={{ ...contact, company: index.byId.get(contact.id)?.company || '' }} />
@@ -171,15 +182,14 @@ export function CodexChat({ contacts, index, history, change, select }: Props) {
           </>
         )}
       </div>
-      {found === false && !latest?.offline && <small>Codex не найден. Доступен локальный поиск.</small>}
       {pending && <small role="status">Codex разбирает запрос…</small>}
       <Form className="codex-composer" onSubmit={event => {
         event.preventDefault()
         void send()
       }}>
         <TextArea ref={input} aria-label="Вопрос для Codex" aria-describedby="codex-privacy"
-          rows={2} maxLength={1000} value={draft} readOnly={pending}
-          placeholder={latest ? 'Уточните запрос' : 'Кого хотите найти?'}
+          rows={1} maxLength={1000} value={draft} readOnly={pending}
+          placeholder={latest ? 'Уточните запрос' : 'Компания, должность или цель'}
           onChange={event => setDraft(event.target.value)} onKeyDown={event => {
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault()
@@ -198,7 +208,8 @@ export function CodexChat({ contacts, index, history, change, select }: Props) {
         )}
       </Form>
       <small id="codex-privacy">
-        <LockKeyhole size={13} /> В Codex уходят только текущий и предыдущий вопросы. Карточки остаются на устройстве.
+        <LockKeyhole size={13} /> {found === false ? 'Codex не найден. Доступен локальный поиск.'
+          : 'Codex видит два последних вопроса. Карточки остаются на устройстве.'}
       </small>
     </div>
   )

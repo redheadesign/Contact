@@ -6,6 +6,7 @@ import { LockKeyhole } from 'lucide-react'
 import '@fontsource-variable/inter/wght.css'
 import './style.css'
 import { Desk } from './Desk'
+import './workspace.css'
 import type { Data } from './model'
 import type { UpdatesInfo } from './Updates'
 
@@ -44,13 +45,13 @@ function App() {
     return (
       <main className="center">
         <Form
-          className="stack connect"
+          className="stack connect unlock"
           onSubmit={(e) => {
             e.preventDefault()
             void open(password)
           }}
         >
-          <LockKeyhole size={27} />
+          <span className="unlock-mark"><LockKeyhole size={25} /></span>
           <h1>Contact</h1>
           {boot?.locked && (
             <Label>

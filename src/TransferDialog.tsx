@@ -1,4 +1,5 @@
 import { Button, Form, Label, Input, Disclosure } from '@heroui/react'
+import { Segment } from '#contact-list'
 import { CheckField } from './Kit'
 import { invoke } from '@tauri-apps/api/core'
 import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
@@ -35,7 +36,7 @@ function ContactList({
     <Disclosure>
       <Disclosure.Heading>
         <Disclosure.Trigger>
-          {title} · {cards.length}
+          {title} {cards.length}
           <Disclosure.Indicator />
         </Disclosure.Trigger>
       </Disclosure.Heading>
@@ -207,32 +208,18 @@ export function TransferDialog({ data, save, close, notify, mode }: Props) {
   const noChanges = !replacing && result && !result.added && !result.changed
   return (
     <Form className="stack" onSubmit={apply}>
-      <div
-        role="group"
-        aria-label="Способ импорта"
-        style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}
-      >
-        {(['merge', 'replace'] as const).map((method) => (
-          <Button
-            variant="ghost"
-            key={method}
-            type="button"
-            aria-pressed={choice === method}
-            className={choice === method ? 'primary' : 'secondary'}
-            isDisabled={busy}
-            onPress={() => {
-              setChoice(method)
-              setConfirmed(false)
-              setError('')
-            }}
-          >
-            {method === 'merge' ? 'Объединить' : 'Заменить'}
-          </Button>
-        ))}
-      </div>
+      <Segment aria-label="Способ импорта" className="contact-segment" isDisabled={busy}
+        selectedKey={choice} onSelectionChange={id => {
+          setChoice(id === 'replace' ? 'replace' : 'merge')
+          setConfirmed(false)
+          setError('')
+        }}>
+        <Segment.Item id="merge">Объединить</Segment.Item>
+        <Segment.Item id="replace">Заменить</Segment.Item>
+      </Segment>
       {result && (
         <>
-          {!!preview.skipped && <p className="muted">Уже в архиве · {preview.skipped}. Эти контакты останутся скрытыми.</p>}
+          {!!preview.skipped && <p className="muted">Уже в архиве {preview.skipped}. Эти контакты останутся скрытыми.</p>}
           <div
             aria-live="polite"
             style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
@@ -323,7 +310,7 @@ export function TransferDialog({ data, save, close, notify, mode }: Props) {
           ? 'Сохраняем…'
           : noChanges
             ? 'Готово без изменений'
-            : (replacing ? 'Заменить картотеку' : 'Объединить') + ' · ' + (result?.contacts.length ?? 0)}
+            : (replacing ? 'Заменить картотеку' : 'Объединить') + ' ' + (result?.contacts.length ?? 0)}
       </Button>
       <Button variant="ghost" className="link" type="button" onPress={close} isDisabled={busy}>
         Отмена

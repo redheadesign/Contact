@@ -1,0 +1,336 @@
+.contact-profile {
+  container: profile / inline-size;
+  width: min(100%, 496px);
+  margin-inline: auto;
+  padding-block: clamp(8px, 3vh, 36px) 28px;
+  overflow-wrap: anywhere;
+}
+
+.profile-identity {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  text-align: center;
+}
+
+.profile-portrait {
+  display: flex;
+  position: relative;
+  margin-bottom: 12px;
+}
+
+.profile-portrait .avatar.big {
+  --size: clamp(76px, 13vh, 110px);
+  width: var(--size);
+  height: var(--size);
+  font-size: calc(var(--size) * .32);
+  letter-spacing: -.04em;
+}
+
+.profile-portrait .company-logo {
+  --company-logo-size: clamp(24px, 3.8vh, 32px);
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  box-shadow: 0 0 0 3px var(--paper);
+}
+
+.profile-portrait .company-logo[data-brand='tbank'] {
+  background-color: var(--paper) !important;
+  border-radius: 6px 6px 45% 45%;
+}
+
+.profile-identity h2 {
+  max-width: 100%;
+  font-size: clamp(23px, 6cqi, 30px);
+  font-weight: 690;
+  text-wrap: balance;
+}
+
+.profile-identity p {
+  font-size: 15px;
+  line-height: 1.4;
+  color: var(--sub);
+  letter-spacing: -.015em;
+  text-wrap: pretty;
+}
+
+.profile-controls,
+.profile-commands {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.profile-controls {
+  margin-block: 22px 26px;
+}
+
+.profile-controls .button {
+  min-width: 0;
+  height: 42px;
+  min-height: 42px;
+}
+
+.profile-controls .profile-more {
+  flex: none;
+  padding: 0;
+  width: 42px;
+}
+
+.profile-controls .profile-more[aria-expanded=true] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--paper));
+}
+
+.profile-commands {
+  margin-block: -12px 20px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 166px), 1fr));
+  gap: 2px;
+  padding: 6px;
+  background: var(--soft);
+  border-radius: 16px;
+}
+
+.profile-commands .button {
+  height: 38px;
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 510;
+  justify-content: flex-start;
+  padding-inline: 12px;
+  border-radius: 11px;
+}
+
+.profile-commands .button:is(:hover, [data-focus-visible]) {
+  background: var(--paper);
+}
+
+.contact-profile .error,
+.profile-confirmed {
+  margin-block: -8px 18px;
+  text-align: center;
+}
+
+.profile-confirmed {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.profile-evidence {
+  background: var(--soft);
+  padding: 16px 18px;
+  border-radius: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 14px;
+  margin-bottom: 18px;
+}
+
+.profile-evidence .line {
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.profile-evidence .link {
+  align-self: flex-start;
+  min-height: 30px;
+  height: auto;
+  padding: 0;
+  gap: 6px;
+}
+
+.profile-confirmed,
+.contact-profile [data-level]:is([data-level='manual'], [data-level='high']) {
+  color: light-dark(#137755, #7fddbc);
+}
+
+.contact-profile [data-level='medium'] {
+  color: var(--accent);
+}
+
+.contact-profile :is([data-level='conflict'], [data-level='low']) {
+  color: light-dark(#9e4e0c, #f7b76c);
+}
+
+.profile-bio {
+  margin: 0 auto 20px;
+  font-size: 15px;
+  line-height: 1.55;
+  letter-spacing: -.01em;
+  white-space: pre-line;
+  text-wrap: pretty;
+}
+
+.profile-facts > * {
+  border-top: 1px solid var(--line);
+}
+
+.profile-facts .profile-fact {
+  display: flex;
+  width: 100%;
+  min-height: 56px;
+  align-items: baseline;
+  justify-content: space-between;
+  padding-block: 16px;
+  gap: 12px;
+  font-size: 14px;
+  font-weight: 535;
+  line-height: 1.5;
+  letter-spacing: -.014em;
+  text-align: right;
+}
+
+.profile-fact > :first-child {
+  color: var(--sub);
+  flex: none;
+  font-weight: 440;
+  text-align: left;
+}
+
+.profile-fact > :nth-child(2) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.profile-groups {
+  display: grid;
+  gap: 7px;
+}
+
+.profile-fact .link {
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  white-space: normal;
+  text-align: right;
+  font: inherit;
+  overflow-wrap: anywhere;
+  gap: 5px;
+}
+
+.profile-meta .profile-fact {
+  align-items: center;
+  border-radius: 0;
+  color: var(--sub);
+}
+
+.profile-meta .meter {
+  margin-left: auto;
+  gap: 8px;
+  color: var(--ink);
+}
+
+.profile-meta .disclosure__indicator {
+  margin: 0;
+}
+
+.profile-meta .disclosure__body {
+  padding: 0;
+}
+
+.profile-details {
+  padding: 14px 16px;
+  display: grid;
+  gap: 10px;
+  border-radius: 15px;
+  background: var(--soft);
+  color: var(--sub);
+  font-size: 13px;
+}
+
+.profile-details p {
+  font-size: inherit;
+}
+
+.profile-details strong {
+  margin-right: 10px;
+  color: var(--ink);
+}
+
+.profile-form {
+  container: profile-form / inline-size;
+  width: min(100%, 496px);
+  margin-inline: auto;
+}
+
+.profile-form.password-form,
+.profile-form.filter-form {
+  max-width: 420px;
+}
+
+.profile-form .pair {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.profile-form .input,
+.profile-form .textarea {
+  min-width: 0;
+  box-shadow: none;
+}
+
+.profile-form .check {
+  margin-block: 6px;
+}
+
+.profile-form .filter-select > .label {
+  color: var(--ink);
+  font-weight: 520;
+  font-size: 13px;
+  letter-spacing: -.01em;
+}
+
+@container profile-form (max-width: 365px) {
+  .profile-form .pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .profile-form .actions .button {
+    padding-inline: 10px;
+  }
+}
+
+@container profile (max-width: 370px) {
+  .profile-controls {
+    gap: 6px;
+    margin-block: 16px 22px;
+  }
+  .profile-controls .button {
+    font-size: 13px;
+    gap: 5px;
+    min-height: 38px;
+    height: 38px;
+    padding-inline: 12px;
+  }
+  .profile-controls .profile-more {
+    width: 38px;
+    padding-inline: 0;
+  }
+  .profile-identity p,
+  .profile-bio {
+    font-size: 14px;
+  }
+  .profile-facts .profile-fact {
+    min-height: 48px;
+    font-size: 13px;
+    gap: 8px;
+    padding-block: 13px;
+  }
+}
+
+@media (max-height: 620px) {
+  .contact-profile {
+    padding-block: 4px 16px;
+  }
+  .profile-portrait {
+    margin-bottom: 6px;
+  }
+  .profile-bio {
+    margin-bottom: 12px;
+  }
+}

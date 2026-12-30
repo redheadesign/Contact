@@ -1,260 +1,189 @@
-import { Button, Input } from '@heroui/react'
+import { Button } from './Kit'
+import { Input } from '@heroui/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ListView, EmptyState } from '#contact-list'
-import { Illustration } from './Illustration'
-import { Archive, ScanSearch, Search, SlidersHorizontal, X, Plus, Send, Sparkles } from 'lucide-react'
+import { Camera, Download, Search, SlidersHorizontal, X, Plus, UserRound } from 'lucide-react'
 import { type Contact, type Filters } from './model'
 import { matchesIndexed, type ContactIndex } from './insights'
 import { QuickFilters } from './Analysis'
 import { BatterySort, orderByBattery, type BatteryOrder } from './BatterySort'
 import { Battery, ContactName, Portrait, filterText } from './parts'
 
+// The detail and the list always use the same result set, including after a
+// company correction, an archive operation or a change of sort order.
+export function useDirectory(contacts: Contact[], filters: Filters, index: ContactIndex) {
+  const [size, more] = useState(100)
+  const [order, sort] = useState<BatteryOrder>('original')
+  const [selected, select] = useState<string>()
+  const rows = useMemo(() => {
+    const matches = contacts.filter(c => matchesIndexed(c, filters, index.byId.get(c.id)!))
+    return orderByBattery(matches, order)
+  }, [contacts, filters, index, order])
+  const visible = useMemo(() => rows.slice(0, size), [rows, size])
+  const focused = visible.find(c => c.id === selected) ?? visible[0]
+  return { rows, visible, focused, select, more, order, sort }
+}
+
 type Props = {
-  contacts: Contact[]
+  directory: ReturnType<typeof useDirectory>
   filters: Filters
   setFilters: (f: Filters) => void
   select: (c: Contact) => void
-  askCodex: () => void
-  analyze: () => void
-  archive: () => void
-  archiveSize: number
   status: (c: Contact) => string
   filter: () => void
   add: () => void
-  demo: () => void
-  connect: () => void
   exportRows: (list: Contact[]) => void
   inDemo: boolean
   index: ContactIndex
-  inspect: () => void
   fetchPhotos?: () => void
+  active: boolean
 }
 export function Directory({
-  contacts,
-  filters: f,
-  setFilters: set,
-  select,
-  askCodex,
-  analyze,
-  archive,
-  archiveSize,
-  status,
-  filter,
-  add,
-  demo,
-  connect,
-  exportRows,
-  inDemo,
-  index,
-  inspect,
-  fetchPhotos,
+  directory, filters: f, setFilters: set, select, status, filter, add,
+  exportRows, inDemo, index, fetchPhotos, active,
 }: Props) {
   const input = useRef<HTMLInputElement>(null)
-  const [size, more] = useState(100)
-  const [order, setOrder] = useState<BatteryOrder>('original')
-  const rows = useMemo(() => {
-    const matches = contacts.filter((c) => matchesIndexed(c, f, index.byId.get(c.id)!))
-    return orderByBattery(matches, order)
-  }, [contacts, f, index, order])
+  const scroll = useRef<HTMLDivElement>(null)
+  const { rows, visible, focused, order, sort, more } = directory
   const { query, ...other } = f
-  const active = !!(
-    other.insight || other.company ||
-    other.conference ||
-    other.role ||
-    other.hasChannel !== undefined ||
-    other.minCompleteness
-  )
-  const archiveButton = !inDemo && (
-    <Button
-      variant="ghost"
-      className="directory-pill directory-archive"
-      aria-label="Архив"
-      aria-description={`Контактов в архиве — ${archiveSize}`}
-      onPress={archive}
-    >
-      <Archive size={16} aria-hidden />
-      <span>Архив</span>
-      <b title={`Архив · ${archiveSize}`}>{archiveSize.toLocaleString('ru-RU')}</b>
-    </Button>
-  )
+  const filtered = !!(other.insight || other.company || other.conference ||
+    other.role || other.hasChannel !== undefined || other.minCompleteness)
   useEffect(() => {
     const shortcut = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if ((e.metaKey || e.ctrlKey) && e.code === 'KeyK') {
         e.preventDefault()
         input.current?.focus()
+        input.current?.select()
       }
     }
     window.addEventListener('keydown', shortcut)
     return () => window.removeEventListener('keydown', shortcut)
   }, [])
+  useEffect(() => {
+    scroll.current?.scrollTo(0, 0)
+  }, [f, order])
   return (
-    <>
-      <header className="line directory-header">
+    <section className="directory" aria-label="Контакты">
+      <header className="directory-header">
         <h1>Контакты</h1>
-        {!inDemo && (
-          <div className="directory-actions">
-            <Button variant="ghost" className="directory-pill ask-codex" onPress={askCodex}>
-              <Sparkles size={17} aria-hidden />
-              Спросить Codex
-            </Button>
-            {contacts.length ? (
-              <Button variant="ghost" className="directory-pill" onPress={analyze}>
-                <ScanSearch size={17} aria-hidden />
-                Проанализировать всё
-              </Button>
-            ) : archiveButton}
-          </div>
-        )}
-        <Button
-          variant="ghost"
-          isIconOnly
-          className="icon white"
-          aria-label="Добавить контакт"
-          onPress={add}
-        >
-          <Plus size={21} />
-        </Button>
+        {fetchPhotos && <Button variant="ghost" className="icon" isIconOnly title="Загрузить фото"
+          aria-label="Загрузить фото" onPress={fetchPhotos}><Camera size={19} /></Button>}
+        <Button variant="ghost" isIconOnly className="icon create-contact" title="Добавить контакт"
+          aria-label="Добавить контакт" onPress={add}><Plus size={21} /></Button>
       </header>
-      {!!contacts.length && (
+      {!!index.byId.size && (
         <>
-          <div className="bar directory-bar">
+          <div className="directory-bar">
             <div className="search">
-              <Search size={18} />
-              <Input
-                ref={input}
-                placeholder="Поиск"
-                aria-label="Поиск"
-                value={query || ''}
-                onChange={(e) => set({ ...f, query: e.target.value })}
-              />
-              {query && (
-                <Button
-                  isIconOnly
-                  variant="ghost"
-                  aria-label="Очистить поиск"
-                  onPress={() => set({ ...f, query: '' })}
-                >
-                  <X size={15} />
-                </Button>
-              )}
+              <Search size={17} />
+              <Input ref={input} placeholder="Поиск" aria-label="Поиск" aria-keyshortcuts="Control+k Meta+k"
+                value={query || ''} onChange={e => set({ ...f, query: e.target.value })}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && focused) select(focused)
+                  if (e.key === 'ArrowDown' && rows.length) {
+                    e.preventDefault()
+                    scroll.current?.querySelector<HTMLElement>('.list-view__item')?.focus()
+                  }
+                  if (e.key === 'Escape' && query) {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    set({ ...f, query: '' })
+                  }
+                }} />
+              {query && <Button isIconOnly variant="ghost" aria-label="Очистить поиск"
+                onPress={() => set({ ...f, query: '' })}><X size={15} /></Button>}
             </div>
-            <BatterySort order={order} onChange={setOrder} />
-            <Button
-              variant="ghost"
-              className={'icon ' + (active ? 'active' : 'white')}
-              aria-label="Фильтры"
-              isIconOnly
-              onPress={filter}
-            >
-              <SlidersHorizontal size={19} />
+            <BatterySort order={order} onChange={value => {
+              sort(value)
+              directory.select(undefined)
+            }} />
+            <Button variant="ghost" className={'icon' + (filtered ? ' active' : '')}
+              aria-label="Фильтры" title="Фильтры" isIconOnly onPress={filter}>
+              <SlidersHorizontal size={18} />
             </Button>
-            {archiveButton}
           </div>
-          {!inDemo && <QuickFilters index={index} filters={f} choose={set} inspect={inspect} />}
-          {!inDemo && fetchPhotos && !active && !query && (
-            <div className="photo-update">
-              <span>В картотеке пока нет фото из Telegram</span>
-              <Button className="link" variant="ghost" onPress={fetchPhotos}>Загрузить фото</Button>
-            </div>
-          )}
-          {active && (
+          {filtered ? (
             <div className="applied">
-              <span>{filterText(other)}</span>
-              <Button
-                isIconOnly
-                variant="ghost"
-                aria-label="Сбросить фильтры"
-                onPress={() => set({ query })}
-              >
+              <span title={filterText(other)}>{filterText(other)}</span>
+              <Button isIconOnly variant="ghost" aria-label="Сбросить фильтры" onPress={() => set({ query })}>
                 <X size={15} />
               </Button>
             </div>
-          )}
+          ) : !inDemo && <QuickFilters index={index} filters={f} choose={set} />}
         </>
       )}
-      {!contacts.length ? (
-        <EmptyState className="start">
-          <div className="people" aria-hidden>
-            {['demo-1', 'demo-0', 'demo-2'].map((id) => (
-              <Illustration key={id} id={id} />
-            ))}
-          </div>
-          <h2>Кого вы встретили на конференции?</h2>
-          <p>Найдите человека в общем чате или добавьте контакт вручную.</p>
-          <Button variant="primary" className="primary" onPress={connect}>
-            <Send size={16} />
-            Подключить Telegram
-          </Button>
-          {!inDemo && (
-            <Button variant="ghost" className="link" onPress={demo}>
-              Посмотреть пример
-            </Button>
-          )}
-        </EmptyState>
-      ) : !rows.length ? (
-        <EmptyState className="start">
-          <Search size={30} />
-          <h2>Никого не нашли</h2>
-          <Button variant="ghost" className="link" onPress={() => set({})}>
-            Сбросить поиск и фильтры
-          </Button>
+      {!rows.length ? (
+        <EmptyState className="directory-empty">
+          {index.byId.size ? <>
+            <Search size={24} />
+            <h2>Никого не нашли</h2>
+            <Button variant="ghost" className="link" onPress={() => set({})}>Сбросить поиск и фильтры</Button>
+          </> : <><UserRound size={25} /><h2>Пока нет контактов</h2></>}
         </EmptyState>
       ) : (
         <>
-          <div className="roster">
-            <ListView
-              aria-label="Личная картотека"
-              variant="secondary"
-              onAction={(id) => {
-                const c = rows.find((v) => v.id === id)
+          <div className="directory-scroll" ref={scroll} onKeyDownCapture={event => {
+            if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+            const item = (event.target as Element).closest('.list-view__item')
+            if (!item || !scroll.current) return
+            const items = Array.from(scroll.current.querySelectorAll<HTMLElement>('.list-view__item'))
+            const pos = items.indexOf(item as HTMLElement)
+            const target = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+              : pos + (event.key === 'ArrowDown' ? 1 : -1)
+            if (!items[target] || !visible[target]) return
+            event.preventDefault()
+            event.stopPropagation()
+            items[target].focus({ preventScroll: true })
+            items[target].scrollIntoView({ block: 'nearest' })
+            select(visible[target])
+          }}>
+            <div className="roster">
+              <ListView aria-label="Личная картотека" variant="secondary" onAction={id => {
+                const c = visible.find(v => v.id === id)
                 if (c) select(c)
-              }}
-            >
-              {rows.slice(0, size).map((c) => {
-                const insight = index.byId.get(c.id)!
-                const company = insight.company || c.company
-                const hint = !c.company && company ? 'Возможно, ' + company : company
-                return (
-                <ListView.Item id={c.id} key={c.id} textValue={c.name}>
-                  <ListView.ItemContent>
-                    <Portrait c={c} />
-                    <div className="brief">
-                      <ListView.Title>
-                        <ContactName c={{...c, company}} />
-                      </ListView.Title>
-                      <ListView.Description>
-                        {[insight.role || c.role, hint].filter(Boolean).join(' · ') ||
-                          (insight.review && 'Проверить компанию') ||
-                          c.telegram ||
-                          c.conferences[0]}
-                      </ListView.Description>
-                    </div>
-                  </ListView.ItemContent>
-                  <ListView.ItemAction>
-                    {!inDemo && <span className="directory-status">{status(c)}</span>}
-                    <Battery c={c} />
-                  </ListView.ItemAction>
-                </ListView.Item>
-              )})}
-            </ListView>
+              }}>
+                {visible.map(c => {
+                  const insight = index.byId.get(c.id)!
+                  const company = insight.company || c.company
+                  const role = insight.role || c.role
+                  const inName = (text: string) => c.name.toLowerCase().includes(text.toLowerCase())
+                  const work = [
+                    role && !inName(role) && role,
+                    company && !inName(company) && (c.company ? company : company + '?'),
+                  ].filter(Boolean).join(', ')
+                  return (
+                    <ListView.Item id={c.id} key={c.id} textValue={c.name}>
+                      <ListView.ItemContent>
+                        <Portrait c={c} />
+                        <div className="brief" title={inDemo ? undefined : status(c)} aria-current={active && c.id === focused?.id || undefined}>
+                          <ListView.Title><ContactName c={{ ...c, company }} /></ListView.Title>
+                          <ListView.Description>
+                            {work ||
+                              (insight.review && 'Проверить компанию') || c.telegram || c.conferences[0]}
+                          </ListView.Description>
+                        </div>
+                      </ListView.ItemContent>
+                      <ListView.ItemAction>
+                        <span className="charge">
+                          <Battery c={c} />
+                        </span>
+                      </ListView.ItemAction>
+                    </ListView.Item>
+                  )
+                })}
+              </ListView>
+            </div>
+            {visible.length < rows.length && (
+              <Button variant="ghost" className="link bottom" onPress={() => more(n => n + 100)}>Показать ещё</Button>
+            )}
           </div>
-          {size < rows.length && (
-            <Button variant="ghost" className="link bottom" onPress={() => more(size + 100)}>
-              Показать ещё
-            </Button>
-          )}
-          {(!inDemo || active || query) && (
-            <footer>
-              <span>Найдено · {rows.length}</span>
-              {!inDemo && (
-                <Button variant="ghost" className="link" onPress={() => exportRows(rows)}>
-                  Выгрузить JSON
-                </Button>
-              )}
-            </footer>
-          )}
+          <footer>
+            <span aria-live="polite">{filtered || query ? 'Найдено' : 'Всего'} {rows.length.toLocaleString('ru-RU')}</span>
+            {!inDemo && <Button variant="ghost" className="link" aria-label="Выгрузить JSON"
+              onPress={() => exportRows(rows)}><Download size={15} /> JSON</Button>}
+          </footer>
         </>
       )}
-    </>
+    </section>
   )
 }

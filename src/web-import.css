@@ -1,35 +1,93 @@
+.connect.telegram-login {
+  margin: clamp(24px, 8vh, 80px) auto 0;
+  width: min(100%, 354px);
+  padding: 0;
+  box-shadow: none;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  color: var(--ink);
+  overflow: visible;
+}
+.connect.direct-login {
+  margin-top: clamp(12px, 4vh, 44px);
+}
+.connect.web-login {
+  align-items: stretch;
+  text-align: center;
+  gap: 12px;
+  width: min(100%, 316px);
+}
+.connect.web-login h2 {
+  font-size: 25px;
+}
+.connect.web-login p,
+.direct-login .qr-instruction {
+  text-align: center;
+  text-wrap: balance;
+  margin-bottom: 8px;
+  font-size: 14px;
+}
+.connect.telegram-login .link {
+  align-self: center;
+}
+.web-login .web-logo {
+  width: 72px;
+  height: 72px;
+  margin: 0 auto 6px;
+  color: #239edb;
+  background: white;
+  border-radius: 50%;
+}
+.web-folder {
+  color: var(--accent);
+  margin: 0 auto 10px;
+}
+.web-alternatives {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  align-items: center;
+  justify-content: center;
+}
+.web-alternatives .button.link {
+  padding: 4px 0;
+  font-size: 13px;
+}
 .web-current {
   overflow-wrap: anywhere;
 }
-.web-login > .link {
-  align-self: center;
+.web-hint {
+  display: flex;
+  gap: 8px;
+  padding-inline: 3px;
+  overflow-wrap: anywhere;
+}
+.web-hint > svg {
+  margin-top: 2px;
 }
 .web-notices {
-  max-height: 7em;
+  min-width: 0;
+  max-height: 6em;
   overflow-y: auto;
-  padding-inline: 5px;
 }
 .web-notices p {
   font-size: inherit;
+}
+.web-portraits {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 4px;
+}
+.web-portraits .avatar {
+  box-shadow: 0 0 0 3px var(--paper);
+}
+.web-portraits .avatar + .avatar {
+  margin-left: -10px;
 }
 .web-pages {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 16px;
-}
-.web-picker .checkbox {
-  flex: none;
-}
-.web-picker .list-view .list-view__item:has(.checkbox[data-selected]) {
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-  box-shadow: inset 0 1px var(--paper), inset 0 -1px var(--paper);
-}
-.web-picker .group-avatar > svg {
-  color: inherit;
-  width: 20px;
-  height: 20px;
-}
-.web-picker .list-view__item {
-  scroll-margin-bottom: 84px;
 }

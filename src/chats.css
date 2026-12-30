@@ -1,32 +1,101 @@
-.chat-heading h1 {
+.chat-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  width: min(100%, 600px);
+  margin-inline: auto;
+  container-type: inline-size;
+}
+.chat-heading {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+.chat-heading h2 {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: clamp(22px, 3vw, 29px);
+  font-size: 19px;
+  letter-spacing: -0.035em;
 }
-.chat-heading button {
-  flex: none;
+.chat-heading .icon {
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
 }
-.chat-groups .list-view__item-action,
-.chat-results .list-view__item-action {
+.chat-pane .bar {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.chat-pane .view-tabs {
+  flex-direction: row;
+  align-items: center;
+  display: flex;
+  padding: 4px;
+  gap: 2px;
+  background: var(--soft);
+  border-radius: 24px;
+}
+.chat-pane .search {
+  background: var(--soft);
+  height: 40px;
+  border-radius: 13px;
+  min-width: 0;
+  padding-inline: 13px 10px;
+}
+.chat-pane .search input {
+  font-size: 14px;
+}
+.chat-pane .search .button {
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  border-radius: 50%;
+}
+.chat-pane .start {
+  box-shadow: none;
+  padding: 40px 12px;
+}
+.chat-pane .start > h2 {
+  font-size: 21px;
+}
+.chat-pane .start > svg {
   color: var(--sub);
 }
-.group-avatar {
+.chat-pane .roster {
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+  padding: 0;
+  margin-inline: -8px;
+}
+.chat-pane .roster .list-view .list-view__item {
+  padding: 9px;
+  gap: 8px;
+  min-height: 60px;
+  border-radius: 14px;
+  scroll-margin-block: 10px 80px;
+}
+.chat-pane .list-view__item-content {
+  gap: 12px;
+}
+.chat-pane .list-view__item-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 0;
+  color: var(--sub);
+}
+.chat-pane .avatar {
   width: 40px;
   height: 40px;
-  display: grid;
-  place-items: center;
-  flex: none;
-  border-radius: 50%;
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-}
-.chat-groups .group-avatar > svg {
-  color: inherit;
-  width: 20px;
-  height: 20px;
 }
 .chat-count,
 .chat-known,
@@ -35,10 +104,21 @@
   align-items: center;
   gap: 6px;
 }
-.chat-known {
-  color: var(--sub);
-  font-size: 13px;
-  white-space: nowrap;
+.chat-pane .chat-known {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 50%;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  justify-content: center;
+}
+.chat-pane .chat-known > svg {
+  color: inherit;
+}
+.chat-warning,
+.chat-pane .chat-warning > svg {
+  color: var(--danger);
 }
 .chat-loading {
   align-self: center;
@@ -47,15 +127,65 @@
 .chat-count {
   flex-wrap: wrap;
   justify-content: space-between;
-  padding-inline: 5px;
+  padding-inline: 3px;
   margin-bottom: -6px;
 }
-.chat-results .list-view__item:has(.checkbox[data-selected]) {
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
+.chat-count .link {
+  min-height: 26px;
+  padding: 0;
+}
+.chat-results .checkbox {
+  flex: none;
 }
 .chat-results .checkbox__control {
   box-shadow: 0 0 0 1px var(--line);
+  border-radius: 50%;
 }
 .chat-results .checkbox[data-selected] .checkbox__indicator > svg {
   color: white;
+}
+.chat-pane .list-view .list-view__item:has(.checkbox[data-selected]) {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  box-shadow: inset 0 1px var(--paper), inset 0 -1px var(--paper);
+}
+.chat-pane .chat-submit {
+  align-self: center;
+  position: sticky;
+  z-index: 1;
+  bottom: 12px;
+  box-shadow: 0 4px 14px #143b7b18;
+  max-width: 100%;
+}
+.chat-pane .chat-submit:disabled {
+  background: var(--soft);
+  color: var(--sub);
+  opacity: 1;
+  box-shadow: none;
+}
+.chat-submit > span {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  background: #ffffff30;
+  border-radius: 18px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+@container (max-width: 360px) {
+  .chat-pane .list-view__item-content {
+    gap: 9px;
+  }
+  .chat-pane .view-tabs button {
+    padding: 0 8px;
+  }
+  .chat-pane .chat-submit {
+    padding-inline: 14px;
+  }
+  .chat-pane .avatar {
+    width: 36px;
+    height: 36px;
+    font-size: 13px;
+  }
 }

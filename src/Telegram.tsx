@@ -6,6 +6,7 @@ import { ArrowUpRight, LockKeyhole, QrCode } from 'lucide-react'
 import { tg, reason } from './api'
 import { readTelegramPair } from './telegramSetup'
 import { WebImport, type WebImportProps } from './WebImport'
+import { ChatToolbar } from './Chats'
 
 type Props = WebImportProps & {
   configured: boolean
@@ -122,13 +123,13 @@ function DirectLogin({ configured, configure, ready, notify, web }: Props & { we
   }
 
   return (
-    <Form className="connect stack telegram-login" onSubmit={submit} autoComplete="off">
+    <Form className="connect stack telegram-login direct-login" onSubmit={submit} autoComplete="off">
+      {!configured && <ChatToolbar title="Telegram API" label="К Telegram Web" back={web} />}
       {reset ? (
         <>
           <h2>Сбросить параметры?</h2>
           <p className="muted">
-            Для подключения понадобятся ключи приложения. Действующие сеансы завершаются в Telegram
-            → Устройства.
+            Понадобятся новые ключи. Для завершения сеанса откройте «Устройства» в Telegram.
           </p>
           <Button className="primary red" isDisabled={busy} onPress={() => void request('reset')}>
             Сбросить параметры
@@ -147,21 +148,7 @@ function DirectLogin({ configured, configure, ready, notify, web }: Props & { we
         </>
       ) : !configured ? (
         <>
-          <h2>Поиск через Telegram API</h2>
-          <p className="muted">
-            Для поиска по сообщениям и обновления профилей один раз вставьте ключи приложения.
-          </p>
-          <Button
-            variant="ghost"
-            className="link"
-            onPress={() =>
-              void invoke('link', { target: 'api' }).catch(() =>
-                notify('Откройте my.telegram.org в браузере.'),
-              )
-            }
-          >
-            Открыть my.telegram.org <ArrowUpRight size={14} />
-          </Button>
+          <p className="muted">Ключи приложения нужны для поиска по сообщениям и обновления профилей.</p>
           <Label>
             API ID
             <Input
@@ -193,11 +180,21 @@ function DirectLogin({ configured, configure, ready, notify, web }: Props & { we
             <QrCode size={16} />
             Показать QR-код
           </Button>
+          <Button
+            variant="ghost"
+            className="link"
+            onPress={() =>
+              void invoke('link', { target: 'api' }).catch(() =>
+                notify('Откройте my.telegram.org в браузере.'),
+              )
+            }
+          >
+            Открыть my.telegram.org <ArrowUpRight size={14} />
+          </Button>
         </>
       ) : session.state === 'password' ? (
         <>
-          <h2>Облачный пароль</h2>
-          <p className="muted">В Telegram включена двухэтапная проверка.</p>
+          <h2>Двухэтапная проверка</h2>
           <Label>
             Пароль Telegram
             <Input
@@ -218,7 +215,6 @@ function DirectLogin({ configured, configure, ready, notify, web }: Props & { we
         </>
       ) : (
         <>
-          <h2>Вход в Telegram</h2>
           {session.state === 'qr' && session.link ? (
             <>
               <QRCodeSVG
@@ -229,9 +225,8 @@ function DirectLogin({ configured, configure, ready, notify, web }: Props & { we
                 title="QR-код для входа в Telegram"
                 style={{ marginInline: 'auto', borderRadius: 14, maxWidth: '100%', height: 'auto' }}
               />
-              <p className="muted">
-                На телефоне откройте Telegram → Настройки → Устройства → Подключить устройство и
-                отсканируйте код.
+              <p className="muted qr-instruction">
+                На телефоне откройте настройки Telegram, выберите «Устройства» и нажмите «Подключить устройство».
               </p>
             </>
           ) : session.state === 'idle' ? (
@@ -266,7 +261,7 @@ function DirectLogin({ configured, configure, ready, notify, web }: Props & { we
           Изменить параметры приложения
         </Button>
       )}
-      {!reset && (
+      {configured && !reset && (
         <Button
           type="button"
           variant="ghost"

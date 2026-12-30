@@ -7,3 +7,5 @@ export { ListView } from '../vendor/heroui-pro/dist/components/list-view/index.j
 export { Navbar } from '../vendor/heroui-pro/dist/components/navbar/index.js'
 export { Segment } from '../vendor/heroui-pro/dist/components/segment/index.js'
 export { EmptyState } from '../vendor/heroui-pro/dist/components/empty-state/index.js'
+import '../vendor/heroui-pro/dist/css/components/resizable.css'
+export { Resizable } from '../vendor/heroui-pro/dist/components/resizable/index.js'

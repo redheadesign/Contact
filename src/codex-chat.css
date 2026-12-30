@@ -1,47 +1,72 @@
 .codex-chat {
   display: flex;
   flex-direction: column;
-  max-height: calc(100dvh - 158px);
-  min-height: 184px;
+  height: 100%;
+  min-height: 322px;
   min-width: 0;
-  gap: 10px;
+  gap: 12px;
+  container-type: inline-size;
 }
+.codex-chat[data-empty="true"] { justify-content: center; }
 .codex-chat .codex-toolbar,
 .codex-fallback {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
 }
 .codex-intent {
+  flex: 1;
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .codex-toolbar .icon {
-  margin-left: auto;
-  min-width: 31px;
-  width: 31px;
-  height: 31px;
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  color: var(--sub);
+}
+.codex-toolbar .icon:is(:hover, [data-hovered], [aria-expanded=true]) {
+  color: var(--ink);
+  background: var(--soft);
 }
 .codex-fallback .link {
   flex-shrink: 0;
   margin-left: auto;
+  padding-inline: 5px;
 }
 .codex-results {
-  margin: -4px;
-  padding: 4px;
+  flex: 1;
   min-width: 0;
+  min-height: 100px;
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
+  margin: -5px;
+  padding: 5px;
+}
+.codex-chat[data-empty="true"] .codex-results {
+  flex: none;
+  margin-bottom: 4px;
+}
+.codex-intro {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  gap: 14px;
+}
+.codex-intro > svg { color: var(--accent); }
+.codex-intro h2 {
+  font-size: clamp(24px, 5cqi, 30px);
+  margin-bottom: 16px;
 }
 .codex-chat .codex-example,
 .codex-turn .codex-question {
   font-size: 14px;
-  line-height: 1.4;
-  padding: 11px 15px;
+  line-height: 1.45;
+  padding: 12px 16px;
   white-space: pre-wrap;
   text-align: left;
   height: auto;
@@ -52,43 +77,44 @@
 .codex-chat .codex-example {
   width: 100%;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
+  font-weight: 485;
 }
 .codex-example svg { color: var(--accent); }
 .codex-turn {
   display: grid;
-  gap: 12px;
-  margin-bottom: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  margin-bottom: 16px;
 }
 .codex-turn .codex-question {
   justify-self: end;
-  max-width: 92%;
+  max-width: 90%;
   border-bottom-right-radius: 5px;
-  color: var(--ink);
-  background: color-mix(in srgb, var(--accent) 12%, var(--paper));
+  background: color-mix(in srgb, var(--accent) 10%, var(--paper));
 }
 .codex-count {
-  margin: 14px 0 6px;
-  font-weight: 650;
+  margin: 20px 0 6px;
+  font-size: 17px;
+  font-weight: 615;
   letter-spacing: -.025em;
 }
 .codex-results h3 {
-  margin: 12px 0 4px;
-  font-size: 13px;
-  font-weight: 540;
+  margin: 16px 0 4px;
+  font-size: 14px;
+  font-weight: 550;
   color: var(--sub);
 }
 .codex-chat .codex-result {
   width: 100%;
   height: auto;
-  min-height: 56px;
   padding: 8px;
-  gap: 10px;
+  gap: 12px;
   justify-content: flex-start;
   color: var(--ink);
   border-radius: 14px;
-  font-size: 14px;
-  font-weight: 590;
+  font-size: 15px;
+  font-weight: 570;
 }
 .codex-result:is(:hover, [data-hovered]) {
   background: var(--soft);
@@ -96,35 +122,39 @@
 }
 .codex-chat .codex-result > svg { color: var(--sub); }
 .codex-chat small {
-  font-weight: normal;
   color: color-mix(in srgb, var(--sub) 82%, var(--ink));
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: 13px;
+  font-weight: 420;
+  line-height: 1.45;
 }
 .codex-chat .codex-composer {
   display: flex;
   flex-shrink: 0;
   align-items: flex-end;
   flex-direction: row;
-  gap: 6px;
-  padding: 11px;
-  border-radius: 19px;
-  border: 1px solid var(--line);
+  gap: 8px;
+  padding: 9px 10px 9px 16px;
+  border-radius: 21px;
+  border: 1px solid color-mix(in srgb, var(--line) 75%, var(--sub));
   background: var(--paper);
+  box-shadow: 0 3px 12px #16355808;
 }
-.codex-composer:focus-within { border-color: var(--accent); }
+.codex-composer:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent);
+}
 .codex-composer textarea {
   display: block;
   flex: 1;
   min-width: 0;
   border: none;
   resize: none;
-  min-height: 44px;
-  max-height: 116px;
+  min-height: 36px;
+  max-height: min(112px, 17dvh);
   field-sizing: content;
   font-size: 14px;
-  line-height: 1.45;
-  padding: 2px 3px;
+  line-height: 20px;
+  padding: 8px 0;
   outline: none;
   box-shadow: none;
   color: var(--ink);
@@ -132,10 +162,22 @@
 }
 .codex-composer textarea::placeholder { color: var(--sub); }
 .codex-composer .icon { width: 36px; min-width: 36px; height: 36px; }
+.codex-composer .icon:disabled { background: var(--soft); color: var(--sub); opacity: 1; }
+.codex-composer .link { padding-inline: 4px; }
 #codex-privacy {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  padding: 0 2px;
+  margin-inline: auto;
+  max-width: 52ch;
+  font-size: 12px;
+  text-align: center;
+  text-wrap: balance;
 }
-#codex-privacy svg { margin-top: 2px; }
+#codex-privacy svg { display: inline-block; vertical-align: -2px; margin-right: 2px; }
+@container (max-width: 350px) {
+  .codex-chat .codex-composer { padding-inline: 10px 7px; }
+  .codex-composer textarea { font-size: 13px; }
+  .codex-chat .codex-result { padding-inline: 4px; gap: 8px; }
+}
+@media (max-height: 640px) {
+  .codex-intro { gap: 8px; }
+  .codex-intro h2 { margin-bottom: 8px; }
+}

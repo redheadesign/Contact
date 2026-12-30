@@ -1,12 +1,12 @@
-import { Form, Label, Input, TextArea } from '@heroui/react'
+import { Avatar, Button, Disclosure, Form, Input, Label, Meter, TextArea } from '@heroui/react'
 import { CheckField } from './Kit'
 import { createContext, useContext, useState, type ReactNode } from 'react'
 import { isPhoto } from './photos'
 import type { Insight } from './insights'
-import { Avatar, Button, Meter, Modal as HeroModal } from '@heroui/react'
 import {
-  X,
   ArrowUpRight,
+  Ellipsis,
+  Send,
   Pencil,
   RefreshCw,
   Trash2,
@@ -22,6 +22,7 @@ import { FilterSelect } from './FilterSelect'
 import { profileInput } from './telegramSetup'
 import { Illustration } from './Illustration'
 import { CompanyLogo, LogoField, type LogoChange } from './CompanyLogo'
+import './profile.css'
 import {
   completeness,
   fields,
@@ -37,53 +38,15 @@ import {
   type Filters,
 } from './model'
 
-export function Modal({
-  title,
-  children,
-  close,
-  wide = false,
-}: {
-  title: string
-  children: ReactNode
-  close: () => void
-  wide?: boolean
-}) {
-  return (
-    <HeroModal.Backdrop
-      isOpen
-      isDismissable
-      variant="blur"
-      className="dialogBackdrop"
-      onOpenChange={(open) => {
-        if (!open) close()
-      }}
-    >
-      <HeroModal.Container placement="center" scroll="inside" size={wide ? 'lg' : 'md'}>
-        <HeroModal.Dialog aria-label={title} className={wide ? 'dialogBody wide' : 'dialogBody'}>
-          <HeroModal.Header className="line">
-            <HeroModal.Heading>{title}</HeroModal.Heading>
-            <Button
-              isIconOnly
-              variant="ghost"
-              className="icon pale"
-              aria-label="Закрыть"
-              onPress={close}
-            >
-              <X size={18} />
-            </Button>
-          </HeroModal.Header>
-          <HeroModal.Body>{children}</HeroModal.Body>
-        </HeroModal.Dialog>
-      </HeroModal.Container>
-    </HeroModal.Backdrop>
-  )
+function missingFields(c: Contact) {
+  return Object.entries(fields)
+    .filter(([field]) => !c[field as keyof typeof fields].trim())
+    .map(([, label]) => label.toLowerCase())
 }
 
 export function Battery({ c, detail = false }: { c: Contact; detail?: boolean }) {
   const n = completeness(c)
-  const missing = Object.entries(fields)
-    .filter(([f]) => !c[f as keyof typeof fields])
-    .map(([, s]) => s.toLowerCase())
+  const missing = missingFields(c)
   const label =
     'Заполнено ' + n + ' из 5' + (missing.length ? '. Не хватает полей — ' + missing.join(', ') : '')
   return (
@@ -174,7 +137,7 @@ export function FilterForm({
   ]
   return (
     <Form
-      className="stack"
+      className="stack profile-form filter-form"
       onSubmit={(e) => {
         e.preventDefault()
         apply(f)
@@ -219,7 +182,7 @@ export function FilterForm({
           Сбросить
         </Button>
         <Button type="submit" variant="primary" className="primary">
-          Показать · {count(f)}
+          Показать {count(f)}
         </Button>
       </div>
     </Form>
@@ -287,35 +250,37 @@ export function Editor({
   }
   return (
     <Form
-      className="stack contact-editor"
+      className="stack profile-form contact-editor"
       onSubmit={(e) => {
         e.preventDefault()
         void submit()
       }}
     >
-      <Label>
-        Имя
-        <Input
-          autoFocus
-          required
-          maxLength={150}
-          value={c.name}
-          onChange={(e) => edit('name', e.target.value)}
-        />
-      </Label>
-      <Label>
-        Telegram
-        <Input
-          placeholder="@username или ссылка t.me"
-          maxLength={100}
-          value={c.telegram}
-          onChange={(e) => edit('telegram', profileInput(e.target.value))}
-        />
-      </Label>
+      <div className="pair">
+        <Label>
+          Имя
+          <Input
+            autoFocus
+            required
+            maxLength={150}
+            value={c.name}
+            onChange={(e) => edit('name', e.target.value)}
+          />
+        </Label>
+        <Label>
+          Telegram
+          <Input
+            placeholder="@username"
+            maxLength={100}
+            value={c.telegram}
+            onChange={(e) => edit('telegram', profileInput(e.target.value))}
+          />
+        </Label>
+      </div>
       <Label>
         Описание
         <TextArea
-          rows={3}
+          rows={2}
           maxLength={4000}
           value={c.bio}
           onChange={(e) => edit('bio', e.target.value)}
@@ -338,21 +303,23 @@ export function Editor({
         onBusy={setReadingLogo}
         demo={c.id.startsWith('demo-')}
       />
-      <Label>
-        Личный канал
-        <Input
-          maxLength={180}
-          value={c.channel}
-          placeholder="@channel"
-          onChange={(e) => edit('channel', e.target.value)}
-        />
-      </Label>
-      <Label>
-        Конференции
-        <Input value={confs} placeholder="Через запятую" onChange={(e) => setConfs(e.target.value)} />
-      </Label>
+      <div className="pair">
+        <Label>
+          Личный канал
+          <Input
+            maxLength={180}
+            value={c.channel}
+            placeholder="@channel"
+            onChange={(e) => edit('channel', e.target.value)}
+          />
+        </Label>
+        <Label>
+          Конференции
+          <Input value={confs} placeholder="Через запятую" onChange={(e) => setConfs(e.target.value)} />
+        </Label>
+      </div>
       <CheckField isSelected={c.exportable} onChange={(selected) => set({ ...c, exportable: selected })}>
-        Разрешаю выгрузку этой карточки в JSON
+        Разрешить выгрузку карточки в JSON
       </CheckField>
       {err && <p className="error">{err}</p>}
       <Button type="submit" variant="primary" isDisabled={busy || readingLogo} className="primary">
@@ -393,156 +360,205 @@ export function ProfilePane({
   save: () => void
   warning?: string
 }) {
-  const [busy, wait] = useState(false),
-    [explain, toggle] = useState(false)
+  const [busy, wait] = useState(false)
+  const [more, expand] = useState(false)
   const [webError, setWebError] = useState('')
-  const missing = Object.entries(fields)
-    .filter(([k]) => !c[k as keyof typeof fields])
-    .map(([, v]) => v.toLowerCase())
+  const [confirming, setConfirming] = useState(false)
+  const role = insight?.role || c.role
+  const subtitle = [role, c.company]
+    .filter((value) => value && !c.name.toLowerCase().includes(value.toLowerCase()))
+    .join(', ')
+  const suggestion = !c.company && (insight?.company || insight?.suggestion)
+  const needsReview = insight && (suggestion || insight.review)
+  const confidence = insight && {
+    manual: 'Подтверждено', high: 'Высокая уверенность', medium: 'Средняя уверенность',
+    low: 'Низкая уверенность', conflict: 'Есть противоречия', unknown: 'Мало данных',
+  }[insight.confidence]
+  const username = !demo && handle(c.telegram)
+  const webProfile = !demo && !c.telegram && c.source === 'Telegram Web' && /^[1-9]\d{0,15}$/.test(c.tgId)
+  const restore = review?.archived ? move : undefined
+  const canWrite = username || webProfile
+  const justConfirmed = confirming && insight?.confidence === 'manual'
+  const missing = missingFields(c)
+
+  async function message() {
+    setWebError('')
+    try {
+      if (username) await invoke('link', { target: username })
+      else if (webProfile) await invoke('telegram_web_person', { id: c.tgId })
+    } catch {
+      setWebError(webProfile ? 'Не удалось открыть Telegram Web.' : 'Не удалось открыть Telegram.')
+    }
+  }
+
   return (
-    <div className="stack">
-      <div className="person">
-        <Portrait c={c} big />
-        <h2>
-          <ContactName c={{ ...c, company: insight?.company || c.company }} />
-        </h2>
-        <span className="muted">{[insight?.role || c.role, c.company].filter(Boolean).join(' · ')}</span>
-        {c.telegram && <Jump demo={demo} value={c.telegram} />}
-        {!demo && !c.telegram && c.source === 'Telegram Web' && /^[1-9]\d{0,15}$/.test(c.tgId) && (
+    <article className="contact-profile">
+      <div className="profile-identity">
+        <div className="profile-portrait">
+          <Portrait c={c} big />
+          <CompanyLogo company={insight?.company || c.company} demo={demo} />
+        </div>
+        <h2>{c.name}</h2>
+        {subtitle && <p>{subtitle}</p>}
+      </div>
+      <div className="profile-controls">
+        {!saved ? (
+          <Button variant="primary" className="primary" onPress={save}>
+            <Check size={17} /> Сохранить
+          </Button>
+        ) : restore ? (
+          <Button variant="primary" className="primary" onPress={() => restore()}>
+            <ArchiveRestore size={16}/> Вернуть в картотеку
+          </Button>
+        ) : canWrite && (
           <Button
-            variant="ghost"
-            className="link"
-            onPress={() => {
-              setWebError('')
-              void invoke('telegram_web_person', { id: c.tgId }).catch(() =>
-                setWebError('Не удалось открыть Telegram Web.'),
-              )
-            }}
+            variant="primary"
+            className="primary"
+            aria-label={webProfile ? 'Открыть в Telegram Web' : 'Написать в Telegram'}
+            onPress={message}
           >
-            Открыть в Telegram Web <ArrowUpRight size={14} />
+            <Send size={16} /> {webProfile ? 'Telegram Web' : 'Написать'}
           </Button>
         )}
-        {openPost && (
-          <Button variant="ghost" className="link" onPress={openPost}>
-            Открыть сообщение <ArrowUpRight size={14} />
-          </Button>
+        {saved && (
+          <>
+            <Button
+              variant={canWrite || restore ? 'secondary' : 'primary'}
+              className={canWrite || restore ? 'secondary' : 'primary'}
+              onPress={edit}
+            >
+              <Pencil size={15} /> Изменить
+            </Button>
+            <Button
+              variant="secondary"
+              className="profile-more secondary"
+              isIconOnly
+              aria-label="Другие действия"
+              aria-expanded={more}
+              onPress={() => expand(!more)}
+            >
+              <span title="Другие действия"><Ellipsis size={19} /></span>
+            </Button>
+          </>
         )}
       </div>
+      {saved && more && (
+        <div className="profile-commands" role="group" aria-label="Действия с контактом">
+          {c.tgId && refresh && (
+            <Button
+              variant="ghost"
+              isDisabled={busy}
+              onPress={async () => {
+                wait(true)
+                try {
+                  await refresh()
+                } finally {
+                  wait(false)
+                }
+              }}
+            >
+              <RefreshCw size={16} /> {photosOnly ? 'Обновить фото' : 'Обновить'}
+            </Button>
+          )}
+          {move && !restore && (
+            <>
+              <Button variant="ghost" onPress={() => move('manual')}><Archive size={16}/> В архив</Button>
+              <Button variant="ghost" onPress={() => move('personal')}><Heart size={16}/> Личное в архив</Button>
+            </>
+          )}
+          <Button variant="ghost" className="danger" onPress={remove}><Trash2 size={16} /> Удалить контакт</Button>
+        </div>
+      )}
       {warning && <p className="error">{warning}</p>}
       {webError && <p className="error" role="alert">{webError}</p>}
-      {insight && (
-        <div className="evidence">
+      {needsReview && (
+        <div className="profile-evidence">
           <div className="line">
-            <strong>{insight.company || insight.suggestion || 'Компания не определена'}</strong>
-            <small data-level={insight.confidence}>{{
-              manual: 'Подтверждено', high: 'Высокая уверенность', medium: 'Средняя уверенность',
-              low: 'Низкая уверенность', conflict: 'Есть противоречия', unknown: 'Мало данных',
-            }[insight.confidence]}</small>
+            <strong>{suggestion || c.company || 'Компания'}</strong>
+            <small data-level={insight.confidence}>{confidence}</small>
           </div>
           <small>{insight.reason}</small>
-          {confirmCompany && !c.company && (insight.company || insight.suggestion) && (
-            <Button className="link" variant="ghost"
-              onPress={() => confirmCompany(insight.company || insight.suggestion)}>
-              Подтвердить компанию
+          {suggestion && confirmCompany && (
+            <Button className="link" variant="ghost" onPress={() => {
+              setConfirming(true)
+              confirmCompany(suggestion)
+            }}>
+              <Check size={16} /> Подтвердить компанию
             </Button>
           )}
         </div>
       )}
-      {c.bio && (
-        <div className="note">
-          <small>О себе</small>
-          <p>{c.bio}</p>
-        </div>
+      {justConfirmed && (
+        <small role="status" className="profile-confirmed"><Check size={16} /> Подтверждено</small>
       )}
-      {c.channel && (
-        <div className="datum">
-          <span>
-            Личный канал<small>{c.channelSource}</small>
-          </span>
-          <Jump demo={demo} value={c.channel} />
-        </div>
-      )}
-      {!c.channel && c.channelSource === 'Не проверен' && (
-        <div className="datum">
-          <span>Личный канал</span>
-          <small>Не проверен</small>
-        </div>
-      )}
-      {!!c.conferences.length && (
-        <div className="datum">
-          <span>Конференции</span>
-          <strong>{c.conferences.join(' · ')}</strong>
-        </div>
-      )}
-      <Button variant="ghost" className="datum" onPress={() => toggle(!explain)} aria-expanded={explain}>
-        <span>Заполненность</span>
-        <Battery c={c} detail />
-      </Button>
-      {explain && (
-        <p className="muted">
-          {missing.length ? 'Не заполнены поля — ' + missing.join(', ') : 'Все пять полей заполнены.'}
-        </p>
-      )}
-      {saved && (
-        <p className="muted">
-          {c.source}
-          {c.manual.length ? ' · Есть ручные правки' : ''} ·{' '}
-          {new Date(c.updatedAt).toLocaleDateString('ru-RU')}
-          {review?.analyzedAt && <> · Разбор от {new Date(review.analyzedAt).toLocaleDateString('ru-RU')}</>}
-        </p>
-      )}
-      {move && profileMissing(c) && <small>Профиль загружен не полностью. В разбор вошли только сохранённые данные.</small>}
-      {move && <div className="review-actions">
-        {review?.archived ? (
-          <Button variant="ghost" onPress={() => move()}><ArchiveRestore size={15}/> Вернуть в картотеку</Button>
-        ) : <>
-          <Button variant="ghost" onPress={() => move('manual')}><Archive size={15}/> В архив</Button>
-          <Button variant="ghost" onPress={() => move('personal')}><Heart size={15}/> Личное · в архив</Button>
-        </>}
-      </div>}
-      <div className="actions">
-        {saved ? (
-          <>
-            <Button
-              variant="ghost"
-              isIconOnly
-              className="icon danger"
-              onPress={remove}
-              aria-label="Удалить контакт"
-            >
-              <Trash2 size={18} />
-            </Button>
-            {c.tgId && refresh && (
-              <Button
-                variant="secondary"
-                className="secondary"
-                isDisabled={busy}
-                onPress={async () => {
-                  wait(true)
-                  try {
-                    await refresh()
-                  } finally {
-                    wait(false)
-                  }
-                }}
-              >
-                <RefreshCw size={16} />
-                {photosOnly ? 'Обновить фото' : 'Обновить'}
-              </Button>
-            )}
-            <Button variant="primary" className="primary" onPress={edit}>
-              <Pencil size={15} />
-              Изменить
-            </Button>
-          </>
-        ) : (
-          <Button variant="primary" className="primary" onPress={save}>
-            <Check size={17} />
-            Сохранить
-          </Button>
+      {c.bio && <p className="profile-bio">{c.bio}</p>}
+      <div className="profile-facts">
+        {c.telegram && (
+          <div className="profile-fact">
+            <span>Telegram</span>
+            <Jump demo={demo} value={c.telegram} />
+          </div>
         )}
+        {webProfile && (!saved || restore) && (
+          <div className="profile-fact">
+            <span>Telegram</span>
+            <Button variant="ghost" className="link" aria-label="Открыть в Telegram Web" onPress={message}>
+              Открыть в Web <ArrowUpRight size={14} />
+            </Button>
+          </div>
+        )}
+        {c.channel && (
+          <div className="profile-fact">
+            <span>Личный канал</span>
+            <Jump demo={demo} value={c.channel} />
+          </div>
+        )}
+        {!!c.conferences.length && (
+          <div className="profile-fact">
+            <span>Конференции</span>
+            <div className="profile-groups">
+              {c.conferences.map((group) => <span key={group}>{group}</span>)}
+            </div>
+          </div>
+        )}
+        {openPost && (
+          <div className="profile-fact">
+            <span>Источник</span>
+            <Button variant="ghost" className="link" onPress={openPost}>
+              Открыть сообщение <ArrowUpRight size={14} />
+            </Button>
+          </div>
+        )}
+        <Disclosure className="profile-meta">
+          <Disclosure.Trigger className="profile-fact">
+            <span>Заполненность</span>
+            <Battery c={c} detail />
+            <Disclosure.Indicator />
+          </Disclosure.Trigger>
+          <Disclosure.Content>
+            <Disclosure.Body className="profile-details">
+              <p>{missing.length ? 'Не заполнены поля — ' + missing.join(', ') : 'Все пять полей заполнены.'}</p>
+              {profileMissing(c) && <p>Профиль неполный. Личный канал не проверен.</p>}
+              {insight && !needsReview && (
+                <div>
+                  <strong>{insight.company || 'Компания не определена'}</strong>
+                  {!justConfirmed && <span data-level={insight.confidence}>{confidence}</span>}
+                  <p>{insight.reason}</p>
+                </div>
+              )}
+              {c.channel && c.channelSource && <p>Источник канала — {c.channelSource.toLowerCase()}</p>}
+              {saved && (
+                <div>
+                  <p>Источник — {c.source}{c.manual.length ? ', с ручными правками' : ''}</p>
+                  <p>Обновлено {new Date(c.updatedAt).toLocaleDateString('ru-RU')}</p>
+                  {review?.analyzedAt && <p>Проверено {new Date(review.analyzedAt).toLocaleDateString('ru-RU')}</p>}
+                </div>
+              )}
+            </Disclosure.Body>
+          </Disclosure.Content>
+        </Disclosure>
       </div>
-    </div>
+    </article>
   )
 }
 
@@ -566,7 +582,7 @@ export function PasswordForm({
   }
   return (
     <Form
-      className="stack"
+      className="stack profile-form password-form"
       onSubmit={(e) => {
         e.preventDefault()
         if (next !== again) fail('Пароли не совпадают.')
@@ -598,7 +614,7 @@ export function PasswordForm({
         />
       </Label>
       <Label>
-        Ещё раз
+        Повторите пароль
         <Input
           type="password"
           autoComplete="new-password"
@@ -607,7 +623,7 @@ export function PasswordForm({
           onChange={(e) => repeat(e.target.value)}
         />
       </Label>
-      <p className="muted">Пароль для входа в Contact на этом компьютере. Сброса по почте нет.</p>
+      <p className="muted">Пароль действует на этом компьютере. Сбросить по почте его нельзя.</p>
       {error && <p className="error">{error}</p>}
       <Button type="submit" variant="primary" className="primary">
         <LockKeyhole size={16} />
@@ -656,6 +672,6 @@ export function filterText(f: Filters) {
       f.minCompleteness ? 'От ' + f.minCompleteness + ' из 5' : '',
     ]
       .filter(Boolean)
-      .join(' · ') || 'Все доступные карточки'
+      .join(', ') || 'Все доступные карточки'
   )
 }

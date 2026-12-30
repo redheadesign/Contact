@@ -1,15 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Button, Card, Checkbox, Input, ProgressBar, Spinner } from '@heroui/react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Button } from './Kit'
+import { Card, Checkbox, Input, ProgressBar, Spinner } from '@heroui/react'
 import { invoke } from '@tauri-apps/api/core'
 import {
-  ArrowLeft, Check, ChevronLeft, ChevronRight, QrCode, RefreshCw, Search, Send,
+  ChevronLeft, ChevronRight, FolderOpen, Info, QrCode, RefreshCw, Search,
   UserRoundPlus, UsersRound, X,
 } from 'lucide-react'
+import { siTelegram } from 'simple-icons'
 import { EmptyState, ListView } from '#contact-list'
 import { ContactName, Portrait } from './parts'
 import { fromProfile, handle, normalize, type Contact, type Group } from './model'
 import { reason, type Hit, type Page } from './api'
 import { collectPhotos, sourceChats } from './photos'
+import { ChatToolbar, SavedMark } from './Chats'
 import './web-import.css'
 
 export type WebImportProps = {
@@ -133,10 +136,10 @@ export function WebImport({ contacts, save, add, direct, photoMode }: WebImportP
         const page = await invoke<Omit<Page, 'next'>>('telegram_web_members', { groupId: group.id })
         if (ticket !== generation.current) return
         const note = mergeMembers(people, group, page)
-        if (note) notices.push(group.title + ' · ' + note)
+        if (note) notices.push(group.title + ' — ' + note)
       } catch (e) {
         if (ticket !== generation.current) return
-        notices.push(group.title + ' · ' + reason(e))
+        notices.push(group.title + ' — ' + reason(e))
       }
     }
     running.current = false
@@ -176,46 +179,47 @@ export function WebImport({ contacts, save, add, direct, photoMode }: WebImportP
 
   if (folder) return (
     <Card className="connect stack telegram-login web-login">
-      <h2>Папка Telegram</h2>
-      <p className="muted">Откройте нужную папку или архив в Telegram Web, затем обновите список здесь.</p>
+      <ChatToolbar title="Сменить папку" label="К списку чатов" back={() => switchFolder(false)} />
+      <FolderOpen className="web-folder" size={40} />
+      <p className="muted">Откройте папку или архив в Telegram Web и обновите список здесь.</p>
       <Button variant="primary" className="primary" onPress={() => void connect()}>
         <RefreshCw size={17} /> Обновить список чатов
       </Button>
-      <Button variant="ghost" className="link" onPress={() => switchFolder(false)}>Назад</Button>
     </Card>
   )
 
   if (chats) return (
-    <>
-      <header className="line chat-heading">
-        <Button isIconOnly variant="ghost" className="icon white" aria-label="К входу в Telegram"
-          onPress={() => photoMode ? photoMode.close() : setChats(undefined)}>
-          <ArrowLeft size={19} />
-        </Button>
-        <h1>{photoMode ? 'Фото контактов' : 'Выберите чаты'}</h1>
-        <Button variant="ghost" className="link" onPress={() =>
+    <div className="chat-pane">
+      <ChatToolbar title={photoMode ? 'Фото контактов' : 'Выберите чаты'}
+        label={photoMode ? 'В картотеку' : 'К входу в Telegram'}
+        back={() => photoMode ? photoMode.close() : setChats(undefined)}>
+        <Button isIconOnly variant="ghost" className="icon" aria-label="Сменить папку" title="Сменить папку" onPress={() =>
           void invoke('telegram_web').then(() => switchFolder(true), (e) => {
             fail(reason(e))
             setChats(undefined)
           })}>
-          Сменить папку
+          <FolderOpen size={18} />
         </Button>
-        <Button isIconOnly variant="ghost" className="icon" aria-label="Обновить список чатов"
+        <Button isIconOnly variant="ghost" className="icon" aria-label="Обновить список чатов" title="Обновить список чатов"
           onPress={() => void connect()}>
           <RefreshCw size={17} />
         </Button>
-      </header>
+      </ChatToolbar>
       {chats.groups.length ? (
         <>
-          <p className="muted">
-            {photoMode && 'Проверьте выбранные чаты. Обновим только фото сохранённых людей по Telegram ID. '}
-            Telegram может отметить выбранные чаты как прочитанные.
-            {chats.limited && ' Загружена часть списка.'}
-          </p>
+          <div className="web-hint muted">
+            <Info size={15} />
+            <span>
+              {photoMode && 'Обновим только фото ваших контактов по Telegram ID. '}
+              Telegram может отметить чаты как прочитанные.
+              {chats.limited && ' Загружена часть списка.'}
+            </span>
+          </div>
           <Picker rows={chats.groups} selected={picked} select={pick} />
-          <Button variant="primary" className="primary sticky" isDisabled={!picked.size}
+          <Button variant="primary" className="primary chat-submit" isDisabled={!picked.size}
             onPress={() => void fetchPeople()}>
-            <UsersRound size={17} /> {photoMode ? 'Найти фото' : 'Показать участников'}{picked.size ? ' · ' + picked.size : ''}
+            <UsersRound size={17} /> {photoMode ? 'Найти фото' : 'Показать участников'}
+            {!!picked.size && <span>{picked.size}</span>}
           </Button>
         </>
       ) : (
@@ -225,22 +229,27 @@ export function WebImport({ contacts, save, add, direct, photoMode }: WebImportP
           <Button variant="ghost" className="link" onPress={() => void connect()}>Обновить список</Button>
         </EmptyState>
       )}
-    </>
+    </div>
   )
 
   return (
     <Card className="connect stack telegram-login web-login">
-      <div className="web-symbol" aria-hidden><Send size={25} /></div>
-      <h2>Telegram Web</h2>
-      <p className="muted">На телефоне откройте Telegram → Настройки → Устройства → Подключить устройство.</p>
+      <svg className="web-logo" aria-hidden viewBox="0 0 24 24">
+        <path d={siTelegram.path} fill="currentColor" />
+      </svg>
+      <h2>{photoMode ? 'Фото контактов' : 'Telegram Web'}</h2>
+      <p className="muted">
+        {waiting
+          ? 'В настройках Telegram на телефоне выберите «Устройства» и нажмите «Подключить устройство».'
+          : photoMode ? 'Выберите чаты для обновления фотографий.' : 'Войдите, чтобы выбрать чаты и сохранить участников.'}
+      </p>
       <Button variant="primary" className="primary" isDisabled={waiting} onPress={() => void connect()}>
         {waiting ? <Spinner size="sm" /> : <QrCode size={17} />}
-        {waiting ? 'Ждём входа и списка чатов…' : 'Войти по QR-коду'}
+        {waiting ? 'Подключаемся…' : 'Войти по QR-коду'}
       </Button>
       {waiting && (
         <Button variant="ghost" className="link" onPress={() => { cancel(); wait(false) }}>Отменить</Button>
       )}
-      <small>{photoMode ? 'Выберите чаты для обновления фотографий.' : 'Выберите чаты после входа. Участники появятся в одном списке для выбора.'}</small>
       {photoMode && <Button variant="ghost" className="link" onPress={photoMode.close}>В картотеку</Button>}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="web-alternatives">
@@ -272,14 +281,14 @@ function PhotoReview({ mode, contacts, roster, back }: {
   const changed = roster.members.filter(m => summary.avatars[m.id] && summary.avatars[m.id] !== mode.avatars?.[m.id])
   return (
     <Card className="connect stack telegram-login web-login">
-      <h2>{summary.changed ? 'Новые фото · ' + summary.changed : 'Новых фото нет'}</h2>
-      {!!changed.length && <div className="line">{changed.slice(0, 5).map(m => <Portrait key={m.id} c={m} />)}</div>}
+      {!!changed.length && <div className="web-portraits">{changed.slice(0, 5).map(m => <Portrait key={m.id} c={m} />)}</div>}
+      <h2>{summary.changed ? 'Новые фото (' + summary.changed + ')' : 'Новых фото нет'}</h2>
       <p className="muted">{summary.changed
-        ? 'Сохранятся только фотографии в зашифрованной картотеке на этом устройстве.'
-        : 'Telegram мог скрыть фотографии или не успеть их загрузить. Старые фото сохранены.'}</p>
-      {!!summary.skipped && <small>Достигнут лимит фото. Пропущено · {summary.skipped}</small>}
+        ? 'Обновим только фото в зашифрованной картотеке на этом устройстве.'
+        : 'Старые фото сохранены. Telegram мог скрыть часть фотографий.'}</p>
+      {!!summary.skipped && <small>Достигнут лимит фото. Пропущено {summary.skipped}</small>}
       {roster.notices.map((s,i) => <small key={i}>{s}</small>)}
-      {error && <p className="error">{error}</p>}
+      {error && <p role="alert" className="error">{error}</p>}
       {!!summary.changed && <Button variant="primary" className="primary" isDisabled={pending} onPress={async () => {
         setPending(true)
         try { await mode.commit(summary.avatars, summary.changed) }
@@ -312,23 +321,21 @@ function MemberList({ roster, contacts, save, back, retry }: Pick<WebImportProps
     save(cards)
   }
   return (
-    <>
-      <header className="line chat-heading">
-        <Button isIconOnly variant="ghost" className="icon white" aria-label="К списку чатов" onPress={back}>
-          <ArrowLeft size={19} />
-        </Button>
-        <h1>Участники</h1>
-      </header>
+    <div className="chat-pane">
+      <ChatToolbar title="Участники" label="К списку чатов" back={back} />
       {!!roster.notices.length && (
-        <div className="web-notices muted" role="status">
-          {roster.notices.map((note, i) => <p key={i}>{note}</p>)}
+        <div className="web-hint muted" role="status">
+          <Info size={15} />
+          <div className="web-notices">
+            {roster.notices.map((note, i) => <p key={i}>{note}</p>)}
+          </div>
         </div>
       )}
       {roster.members.length ? (
         <>
           <Picker rows={roster.members} selected={selected} select={select} known={known} />
-          <Button variant="primary" className="primary sticky" isDisabled={!selected.size} onPress={submit}>
-            <UserRoundPlus size={17} /> Сохранить выбранных{selected.size ? ' · ' + selected.size : ''}
+          <Button variant="primary" className="primary chat-submit" isDisabled={!selected.size} onPress={submit}>
+            <UserRoundPlus size={17} /> Сохранить выбранных {!!selected.size && <span>{selected.size}</span>}
           </Button>
         </>
       ) : (
@@ -338,7 +345,7 @@ function MemberList({ roster, contacts, save, back, retry }: Pick<WebImportProps
           <Button variant="ghost" className="link" onPress={retry}>Повторить</Button>
         </EmptyState>
       )}
-    </>
+    </div>
   )
 }
 
@@ -353,6 +360,13 @@ function Picker({ rows, selected, select, known }: {
 }) {
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(0)
+  const searchBar = useRef<HTMLDivElement>(null)
+  const previousPage = useRef(page)
+  useLayoutEffect(() => {
+    if (previousPage.current === page) return
+    previousPage.current = page
+    searchBar.current?.scrollIntoView({ block: 'nearest' })
+  }, [page])
   const placeholder = known ? 'Имя или @username' : 'Найти чат'
   const filtered = useMemo(() => {
     const term = normalize(query)
@@ -383,17 +397,18 @@ function Picker({ rows, selected, select, known }: {
     }
     select(next)
   }
-  function changePage(next: number) {
-    setPage(next)
-    window.scrollTo(0, 0)
-  }
   return (
     <>
-      <div className="search">
+      <div className="search" ref={searchBar}>
         <Search size={18} />
         <Input aria-label={placeholder} placeholder={placeholder} value={query} maxLength={128}
           onChange={(e) => search(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Escape') search('') }} />
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && query) {
+              e.stopPropagation()
+              search('')
+            }
+          }} />
         {query && (
           <Button isIconOnly variant="ghost" aria-label="Очистить поиск" onPress={() => search('')}>
             <X size={15} />
@@ -412,7 +427,7 @@ function Picker({ rows, selected, select, known }: {
               <span role="status">
                 {filtered.length > perPage
                   ? (offset + 1) + '–' + (offset + visible.length) + ' из ' + filtered.length
-                  : 'Найдено · ' + filtered.length}
+                  : 'Найдено ' + filtered.length}
               </span>
               {known && (
                 <Button variant="ghost" className="link" onPress={toggleMatches}>
@@ -428,32 +443,32 @@ function Picker({ rows, selected, select, known }: {
                 const title = 'title' in row ? row.title : row.name
                 const saved = known?.get(row.id)
                 const detail = 'name' in row
-                  ? [row.username || 'ID ' + row.id, ...row.chats].join(' · ')
+                  ? [row.username, ...row.chats].filter(Boolean).join(', ')
                   : row.uncertain ? 'Тип чата уточним при открытии' : ''
                 return (
                   <ListView.Item id={row.id} key={row.id} textValue={title}>
                     <ListView.ItemContent>
+                      {'name' in row
+                        ? <Portrait c={{ ...row, tgId: row.id }} />
+                        : <Portrait c={{ name: title }} />}
+                      <div className="brief">
+                        <ListView.Title>
+                          <ContactName c={{ name: title, company: saved?.company || '' }} />
+                        </ListView.Title>
+                        {detail && (
+                          <ListView.Description>
+                            <span title={'name' in row ? detail + ', ID ' + row.id : detail}>{detail}</span>
+                          </ListView.Description>
+                        )}
+                      </div>
+                      {saved && <SavedMark />}
                       <Checkbox aria-label={'Выбрать ' + title} isSelected={selected.has(row.id)}
                         onChange={(value) => toggle(row.id, value)}>
                         <Checkbox.Content>
                           <Checkbox.Control><Checkbox.Indicator /></Checkbox.Control>
                         </Checkbox.Content>
                       </Checkbox>
-                      {'name' in row
-                        ? <Portrait c={row} />
-                        : <span className="group-avatar"><UsersRound size={20} /></span>}
-                      <div className="brief">
-                        <ListView.Title>
-                          <ContactName c={{ name: title, company: saved?.company || '' }} />
-                        </ListView.Title>
-                        {detail && <ListView.Description><span title={detail}>{detail}</span></ListView.Description>}
-                      </div>
                     </ListView.ItemContent>
-                    {saved && (
-                      <ListView.ItemAction>
-                        <span className="chat-known"><Check size={14} /> В картотеке</span>
-                      </ListView.ItemAction>
-                    )}
                   </ListView.Item>
                 )
               })}
@@ -462,12 +477,12 @@ function Picker({ rows, selected, select, known }: {
           {filtered.length > perPage && (
             <div className="web-pages muted">
               <Button variant="ghost" className="icon white" isIconOnly aria-label="Предыдущая страница"
-                isDisabled={!page} onPress={() => changePage(page - 1)}>
+                isDisabled={!page} onPress={() => setPage(page - 1)}>
                 <ChevronLeft size={17} />
               </Button>
               {page + 1} из {Math.ceil(filtered.length / perPage)}
               <Button variant="ghost" className="icon white" isIconOnly aria-label="Следующая страница"
-                isDisabled={offset + visible.length >= filtered.length} onPress={() => changePage(page + 1)}>
+                isDisabled={offset + visible.length >= filtered.length} onPress={() => setPage(page + 1)}>
                 <ChevronRight size={17} />
               </Button>
             </div>

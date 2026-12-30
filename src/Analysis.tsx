@@ -1,5 +1,8 @@
-import { Button } from '@heroui/react'
-import { ChevronRight, UsersRound, BriefcaseBusiness, Building2, Camera, CircleHelp, Archive, ScanSearch, Sparkles } from 'lucide-react'
+import { useState } from 'react'
+import { Segment } from '#contact-list'
+import { Button } from './Kit'
+import { Disclosure } from '@heroui/react'
+import { Check, ChevronRight, UsersRound, BriefcaseBusiness, Building2, Camera, CircleHelp, Archive, ScanSearch, Sparkles } from 'lucide-react'
 import type { ReviewCounts } from './review'
 import { CompanyLogo } from './CompanyLogo'
 import { type ContactIndex, type Facet } from './insights'
@@ -23,9 +26,10 @@ function pills(index: ContactIndex) {
     }
   }
   add('company', index.companies, 3)
-  add('conference', index.groups, 4)
-  add('role', index.roles, 4)
-  if (!result.length) for (const row of index.companies.slice(0, 3)) result.push({kind:'company',row})
+  add('conference', index.groups, 3)
+  add('role', index.roles, 3)
+  if (!result.length && index.companies.length > 1)
+    for (const row of index.companies.slice(0, 3)) result.push({kind:'company',row})
   return result
 }
 function Icon({ kind, name }: { kind: Key; name: string }) {
@@ -33,92 +37,138 @@ function Icon({ kind, name }: { kind: Key; name: string }) {
   if (kind === 'company') return <CompanyLogo company={name} decorative />
   return <Mark size={16} aria-hidden />
 }
-export function QuickFilters({ index, filters, choose, inspect }: {
-  index: ContactIndex; filters: Filters; choose: FilterAction; inspect: () => void
+export function QuickFilters({ index, filters, choose }: {
+  index: ContactIndex; filters: Filters; choose: FilterAction
 }) {
   const items = pills(index)
+  if (!items.length && !index.review) return null
   return (
-    <div className="index-tools">
-      <Button variant="ghost" className="index-pill index-summary" onPress={inspect}
-        aria-label="Разбор контактов">
-        <span>Разбор</span> <b>{number(index.byId.size)}</b> <ChevronRight size={14} />
-      </Button>
-      {items.map(({ kind, row }) => {
-        const active = filters[kind] === row.name
-        return (
-          <Button key={kind + row.name} variant="ghost" className="index-pill" aria-pressed={active}
-            aria-label={row.name + ' · ' + row.count}
-            onPress={() => choose({ ...filters, [kind]: active ? undefined : row.name,
-              insight: kind === 'company' ? undefined : filters.insight })}>
-            <Icon kind={kind} name={row.name} />
-            <span>{row.name}</span> <b>{number(row.count)}</b>
+    <div className="index-tools" role="group" aria-label="Быстрые фильтры">
+      <div className="index-scroll" onWheel={event => {
+        const bar = event.currentTarget
+        if (!event.ctrlKey && !event.deltaX && bar.scrollWidth > bar.clientWidth)
+          bar.scrollLeft += event.deltaY
+      }}>
+        {items.map(({ kind, row }) => {
+          const active = filters[kind] === row.name
+          return (
+            <Button key={kind + row.name} size="sm" variant="ghost" className="index-pill"
+              aria-pressed={active} aria-label={row.name + ' ' + row.count} title={row.name}
+              onPress={() => choose({ ...filters, [kind]: active ? undefined : row.name,
+                insight: kind === 'company' ? undefined : filters.insight })}>
+              <Icon kind={kind} name={row.name} />
+              <span>{row.name}</span><b>{number(row.count)}</b>
+            </Button>
+          )
+        })}
+        {!!index.review && (
+          <Button size="sm" variant="ghost" className="index-pill" title="Проверить компанию"
+            aria-label={'Проверить ' + index.review} aria-pressed={filters.insight === 'review'}
+            onPress={() => choose({ ...filters, company: undefined, insight: filters.insight === 'review' ? undefined : 'review' })}>
+            <CircleHelp size={15} /> <span>Проверить</span><b>{number(index.review)}</b>
           </Button>
-        )
-      })}
-      {!!index.review && (
-        <Button variant="ghost" className="index-pill" aria-pressed={filters.insight === 'review'}
-          onPress={() => choose({ ...filters, company: undefined, insight: filters.insight === 'review' ? undefined : 'review' })}>
-          <CircleHelp size={15} /> Проверить <b>{number(index.review)}</b>
-        </Button>
-      )}
+        )}
+      </div>
+
     </div>
   )
 }
 
-export function Analysis({ index, choose, photos, total, refresh, summary, archive, missing, assistant }: {
+function Breakdown({ index, choose }: { index: ContactIndex; choose: FilterAction }) {
+  const [kind, setKind] = useState<Key>('company')
+  const [limit, setLimit] = useState(5)
+  const tabs: { id: Key; title: string; rows: Facet[] }[] = [
+    { id: 'company', title: 'Компании', rows: index.companies },
+    { id: 'role', title: 'Должности', rows: index.roles },
+    { id: 'conference', title: 'Чаты', rows: index.groups },
+  ]
+  const visible = tabs.filter(t => t.rows.length)
+  const active = visible.find(t => t.id === kind) || visible[0]
+  if (!active) return null
+  return (
+    <section className="analysis-breakdown">
+      {visible.length > 1 ? (
+        <Segment className="contact-segment" aria-label="Группировать по" selectedKey={active.id}
+          onSelectionChange={id => { setKind(id as Key); setLimit(5) }}>
+          {visible.map(t => <Segment.Item id={t.id} key={t.id}>{t.title}</Segment.Item>)}
+        </Segment>
+      ) : <h3>{active.title}</h3>}
+      {active.rows.slice(0, limit).map(({ name, count }) => (
+        <Button key={name} variant="ghost" className="analysis-row" title={name}
+          onPress={() => choose({ [active.id]: name })}>
+          <Icon kind={active.id} name={name} />
+          <span>{name}</span><b>{number(count)}</b><ChevronRight size={15} />
+        </Button>
+      ))}
+      {active.rows.length > limit && (
+        <Button variant="ghost" className="link" onPress={() => setLimit(limit + 20)}>
+          Показать ещё
+        </Button>
+      )}
+    </section>
+  )
+}
+
+export function Analysis({ index, choose, photos, total, refresh, summary, archive, missing, assistant, run }: {
   index: ContactIndex; choose: FilterAction; photos: number; total: number; refresh?: () => void
-  summary?: ReviewCounts; archive: () => void; missing: number; assistant: () => void
+  summary?: ReviewCounts; archive: () => void; missing: number; assistant: () => void; run?: () => void
 }) {
-  function block(kind: Key, title: string, rows: Facet[]) {
-    return !!rows.length && (
-      <section>
-        <h3>{title}</h3>
-        {rows.slice(0, 5).map(({name, count}) => (
-          <Button key={name} variant="ghost" className="analysis-row" onPress={() => choose({[kind]: name})}>
-            <Icon kind={kind} name={name} /><span>{name}</span><b>{number(count)}</b><ChevronRight size={15} />
-          </Button>
-        ))}
-      </section>
-    )
-  }
   return (
     <div className="analysis-body">
-      {summary && <div className="review-info" role="status">
-        <ScanSearch size={19} />
-        <div>
-          <b>Проверено · {number(summary.processed)}. Обновлено · {number(summary.updated)}</b>
-          <small>С компанией · {number(summary.companies)}. С должностью · {number(summary.roles)}. С каналом · {number(summary.channels)}.</small>
-          {!!summary.archived && <Button variant="ghost" className="link review-action" onPress={archive}>
-            <Archive size={15} /> Перенесено в архив · {number(summary.archived)} <ChevronRight size={14} />
-          </Button>}
-        </div>
+      <dl className="analysis-numbers">
+        <div><dt>Контактов</dt><dd>{number(index.byId.size)}</dd></div>
+        <div><dt>Компаний</dt><dd>{number(index.companies.length)}</dd></div>
+        <div><dt>Чатов</dt><dd>{number(index.groups.length)}</dd></div>
+      </dl>
+      {run && !!index.byId.size && <div className="analysis-run">
+        <Button variant={summary ? 'secondary' : 'primary'} className={summary ? 'secondary' : 'primary'} onPress={run}>
+          <ScanSearch size={17} /> Проанализировать всё
+        </Button>
+        {!summary && <small>Разбор на устройстве. Пустые профили уйдут в архив только после полной проверки.</small>}
       </div>}
-      <div className="analysis-numbers">
-        <span><strong>{number(index.byId.size)}</strong>Контактов</span>
-        <span><strong>{number(index.companies.length)}</strong>Компаний</span>
-        <span><strong>{number(index.groups.length)}</strong>Чатов</span>
-      </div>
-      {(!!index.review || !!index.unknown || !!missing) && <section>
-        {!!missing && <Button variant="ghost" className="analysis-row" onPress={() => choose({insight:'missing'})}>
-          <ScanSearch size={18}/><span>Профиль загружен частично</span><b>{number(missing)}</b><ChevronRight size={15}/>
+      {summary && <section className="analysis-summary">
+        <Disclosure>
+          <Disclosure.Heading>
+            <Disclosure.Trigger>
+              <Check size={17} />
+              <span role="status">Проверено {number(summary.processed)}</span>
+              <span>Обновлено {number(summary.updated)}</span>
+              <Disclosure.Indicator />
+            </Disclosure.Trigger>
+          </Disclosure.Heading>
+          <Disclosure.Content>
+            <Disclosure.Body>
+              <dl className="analysis-details">
+                <div><dt>С компанией</dt><dd>{number(summary.companies)}</dd></div>
+                <div><dt>С должностью</dt><dd>{number(summary.roles)}</dd></div>
+                <div><dt>С каналом</dt><dd>{number(summary.channels)}</dd></div>
+              </dl>
+              <small>Contact проверяет сохранённые данные на устройстве. В архив попадают только пустые профили, которые Telegram передал целиком.</small>
+            </Disclosure.Body>
+          </Disclosure.Content>
+        </Disclosure>
+        {!!summary.archived && <Button variant="ghost" className="analysis-row" onPress={archive}>
+          <Archive size={16} /><span>Перенесено в архив</span><b>{number(summary.archived)}</b><ChevronRight size={15} />
         </Button>}
+      </section>}
+      <Breakdown index={index} choose={choose} />
+      {(!!index.review || !!index.unknown || !!missing || refresh) && <section className="analysis-checks">
         {!!index.review && <Button variant="ghost" className="analysis-row" onPress={() => choose({insight:'review'})}>
           <CircleHelp size={18}/><span>Проверить компанию</span><b>{number(index.review)}</b><ChevronRight size={15}/>
         </Button>}
         {!!index.unknown && <Button variant="ghost" className="analysis-row" onPress={() => choose({insight:'unknown'})}>
           <Building2 size={18}/><span>Без компании</span><b>{number(index.unknown)}</b><ChevronRight size={15}/>
         </Button>}
+        {!!missing && <Button variant="ghost" className="analysis-row" onPress={() => choose({insight:'missing'})}>
+          <ScanSearch size={18}/><span>Неполные профили</span><b>{number(missing)}</b><ChevronRight size={15}/>
+        </Button>}
+        {refresh && <Button variant="ghost" className="analysis-row analysis-photos" onPress={refresh}>
+          <Camera size={18} /><span>Обновить фото</span><b>{number(photos)} из {number(total)}</b><ChevronRight size={15}/>
+        </Button>}
       </section>}
-      {block('company', 'Компании', index.companies)}
-      {block('conference', 'Чаты', index.groups)}
-      {block('role', 'Должности', index.roles)}
-      {!!index.byId.size && <Button variant="primary" className="primary" onPress={assistant}>
+      {!!index.byId.size && <Button variant="secondary" className="secondary analysis-ask" onPress={assistant}>
         <Sparkles size={16}/> Спросить Codex
       </Button>}
-      {refresh && <Button variant="secondary" className="secondary analysis-photos" onPress={refresh}>
-        <Camera size={17} /> Обновить фото <b>{number(photos)} из {number(total)}</b>
-      </Button>}
-      <small>Разбор по сохранённым полям на устройстве. В архив попадают проверенные пустые профили. Если Telegram не передал описание или канал, карточка остаётся в списке.</small>
     </div>
   )
 }

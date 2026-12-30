@@ -139,7 +139,7 @@ export function recommend(contacts: readonly Contact[], index: ContactIndex, int
       insight.confidence === 'medium' ? 'Возможно, ' + insight.company : insight.company
     const why = weak ? insight.reason : direct ? label : order === 1 ? 'Команда дизайна' :
       job && hiring ? 'Подбор персонала' : order === 3 && company ? 'Связь с компанией' : ''
-    const reason = [why, employer, chat].filter(Boolean).join(' · ') || 'Совпадение в карточке'
+    const reason = [why, employer, chat].filter(Boolean).join(', ') || 'Совпадение в карточке'
     ranked.push({ match: { contact, reason, tier }, order, trust: confidence[insight.confidence],
       hits, filled: completeness(contact) })
   }

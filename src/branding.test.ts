@@ -53,7 +53,7 @@ describe('local company marks', () => {
     expect(canonicalCompany(name)).toBe(canonical)
     const markup = renderToStaticMarkup(createElement(CompanyLogo, { company: name }))
     expect(markup).toContain('data-brand="' + slug + '"')
-    expect(markup).toContain('aria-label="Компания · ' + name + '"')
+    expect(markup).toContain('aria-label="Компания ' + name + '"')
     expect(markup).toContain('<path')
     expect(markup).not.toContain('<text')
   })
