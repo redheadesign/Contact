@@ -295,7 +295,7 @@ footer {
   color: var(--ink);
   transition: background 0.15s;
 }
-.roster .list-view__item:hover,
+.roster .list-view .list-view__item:is(:hover, [data-hovered], [data-focus-visible]),
 .chatrow:hover,
 .option:hover {
   background: var(--soft);

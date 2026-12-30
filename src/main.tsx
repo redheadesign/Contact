@@ -82,4 +82,11 @@ function App() {
     />
   )
 }
+// Keep HeroUI portal and hover tokens in sync with the desktop's color scheme.
+const darkMode = window.matchMedia('(prefers-color-scheme: dark)')
+const syncTheme = () => {
+  document.documentElement.dataset.theme = darkMode.matches ? 'dark' : 'light'
+}
+syncTheme()
+darkMode.addEventListener('change', syncTheme)
 createRoot(document.getElementById('root')!).render(<App />)
