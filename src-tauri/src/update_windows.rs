@@ -186,6 +186,24 @@ pub fn apply(bytes: &[u8]) -> Result<(), String> {
     deploy(&app_dir().map_err(|e| e.to_string())?, bytes)
 }
 
+#[cfg(test)]
+pub fn verify_package(bytes: &[u8]) {
+    // Test the production archive in isolation without running it.
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("tdlib")).unwrap();
+    for path in destinations(root.path()) {
+        fs::write(path, b"old version").unwrap();
+    }
+    let other = root.path().join("user.json");
+    fs::write(&other, b"keep").unwrap();
+    deploy(root.path(), bytes).unwrap();
+    assert!(leftovers(root.path()).is_empty());
+    assert_eq!(fs::read(other).unwrap(), b"keep");
+    for path in destinations(root.path()) {
+        assert!(path.metadata().unwrap().len() > 1024);
+    }
+}
+
 // Return true only if Windows still holds one of our files. Never recursively
 // remove directories, follow a junction, or trust a path from another file.
 fn discard(stage: &Path) -> bool {

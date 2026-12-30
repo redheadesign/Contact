@@ -309,6 +309,34 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "network check after publication, no installation"]
+    fn verify_published_release() {
+        let http = client().unwrap();
+        let response = http
+            .get(format!("{RELEASES}/latest"))
+            .header("Cache-Control", "no-cache")
+            .send()
+            .unwrap();
+        assert_eq!(
+            response.headers().get(LOCATION).unwrap().to_str().unwrap(),
+            format!("{RELEASES}/tag/v{VERSION}")
+        );
+        assert!(check(&Updater::default()).unwrap().is_none());
+        for target in [
+            "Contact-windows-x86_64",
+            "Contact-macos-aarch64",
+            "Contact-macos-x86_64",
+        ] {
+            let data = fetch(&http, VERSION, &format!("{target}.json"), 16384).unwrap();
+            let sig = fetch(&http, VERSION, &format!("{target}.json.sig"), 8192).unwrap();
+            let m = signed(&data, &sig, target, VERSION).unwrap();
+            let bytes = fetch(&http, VERSION, &m.asset, m.size).unwrap();
+            verify_zip(&m, &bytes).unwrap();
+            println!("{target} verified");
+        }
+    }
+
+    #[test]
     #[ignore = "requires a locally signed candidate"]
     fn verify_release_artifact() {
         let path =
@@ -327,6 +355,10 @@ mod tests {
         assert!(signed(&bytes, &sig, target, VERSION).is_err());
         let mut zip = std::fs::read(path.with_extension("zip")).unwrap();
         verify_zip(&m, &zip).unwrap();
+        #[cfg(windows)]
+        if target == "Contact-windows-x86_64" {
+            crate::update_windows::verify_package(&zip);
+        }
         zip[0] ^= 1;
         assert!(verify_zip(&m, &zip).is_err());
     }

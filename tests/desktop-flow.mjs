@@ -88,10 +88,10 @@ function installBridge() {
             data: structuredClone(state.data),
             protected: true,
             executable: 'fixture.exe',
-            updates: { version: '0.2.0', automatic: state.auto },
+            updates: { version: '0.2.0', automatic: location.hash === '#manual' ? false : state.auto },
           }
         case 'update_check':
-          return ++state.updateChecks === 1 ? '0.3.0' : null
+          return ++state.updateChecks === 1 && location.hash !== '#manual' ? '0.3.0' : null
         case 'update_automatic':
           state.auto = args.enabled
           return
@@ -161,9 +161,6 @@ async function exercise(page) {
   await dialog('Настройки').getByRole('button', { name: /^Обновления/ }).click()
   await page.getByLabel('Проверять обновления автоматически').check()
   await page.waitForFunction(() => window.fixture.auto === true)
-  await click('Закрыть')
-  await click('Настройки')
-  await dialog('Настройки').getByRole('button', { name: /^Обновления/ }).click()
   await click('Закрыть')
   console.log('OK: обновление, отложенная установка, отказ при неверной подписи')
   await click('Подключить Telegram')
@@ -297,6 +294,16 @@ try {
   await page.goto(origin)
   try {
     await exercise(page)
+    await page.goto(origin + '/?fresh#manual')
+    await page.getByLabel('Пароль', { exact: true }).fill('fixture-vault')
+    await page.getByRole('button', { name: 'Открыть', exact: true }).click()
+    await page.getByRole('button', { name: 'Настройки' }).click()
+    await page.getByRole('button', { name: /^Обновления/ }).click()
+    assert.equal(await page.evaluate(() => window.fixture.updateChecks), 0)
+    await page.getByRole('button', { name: 'Проверить сейчас' }).click()
+    await page.getByText('У вас последняя версия').waitFor()
+    assert.equal(await page.evaluate(() => window.fixture.updateChecks), 1)
+    console.log('OK: отключённая автопроверка и проверка вручную')
     assert.deepEqual(errors, [])
   } catch (error) {
     console.error('Ошибки страницы:', errors, await page.locator('.error').allTextContents())

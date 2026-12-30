@@ -14,7 +14,7 @@ const targets = {
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'))
 const cargoFile = 'src-tauri/Cargo.toml'
 const binaryDir = 'src-tauri/target/release'
-const output = 'artifacts/release'
+const output = process.env.CONTACT_CANDIDATE_DIR || 'artifacts/release'
 const cargoFlags = ['--manifest-path', cargoFile, '--release', '--locked']
 
 export function checkVersion(tag) {
@@ -69,7 +69,7 @@ function packMac(file) {
   const app = join(binaryDir, 'bundle/macos/Contact.app')
   const arch = process.arch === 'arm64' ? 'arm64' : 'x86_64'
   for (const name of ['MacOS/contact', 'Resources/tdlib/libtdjson.dylib']) {
-    run('lipo', ['-verify_arch', arch, join(app, 'Contents', name)])
+    run('lipo', [join(app, 'Contents', name), '-verify_arch', arch])
   }
   run('codesign', ['--verify', '--deep', '--strict', app])
   run('ditto', ['-c', '-k', '--norsrc', '--keepParent', app, file])

@@ -18,6 +18,10 @@
 .version-line + .error {
   margin-top: 0;
 }
+.version-line ~ .actions .primary {
+  flex: 1.65;
+  white-space: nowrap;
+}
 @media (max-width: 755px) {
   .update-pill span {
     display: none;

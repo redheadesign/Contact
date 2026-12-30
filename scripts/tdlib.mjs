@@ -55,7 +55,7 @@ if (universal) {
   await Promise.all(paths.map((path, i) => writeFile(path, binaries[i], { flag: 'wx', mode: 0o755 })))
   try {
     execFileSync('lipo', ['-create', ...paths, '-output', tmp])
-    execFileSync('lipo', ['-verify_arch', 'x86_64', 'arm64', tmp])
+    execFileSync('lipo', [tmp, '-verify_arch', 'x86_64', 'arm64'])
   } finally {
     const { unlink } = await import('node:fs/promises')
     await Promise.all(paths.map((path) => unlink(path)))

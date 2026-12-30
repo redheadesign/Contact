@@ -4,6 +4,33 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { candidates, checkVersion, manifest, packWindows } from './release.mjs'
+import { validateRun } from './publish.mjs'
+
+test('only successful release builds from the approved repository and exact commit can be signed', () => {
+  const repo = { full_name: 'redheadesign/Contact' }
+  const run = {
+    head_repository: repo,
+    repository: repo,
+    head_sha: 'fixture',
+    path: '.github/workflows/release.yml',
+    event: 'workflow_dispatch',
+    head_branch: 'main',
+    conclusion: 'success',
+  }
+  validateRun(run, 'fixture', '1.2.3')
+  validateRun({ ...run, event: 'push', head_branch: 'v1.2.3' }, 'fixture', '1.2.3')
+  for (const change of [
+    { head_repository: { full_name: 'untrusted/fork' } },
+    { head_sha: 'other' },
+    { conclusion: 'failure' },
+    { event: 'pull_request' },
+    { path: 'other.yml' },
+    { head_branch: 'v1.2.2' },
+    { event: 'push' },
+  ]) {
+    assert.throws(() => validateRun({ ...run, ...change }, 'fixture', '1.2.3'))
+  }
+})
 
 // Fixtures run in this test's isolated Node process. Never use real packages or signing keys.
 function fixture(t) {
@@ -65,26 +92,29 @@ with ZipFile(sys.argv[1]) as archive:
 })
 
 for (const nested of [true, false]) {
-  test('offline signing validates all ' + (nested ? 'nested' : 'flat') + ' artifacts before signing', (t) => {
-    fixture(t)
-    const paths = ['windows-x86_64', 'macos-aarch64', 'macos-x86_64'].map((target) => {
-      const file = resolve('artifacts/release', nested ? 'contact-' + target : '', 'Contact-' + target)
-      write(file + '.zip', 'sample')
-      write(file + '.json', JSON.stringify(manifest('1.2.3', file + '.zip')))
-      return file
-    })
-    assert.equal(candidates('1.2.3').length, 3)
-    assert.throws(() => candidates('1.2.4'), /Incorrect version/)
-    const json = paths[1] + '.json'
-    const original = readFileSync(json)
-    for (const change of [{ asset: '../mac.zip' }, { size: 1 }, { uri: 'unexpected' }]) {
-      write(json, JSON.stringify({ ...JSON.parse(original), ...change }))
-      assert.throws(() => candidates('1.2.3'), /Incorrect version/)
-    }
-    write(json, original)
-    write(paths[2] + '.zip', 'tamper')
-    assert.throws(() => candidates('1.2.3'), /digest/)
-    rmSync(paths[2] + '.zip')
-    assert.throws(() => candidates('1.2.3'), /ENOENT/)
-  })
+  test(
+    'offline signing validates all ' + (nested ? 'nested' : 'flat') + ' artifacts before signing',
+    (t) => {
+      fixture(t)
+      const paths = ['windows-x86_64', 'macos-aarch64', 'macos-x86_64'].map((target) => {
+        const file = resolve('artifacts/release', nested ? 'contact-' + target : '', 'Contact-' + target)
+        write(file + '.zip', 'sample')
+        write(file + '.json', JSON.stringify(manifest('1.2.3', file + '.zip')))
+        return file
+      })
+      assert.equal(candidates('1.2.3').length, 3)
+      assert.throws(() => candidates('1.2.4'), /Incorrect version/)
+      const json = paths[1] + '.json'
+      const original = readFileSync(json)
+      for (const change of [{ asset: '../mac.zip' }, { size: 1 }, { uri: 'unexpected' }]) {
+        write(json, JSON.stringify({ ...JSON.parse(original), ...change }))
+        assert.throws(() => candidates('1.2.3'), /Incorrect version/)
+      }
+      write(json, original)
+      write(paths[2] + '.zip', 'tamper')
+      assert.throws(() => candidates('1.2.3'), /digest/)
+      rmSync(paths[2] + '.zip')
+      assert.throws(() => candidates('1.2.3'), /ENOENT/)
+    },
+  )
 }
