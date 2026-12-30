@@ -2,13 +2,16 @@ import { preview } from 'vite'
 import { chromium } from 'playwright'
 import { mkdir } from 'node:fs/promises'
 import assert from 'node:assert/strict'
-const server = await preview({ preview: { port: 0, host: '127.0.0.1', open: false } })
+const server = await preview({
+  build: { outDir: process.env.CONTACT_TEST_DIST || 'dist' },
+  preview: { port: 0, host: '127.0.0.1', open: false },
+})
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || undefined,
   headless: true,
 })
 const url = server.resolvedUrls.local[0]
-const dir = 'artifacts/screens'
+const dir = process.env.CONTACT_TEST_SCREENS || 'artifacts/screens'
 await mkdir(dir, { recursive: true })
 try {
   const page = await browser.newPage({ viewport: { width: 1060, height: 790 }, locale: 'ru-RU' })
@@ -20,37 +23,120 @@ try {
   })
   await page.goto(url)
   const get = (name) => page.getByRole('button', { name, exact: true })
+  const rows = page.locator('.roster [role="row"], .roster [role="option"]')
   const snap = async (name) => {
     await page.evaluate(() => document.fonts.ready)
-    await page.screenshot({ path: dir + '/' + name + '.png' })
+    await page.screenshot({ path: dir + '/' + name + '.png', animations: 'disabled' })
+  }
+  const filters = page.getByRole('dialog', { name: 'Фильтры' })
+  const field = (name) => filters.getByRole('button', { name: new RegExp(name) })
+  const option = (name) => page.getByRole('option', { name, exact: true })
+  const menu = page.locator('.filter-options')
+  const choose = async (name) => {
+    await option(name).click()
+    await menu.waitFor({ state: 'hidden' })
+  }
+  const checkMenu = async (direction) => {
+    await menu.waitFor()
+    await menu.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)))
+    assert.equal(await menu.getAttribute('data-placement'), direction)
+    const box = await menu.boundingBox()
+    assert.ok(box.y >= 0 && box.y + box.height <= page.viewportSize().height)
   }
   await page.getByText('Анна Соколова').first().waitFor()
+  const nav = await page.locator('nav .view-tabs button').all()
+  assert.equal(nav.length, 2)
+  const [book, telegram, settings] = await Promise.all(
+    [...nav, get('Настройки')].map((e) => e.boundingBox()),
+  )
+  assert.ok(
+    book.x < telegram.x &&
+      telegram.x < settings.x &&
+      Math.abs(book.y - telegram.y) < 1 &&
+      Math.abs(book.y - settings.y) < 6,
+  )
   await snap('contacts')
-  assert.equal(await page.getByRole('row').count(), 5)
+  assert.equal(await rows.count(), 5)
   await get('Фильтры').click()
-  await page.getByRole('dialog').getByLabel('Должность').selectOption({ label: 'CTO' })
+  await field('Должность').waitFor()
+  await snap('filters-default')
+  const triggers = filters.locator('[data-slot="select-trigger"]')
+  assert.equal(await triggers.count(), 5)
+  for (const trigger of await triggers.all()) {
+    const box = await trigger.boundingBox()
+    const icon = await trigger.locator('svg').boundingBox()
+    const inset = box.x + box.width - icon.x - icon.width
+    assert.ok(inset >= 14 && inset <= 16, 'Отступ стрелки ' + inset)
+    assert.ok(Math.abs(box.y + box.height / 2 - (icon.y + icon.height / 2)) < 1)
+  }
+  const before = await field('Компания').boundingBox()
+  await field('Должность').click()
+  await checkMenu('bottom')
+  await snap('filters-menu')
+  await choose('CTO')
+  assert.deepEqual(await field('Компания').boundingBox(), before)
+  await field('Личный канал').click()
+  await choose('Канал не указан')
+  await field('Личный канал').click()
+  await choose('Любой')
+  await field('Компания').press('Enter')
+  await option('Flow').waitFor()
+  await page.keyboard.press('Escape')
+  await menu.waitFor({ state: 'hidden' })
+  await field('Компания').waitFor()
   await snap('filter')
   await get('Показать · 1').click()
   await page.getByText('Илья Миронов').first().click()
   await snap('profile')
   await get('Изменить').click()
-  await page.getByRole('dialog').getByLabel('Компания').fill('Orbit')
+  await page.getByRole('dialog').getByRole('textbox', { name: 'Компания', exact: true }).fill('Orbit')
   await get('Сохранить').click()
   await page.getByText('CTO · Orbit').first().waitFor()
   await get('Сбросить фильтры').click()
   await get('Добавить контакт').click()
   await page.getByLabel('Имя', { exact: true }).fill('Тестовый контакт')
   await page.getByRole('dialog').getByLabel('Описание').fill('CTO в Example. Мой канал — @my_demo')
+  const longName = 'Форум ' + 'о продуктах и технологиях '.repeat(4).trim()
+  const conferences = Array.from({ length: 28 }, (_, i) => 'IT Conference ' + (10 + i))
+  await page.getByLabel('Конференции').fill([...conferences, longName].join(', '))
   await get('Сохранить').click()
+  await get('Фильтры').click()
+  await field('Конференция').click()
+  await option(longName).scrollIntoViewIfNeeded()
+  assert.ok(await menu.evaluate((el) => el.scrollHeight > el.clientHeight))
+  await choose(longName)
+  const selected = field('Конференция').locator('[data-slot="select-value"]')
+  assert.ok(
+    await selected.evaluate(
+      (el) => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis',
+    ),
+  )
+  await get('Показать · 1').click()
+  await get('Сбросить фильтры').click()
   await page.getByText('Тестовый контакт').first().click()
   await page.getByText('@my_demo', { exact: true }).waitFor()
   await get('Удалить контакт').click()
   await get('Удалить').click()
-  assert.equal(await page.getByRole('row').count(), 5)
+  assert.equal(await rows.count(), 5)
   await page.setViewportSize({ width: 700, height: 580 })
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.waitForTimeout(150)
   await snap('compact-dark')
+  await get('Фильтры').click()
+  await filters.waitFor()
+  await snap('filters-compact-dark')
+  const body = await filters.locator('[data-slot="modal-body"]').boundingBox()
+  const actions = await filters.locator('.actions').boundingBox()
+  assert.ok(actions.y + actions.height <= body.y + body.height)
+  await field('Заполненность').press('Enter')
+  await checkMenu('top')
+  await snap('filters-menu-dark')
+  await page.keyboard.press('End')
+  await page.keyboard.press('Enter')
+  await menu.waitFor({ state: 'hidden' })
+  assert.match(await field('Заполненность').innerText(), /5 из 5/)
+  await get('Сбросить').click()
+  await filters.waitFor({ state: 'hidden' })
   assert.deepEqual(errors, [])
   console.log('PASS · пять контактов, фильтры, правка, добавление, подсказки, удаление')
 } finally {

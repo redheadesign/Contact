@@ -18,7 +18,7 @@ export type Contact = {
 export interface Data {
   contacts: Contact[]
   deleted: Record<string, string>
-  api?: { apiId: number; apiHash: string }
+  companyLogos?: Record<string, string>
   exportDir?: string
   mcp?: boolean
 }

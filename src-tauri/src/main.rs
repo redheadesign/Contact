@@ -2,6 +2,7 @@
 
 mod mcp;
 mod telegram;
+mod tg_app;
 #[cfg(any(target_os = "macos", test))]
 mod update_macos;
 #[cfg(windows)]
@@ -31,6 +32,7 @@ type Reply<T> = Result<T, String>;
 struct Session {
     dir: PathBuf,
     open: Mutex<bool>,
+    telegram_settings: tauri::async_runtime::Mutex<()>,
 }
 impl Session {
     fn guard(&self) -> Reply<std::sync::MutexGuard<'_, bool>> {
@@ -66,16 +68,24 @@ async fn store_open(session: State<'_, Session>, password: String) -> Reply<Valu
     if !doc.as_object().is_some_and(|o| o.is_empty()) && !doc["data"]["contacts"].is_array() {
         return Err("Неизвестный формат картотеки.".into());
     }
+    if tg_app::migrate(&mut doc) {
+        vault::save(&doc)?;
+    }
+    let telegram_configured = tg_app::configured(&doc);
     *unlocked = true;
-    Ok(
-        json!({"locked":false,"protected":protected,"updates":updates::info(&doc),"data":doc["data"].take(),
-    "executable":std::env::current_exe().ok().and_then(|p|p.to_str().map(str::to_owned))}),
-    )
+    Ok(json!({
+        "locked":false, "protected":protected, "updates":updates::info(&doc),
+        "telegramConfigured":telegram_configured, "telegramManaged":false,
+        "data":doc["data"].take(),
+        "executable":std::env::current_exe().ok().and_then(|p|p.to_str().map(str::to_owned))
+    }))
 }
 
 #[tauri::command]
 async fn store_save(session: State<'_, Session>, data: Value, backup: bool) -> Reply<()> {
     let _guard = session.guard()?;
+    let mut data = data;
+    tg_app::strip_legacy(&mut data);
     if !data["contacts"].is_array() || !data["deleted"].is_object() {
         return Err("Ошибка формата данных".into());
     }
@@ -346,6 +356,7 @@ fn main() {
             app.manage(Session {
                 dir,
                 open: Mutex::new(false),
+                telegram_settings: tauri::async_runtime::Mutex::new(()),
             });
             Ok(())
         })
@@ -363,15 +374,21 @@ fn main() {
             queue_poll,
             queue_cancel,
             export_json,
+            tg_app::telegram_configure,
+            tg_app::telegram_forget,
             telegram::telegram
         ])
         .build(tauri::generate_context!())
         .expect("Contact could not start")
         .run(|app, event| {
             if let tauri::RunEvent::WindowEvent {
-                event: tauri::WindowEvent::CloseRequested { ref api, .. }, ..
-            } = event {
-                if app.state::<updates::Updater>().installing() { api.prevent_close(); }
+                event: tauri::WindowEvent::CloseRequested { ref api, .. },
+                ..
+            } = event
+            {
+                if app.state::<updates::Updater>().installing() {
+                    api.prevent_close();
+                }
             }
             if let tauri::RunEvent::Exit = event {
                 telegram::shutdown()

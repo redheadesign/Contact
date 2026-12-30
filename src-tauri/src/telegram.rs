@@ -23,6 +23,7 @@ const NO_ACCESS: &str = "Профиль недоступен. Найдите у�
 const SIGN_IN: &str = "Подключите Telegram.";
 const NO_LIBRARY: &str = "Библиотека TDLib недоступна. Переустановите Contact.";
 const LIMIT: usize = 40;
+const PREPARE_FORGET: &str = "prepareForget";
 
 struct Api {
     create: Create,
@@ -175,6 +176,13 @@ impl State {
         string(&self.auth, "@type")
     }
 
+    fn allow_forget(&self) -> Result<(), String> {
+        if self.kind() == "authorizationStateReady" {
+            return Err("Для сброса параметров сначала выйдите из Telegram в Contact.".into());
+        }
+        Ok(())
+    }
+
     fn status(&self) -> Reply {
         let mut result = json!({"online": self.online});
         result["state"] =
@@ -295,13 +303,7 @@ impl Client {
             }
             self.close(false)?;
         }
-        let app_id = id(&args["apiId"])
-            .filter(|n| *n > 0 && *n <= i32::MAX as i64)
-            .ok_or(INVALID)?;
-        let hash = string(args, "apiHash").trim();
-        if hash.len() != 32 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
-            return Err("Укажите 32 символа API Hash.".into());
-        }
+        let (app_id, hash) = crate::tg_app::credentials(args)?;
         let key = Zeroizing::new(crate::tg_key()?);
         if key.is_empty() {
             return Err("Ключ шифрования недоступен.".into());
@@ -511,6 +513,10 @@ impl Client {
             "status" => self.status(),
             "close" => self.close(false),
             "logout" => self.close(true),
+            PREPARE_FORGET => {
+                self.state.allow_forget()?;
+                self.close(false)
+            }
             "password" if self.state.kind() == "authorizationStateWaitPassword" => {
                 let pw = string(args, "password");
                 if pw.is_empty() || pw.len() > 1024 {
@@ -615,7 +621,11 @@ fn worker(rx: mpsc::Receiver<Command>) {
         }
         let result = match client.as_mut() {
             Some(client) => client.dispatch(&cmd.op, &cmd.db, &cmd.args),
-            None if matches!(cmd.op.as_str(), "status" | "close" | "logout") => {
+            None if matches!(
+                cmd.op.as_str(),
+                "status" | "close" | "logout" | PREPARE_FORGET
+            ) =>
+            {
                 State::default().status()
             }
             None => Err(SIGN_IN.into()),
@@ -624,27 +634,62 @@ fn worker(rx: mpsc::Receiver<Command>) {
     }
 }
 
+fn control(op: &str) -> Result<Option<mpsc::Receiver<Reply>>, String> {
+    let Some(queue) = QUEUE.get() else {
+        return Ok(None);
+    };
+    let (reply, rx) = mpsc::channel();
+    queue
+        .try_send(Command {
+            op: op.into(),
+            args: Value::Null,
+            lib: PathBuf::new(),
+            db: PathBuf::new(),
+            reply,
+        })
+        .map_err(|_| BUSY)?;
+    Ok(Some(rx))
+}
+
 pub fn shutdown() {
-    if let Some(queue) = QUEUE.get() {
-        let (reply, rx) = mpsc::channel();
-        if queue
-            .try_send(Command {
-                op: "close".into(),
-                args: Value::Null,
-                lib: PathBuf::new(),
-                db: PathBuf::new(),
-                reply,
-            })
-            .is_ok()
-        {
-            let _ = rx.recv_timeout(Duration::from_secs(8));
-        }
+    if let Ok(Some(rx)) = control("close") {
+        let _ = rx.recv_timeout(Duration::from_secs(8));
     }
+}
+
+pub async fn prepare_forget() -> Result<(), String> {
+    // A missing library or an unsuccessful first start must not block reset.
+    // Ask the worker itself so the check runs after any pending QR/2FA actions.
+    if let Some(rx) = control(PREPARE_FORGET)? {
+        tauri::async_runtime::spawn_blocking(move || rx.recv().map_err(|_| BUSY)?)
+            .await
+            .map_err(|_| BUSY.to_owned())??;
+    }
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn telegram(app: tauri::AppHandle, op: String, args: Value) -> Reply {
-    drop(app.state::<crate::Session>().guard()?);
+    let session = app.state::<crate::Session>();
+    let _settings = if op == "start" {
+        Some(session.telegram_settings.lock().await)
+    } else {
+        None
+    };
+    let args = {
+        let _guard = session.guard()?;
+        if op == PREPARE_FORGET {
+            return Err(INVALID.into());
+        }
+        if op == "start" {
+            if !args.as_object().is_some_and(|o| o.is_empty()) {
+                return Err(INVALID.into());
+            }
+            crate::tg_app::start_args(crate::vault::load()?)?
+        } else {
+            args
+        }
+    };
     let db = app
         .path()
         .app_local_data_dir()
@@ -673,6 +718,7 @@ pub async fn telegram(app: tauri::AppHandle, op: String, args: Value) -> Reply {
             reply,
         })
         .map_err(|_| BUSY)?;
+    drop(_settings);
     tauri::async_runtime::spawn_blocking(move || rx.recv().map_err(|_| BUSY)?)
         .await
         .map_err(|_| BUSY.to_owned())?
@@ -681,6 +727,24 @@ pub async fn telegram(app: tauri::AppHandle, op: String, args: Value) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reset_rejects_ready_and_allows_incomplete_login() {
+        let mut state = State::default();
+        assert!(state.allow_forget().is_ok());
+        for kind in [
+            "WaitOtherDeviceConfirmation",
+            "WaitPassword",
+            "Ready",
+            "Closed",
+        ] {
+            state.observe(
+                &json!({"@type":"updateAuthorizationState","authorization_state":{
+                    "@type":format!("authorizationState{kind}")
+                }}),
+            );
+            assert_eq!(state.allow_forget().is_err(), kind == "Ready");
+        }
+    }
     #[test]
     fn pagination_requires_explicit_positive_message_id() {
         assert_eq!(message_cursor(&Value::Null).unwrap(), 0);

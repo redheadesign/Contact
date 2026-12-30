@@ -1,3 +1,5 @@
+import { Button } from '@heroui/react'
+import { CheckField } from './Kit'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { ArrowDownCircle, CheckCircle2 } from 'lucide-react'
@@ -104,41 +106,50 @@ export function Updates({
         </div>
       </div>
       {app.message && !installing && <p className="error">{app.message}</p>}
-      <label className="check">
-        <input
-          type="checkbox"
-          checked={app.automatic}
-          disabled={busy || installing}
-          onChange={(e) => {
-            const value = e.currentTarget.checked
-            void task(() => app.toggle(value))
-          }}
-        />
+      <CheckField
+        isSelected={app.automatic}
+        isDisabled={busy || installing}
+        onChange={(selected) => {
+          const value = selected
+          void task(() => app.toggle(value))
+        }}
+      >
         Проверять обновления автоматически
-      </label>
+      </CheckField>
       {app.next && !app.message ? (
         <>
           <small>Contact перезапустится. Картотека и настройки сохранятся.</small>
           <div className="actions">
-            <button
+            <Button
+              variant="secondary"
               className="secondary"
-              disabled={busy || installing}
-              onClick={() => {
+              isDisabled={busy || installing}
+              onPress={() => {
                 app.defer()
                 close()
               }}
             >
               Позже
-            </button>
-            <button className="primary" disabled={blocked} onClick={() => void task(run)}>
+            </Button>
+            <Button
+              variant="primary"
+              className="primary"
+              isDisabled={blocked}
+              onPress={() => void task(run)}
+            >
               {installing ? 'Обновляем…' : 'Обновить и перезапустить'}
-            </button>
+            </Button>
           </div>
         </>
       ) : (
-        <button className="secondary" disabled={blocked} onClick={() => void app.check(true)}>
+        <Button
+          variant="secondary"
+          className="secondary"
+          isDisabled={blocked}
+          onPress={() => void app.check(true)}
+        >
           Проверить сейчас
-        </button>
+        </Button>
       )}
     </div>
   )

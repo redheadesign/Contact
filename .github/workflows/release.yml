@@ -5,6 +5,12 @@ on:
     tags: ['v*.*.*']
   # Manual runs on main or a stable release tag produce unsigned candidates only.
   workflow_dispatch:
+    inputs:
+      ui_sha256:
+        description: Optional full SHA-256 of contact-ui.zip on the matching draft release
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -14,8 +20,57 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # GitHub only lists draft releases for callers with push access. Isolate that
+  # capability from the checkout, dependencies, tests and all three build jobs.
+  prepare_ui:
+    if: >-
+      github.repository == 'redheadesign/Contact' && github.event_name == 'workflow_dispatch' &&
+      inputs.ui_sha256 != '' && (github.ref_type == 'tag' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch only the pinned UI from this version's draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UI_SHA256: ${{ inputs.ui_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == 'redheadesign/Contact' && "$GITHUB_SERVER_URL" == 'https://github.com' ]]
+          [[ "$UI_SHA256" =~ ^[0-9a-fA-F]{64}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          repo='repos/redheadesign/Contact'
+          version=$(gh api --hostname github.com -H 'Accept: application/vnd.github.raw+json' \
+            "$repo/contents/package.json?ref=$GITHUB_SHA" | jq -er '.version | strings')
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          tag="v$version"
+          [[ "$GITHUB_REF" == "refs/heads/main" || "$GITHUB_REF" == "refs/tags/$tag" ]]
+          asset=$(gh api --hostname github.com --paginate --slurp "$repo/releases?per_page=100" |
+            jq -er --arg tag "$tag" '
+              [.[][] | select(.draft == true and .tag_name == $tag)]
+              | if length == 1 then .[0] else error("Expected one matching draft") end
+              | [.assets[] | select(.name == "contact-ui.zip" and .state == "uploaded"
+                  and .size > 0 and .size <= 8388608)]
+              | if length == 1 then .[0].id else error("Expected one contact-ui.zip") end')
+          [[ "$asset" =~ ^[1-9][0-9]*$ ]]
+          gh api --hostname github.com -H 'Accept: application/octet-stream' \
+            "$repo/releases/assets/$asset" > contact-ui.zip
+          printf '%s  contact-ui.zip\n' "${UI_SHA256,,}" | sha256sum --check --strict
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compiled-interface
+          path: contact-ui.zip
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
   build:
-    if: github.repository == 'redheadesign/Contact' && (github.ref_type == 'tag' || github.ref == 'refs/heads/main')
+    needs: prepare_ui
+    if: >-
+      github.repository == 'redheadesign/Contact' && !cancelled() &&
+      (github.ref_type == 'tag' || github.ref == 'refs/heads/main') &&
+      (needs.prepare_ui.result == 'success' || (needs.prepare_ui.result == 'skipped' && !inputs.ui_sha256))
     strategy:
       fail-fast: false
       matrix:
@@ -48,6 +103,17 @@ jobs:
           npm ci --no-audit --no-fund --ignore-scripts
           npm run build
           npm test
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.prepare_ui.result == 'success'
+        with:
+          name: compiled-interface
+          path: artifacts/ui
+          digest-mismatch: error
+      - name: Verify the full archive and stage compiled assets
+        if: needs.prepare_ui.result == 'success'
+        env:
+          UI_SHA256: ${{ inputs.ui_sha256 }}
+        run: node scripts/release-ui.mjs install
       - name: Prepare Rust and verified TDLib
         run: |
           rustup default stable
@@ -64,8 +130,13 @@ jobs:
         run: |
           codesign --force --sign - src-tauri/tdlib/libtdjson.dylib
           node node_modules/@tauri-apps/cli/tauri.js build --ci --bundles app \
-            --config '{"build":{"beforeBuildCommand":""},"bundle":{"macOS":{"signingIdentity":"-"}}}' -- --locked
+            --config '{"build":{"beforeBuildCommand":null,"frontendDist":"../dist"},"bundle":{"macOS":{"signingIdentity":"-"}}}' -- --locked
           node scripts/mcp-smoke.mjs src-tauri/target/release/bundle/macos/Contact.app/Contents/MacOS/contact
+      - name: Assert the native build preserved the pinned interface
+        if: needs.prepare_ui.result == 'success'
+        env:
+          UI_SHA256: ${{ inputs.ui_sha256 }}
+        run: node scripts/release-ui.mjs verify
       - run: node scripts/release.mjs pack
       - name: Sign versioned manifest
         if: github.event_name == 'push' && vars.CONTACT_AUTO_SIGN == 'true'
@@ -86,7 +157,9 @@ jobs:
 
   publish:
     needs: build
-    if: github.repository == 'redheadesign/Contact' && github.event_name == 'push' && vars.CONTACT_AUTO_SIGN == 'true'
+    if: >-
+      github.repository == 'redheadesign/Contact' && !cancelled() && needs.build.result == 'success' &&
+      github.event_name == 'push' && vars.CONTACT_AUTO_SIGN == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

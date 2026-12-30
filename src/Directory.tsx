@@ -1,5 +1,6 @@
+import { Button, Input, Form } from '@heroui/react'
 import { useEffect, useRef, useState } from 'react'
-import { ListView } from '#contact-list'
+import { ListView, Segment, EmptyState } from '#contact-list'
 import { Illustration } from './Illustration'
 import {
   Search,
@@ -15,7 +16,7 @@ import {
   UserRoundPlus,
 } from 'lucide-react'
 import { matches, fromProfile, normalize, type Contact, type Filters, type Group } from './model'
-import { Battery, Portrait, filterText } from './parts'
+import { Battery, ContactName, Portrait, filterText } from './parts'
 import { tg, reason, type Hit, type Page } from './api'
 
 type Props = {
@@ -67,21 +68,22 @@ export function Directory({
     <>
       <header className="line">
         <h1>Контакты</h1>
-        <button
+        <Button
+          variant="ghost"
+          isIconOnly
           className="icon white"
-          title="Добавить контакт"
           aria-label="Добавить контакт"
-          onClick={add}
+          onPress={add}
         >
           <Plus size={21} />
-        </button>
+        </Button>
       </header>
       {!!contacts.length && (
         <>
           <div className="bar">
             <div className="search">
               <Search size={18} />
-              <input
+              <Input
                 ref={input}
                 placeholder="Поиск"
                 aria-label="Поиск"
@@ -89,32 +91,43 @@ export function Directory({
                 onChange={(e) => set({ ...f, query: e.target.value })}
               />
               {query && (
-                <button aria-label="Очистить поиск" onClick={() => set({ ...f, query: '' })}>
+                <Button
+                  isIconOnly
+                  variant="ghost"
+                  aria-label="Очистить поиск"
+                  onPress={() => set({ ...f, query: '' })}
+                >
                   <X size={15} />
-                </button>
+                </Button>
               )}
             </div>
-            <button
+            <Button
+              variant="ghost"
               className={'icon ' + (active ? 'active' : 'white')}
               aria-label="Фильтры"
-              title="Фильтры"
-              onClick={filter}
+              isIconOnly
+              onPress={filter}
             >
               <SlidersHorizontal size={19} />
-            </button>
+            </Button>
           </div>
           {active && (
             <div className="applied">
               <span>{filterText(other)}</span>
-              <button aria-label="Сбросить фильтры" onClick={() => set({ query })}>
+              <Button
+                isIconOnly
+                variant="ghost"
+                aria-label="Сбросить фильтры"
+                onPress={() => set({ query })}
+              >
                 <X size={15} />
-              </button>
+              </Button>
             </div>
           )}
         </>
       )}
       {!contacts.length ? (
-        <section className="start">
+        <EmptyState className="start">
           <div className="people" aria-hidden>
             {['demo-1', 'demo-0', 'demo-2'].map((id) => (
               <Illustration key={id} id={id} />
@@ -122,24 +135,24 @@ export function Directory({
           </div>
           <h2>Кого вы встретили на конференции?</h2>
           <p>Найдите человека в общем чате или добавьте контакт вручную.</p>
-          <button className="primary" onClick={connect}>
+          <Button variant="primary" className="primary" onPress={connect}>
             <Send size={16} />
             Подключить Telegram
-          </button>
+          </Button>
           {!inDemo && (
-            <button className="link" onClick={demo}>
+            <Button variant="ghost" className="link" onPress={demo}>
               Посмотреть пример
-            </button>
+            </Button>
           )}
-        </section>
+        </EmptyState>
       ) : !rows.length ? (
-        <div className="start">
+        <EmptyState className="start">
           <Search size={30} />
           <h2>Никого не нашли</h2>
-          <button className="link" onClick={() => set({})}>
+          <Button variant="ghost" className="link" onPress={() => set({})}>
             Сбросить поиск и фильтры
-          </button>
-        </div>
+          </Button>
+        </EmptyState>
       ) : (
         <>
           <div className="roster">
@@ -156,7 +169,9 @@ export function Directory({
                   <ListView.ItemContent>
                     <Portrait c={c} />
                     <div className="brief">
-                      <ListView.Title>{c.name}</ListView.Title>
+                      <ListView.Title>
+                        <ContactName c={c} />
+                      </ListView.Title>
                       <ListView.Description>
                         {[c.role, c.company].filter(Boolean).join(' · ') ||
                           c.telegram ||
@@ -172,17 +187,17 @@ export function Directory({
             </ListView>
           </div>
           {size < rows.length && (
-            <button className="link bottom" onClick={() => more(size + 100)}>
+            <Button variant="ghost" className="link bottom" onPress={() => more(size + 100)}>
               Показать ещё
-            </button>
+            </Button>
           )}
           {(!inDemo || active || query) && (
             <footer>
               <span>Найдено · {rows.length}</span>
               {!inDemo && (
-                <button className="link" onClick={() => exportRows(rows)}>
+                <Button variant="ghost" className="link" onPress={() => exportRows(rows)}>
                   Выгрузить JSON
-                </button>
+                </Button>
               )}
             </footer>
           )}
@@ -254,15 +269,15 @@ export function Chats({ open, save, notify, logout }: ChatProps) {
     <>
       <header className="line">
         <h1>Telegram</h1>
-        <button className="link" onClick={logout}>
+        <Button variant="ghost" className="link" onPress={logout}>
           Отключить
-        </button>
+        </Button>
       </header>
       {!picked ? (
         <>
           <div className="search">
             <Search size={18} />
-            <input
+            <Input
               value={term}
               onChange={(e) => termSet(e.target.value)}
               placeholder="Найти чат конференции"
@@ -272,10 +287,11 @@ export function Chats({ open, save, notify, logout }: ChatProps) {
           {!!shown.length && (
             <section className="roster">
               {shown.map((g) => (
-                <button
+                <Button
+                  variant="ghost"
                   key={g.id}
                   className="option"
-                  onClick={() => {
+                  onPress={() => {
                     choose(g.id)
                     reset()
                   }}
@@ -283,68 +299,61 @@ export function Chats({ open, save, notify, logout }: ChatProps) {
                   <UsersRound size={19} />
                   <span>{g.title}</span>
                   <ChevronRight size={16} />
-                </button>
+                </Button>
               ))}
             </section>
           )}
           {!shown.length && !busy && (
             <div className="start">
               <h2>Нет доступных групп</h2>
-              <button className="link" onClick={() => void loadGroups()}>
+              <Button variant="ghost" className="link" onPress={() => void loadGroups()}>
                 Обновить список
-              </button>
+              </Button>
             </div>
           )}
         </>
       ) : (
         <>
           <div className="line">
-            <button
+            <Button
+              variant="ghost"
               className="link back"
-              disabled={busy}
-              onClick={() => {
+              isDisabled={busy}
+              onPress={() => {
                 choose('')
                 querySet('')
                 reset()
               }}
             >
               ‹ {picked.title}
-            </button>
+            </Button>
             {page?.items.length ? (
-              <button
+              <Button
+                variant="ghost"
                 className="link"
-                onClick={() => {
+                onPress={() => {
                   toggle(!mark)
                   select([])
                 }}
               >
                 {mark ? 'Отмена' : 'Выбрать'}
-              </button>
+              </Button>
             ) : null}
           </div>
-          <div className="switch">
-            <button
-              disabled={busy}
-              className={mode === 'members' ? 'chosen' : ''}
-              onClick={() => {
-                modeSet('members')
-                reset()
-              }}
-            >
-              Участники
-            </button>
-            <button
-              disabled={busy}
-              className={mode === 'messages' ? 'chosen' : ''}
-              onClick={() => {
-                modeSet('messages')
-                reset()
-              }}
-            >
-              Сообщения
-            </button>
-          </div>
-          <form
+          <Segment
+            className="view-tabs"
+            aria-label="Где искать"
+            isDisabled={busy}
+            selectedKey={mode}
+            onSelectionChange={(id) => {
+              modeSet(id === 'messages' ? 'messages' : 'members')
+              reset()
+            }}
+          >
+            <Segment.Item id="members">Участники</Segment.Item>
+            <Segment.Item id="messages">Сообщения</Segment.Item>
+          </Segment>
+          <Form
             className="bar"
             onSubmit={(e) => {
               e.preventDefault()
@@ -353,7 +362,7 @@ export function Chats({ open, save, notify, logout }: ChatProps) {
           >
             <div className="search">
               <Search size={18} />
-              <input
+              <Input
                 disabled={busy}
                 autoFocus
                 value={query}
@@ -365,10 +374,17 @@ export function Chats({ open, save, notify, logout }: ChatProps) {
                 }}
               />
             </div>
-            <button className="icon active" aria-label="Искать" disabled={busy || !query.trim()}>
+            <Button
+              type="submit"
+              variant="ghost"
+              isIconOnly
+              className="icon active"
+              aria-label="Искать"
+              isDisabled={busy || !query.trim()}
+            >
               <ArrowRight size={18} />
-            </button>
-          </form>
+            </Button>
+          </Form>
           {!page && !busy && !error && (
             <div className="start">
               {mode === 'members' ? <UsersRound /> : <MessagesSquare />}
@@ -390,39 +406,51 @@ export function Chats({ open, save, notify, logout }: ChatProps) {
               )}
               {!page.items.length && <p className="muted">Совпадений нет.</p>}
               <div className="roster">
-                {page.items.map((p) => (
-                  <button
-                    className="chatrow"
-                    key={p.id}
-                    onClick={() => (mark ? chooseIds(p.id) : open(p, picked))}
-                  >
-                    <Portrait c={fromProfile(p, picked.title)} />
-                    <span className="brief">
-                      <strong>{p.name}</strong>
-                      <small>
-                        {p.snippet || (p.username ? '@' + p.username : 'Участник')}
-                        {p.warning ? ' · Метка Telegram' : ''}
-                      </small>
-                    </span>
-                    {mark ? (
-                      <span className={'tick ' + (selected.includes(p.id) ? 'picked' : '')}>
-                        {selected.includes(p.id) && <Check size={15} />}
+                {page.items.map((p) => {
+                  const c = fromProfile(p, picked.title)
+                  return (
+                    <Button
+                      variant="ghost"
+                      className="chatrow"
+                      key={p.id}
+                      onPress={() => (mark ? chooseIds(p.id) : open(p, picked))}
+                    >
+                      <Portrait c={c} />
+                      <span className="brief">
+                        <strong>
+                          <ContactName c={c} />
+                        </strong>
+                        <small>
+                          {p.snippet || (p.username ? '@' + p.username : 'Участник')}
+                          {p.warning ? ' · Метка Telegram' : ''}
+                        </small>
                       </span>
-                    ) : (
-                      <ChevronRight size={17} />
-                    )}
-                  </button>
-                ))}
+                      {mark ? (
+                        <span className={'tick ' + (selected.includes(p.id) ? 'picked' : '')}>
+                          {selected.includes(p.id) && <Check size={15} />}
+                        </span>
+                      ) : (
+                        <ChevronRight size={17} />
+                      )}
+                    </Button>
+                  )
+                })}
               </div>
               {page.next && (
-                <button className="link bottom" disabled={busy} onClick={() => void search(page.next)}>
+                <Button
+                  variant="ghost"
+                  className="link bottom"
+                  isDisabled={busy}
+                  onPress={() => void search(page.next)}
+                >
                   Ещё сообщения
-                </button>
+                </Button>
               )}
               {mark && (
-                <button
+                <Button
+                  variant="primary"
                   className="primary sticky"
-                  onClick={() => {
+                  onPress={() => {
                     const batch = page.items
                       .filter((p) => selected.includes(p.id))
                       .map((p) => fromProfile(p, picked.title))
@@ -432,7 +460,7 @@ export function Chats({ open, save, notify, logout }: ChatProps) {
                 >
                   <UserRoundPlus size={17} />
                   Сохранить выбранных · {selected.length}
-                </button>
+                </Button>
               )}
             </>
           )}

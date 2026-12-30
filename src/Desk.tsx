@@ -1,3 +1,5 @@
+import { Button } from '@heroui/react'
+import { CheckField } from './Kit'
 import { useEffect, useRef, useState } from 'react'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import {
@@ -38,6 +40,9 @@ import { Directory, Chats } from './Directory'
 import { Modal, Option, PasswordForm, Editor, ProfilePane, FilterForm, filterText } from './parts'
 import { validateTransfer } from './transfer'
 import { Updates, useUpdates, type UpdatesInfo } from './Updates'
+import { Navbar, Segment } from '#contact-list'
+import { CompanyLogos, type LogoChange } from './CompanyLogo'
+import { companyKey } from './companies'
 
 const titles = {
   settings: 'Настройки',
@@ -68,8 +73,10 @@ export function Desk(props: {
   protected: boolean
   lock: () => void
   updates?: UpdatesInfo
+  telegramConfigured?: boolean
 }) {
   const updates = useUpdates(props.updates)
+  const [configured, configure] = useState(!!props.telegramConfigured)
   const [db, write] = useState(props.data),
     [hasPass, protect] = useState(props.protected)
   const [demo, simulate] = useState(!native),
@@ -213,11 +220,18 @@ export function Desk(props: {
     warning('')
     open('profile')
   }
-  async function edit(c: Contact) {
+  async function edit(c: Contact, logo?: LogoChange) {
     const contacts = data.contacts.some((x) => x.id === c.id)
       ? data.contacts.map((x) => (x.id === c.id ? c : x))
       : [c, ...data.contacts]
-    await save({ ...data, contacts })
+    const next = { ...data, contacts }
+    if (logo && companyKey(c.company) && logo.key === 'logo:' + companyKey(c.company)) {
+      const library = { ...data.companyLogos }
+      if (logo.image) library[logo.key] = logo.image
+      else delete library[logo.key]
+      next.companyLogos = library
+    }
+    await save(next)
     if (modal === 'add') filter({})
     close()
     notify('Контакт сохранён')
@@ -248,7 +262,7 @@ export function Desk(props: {
     open('profile')
   }
   const refresh = async () => {
-    if (!ready && !data.api) {
+    if (!ready && !configured) {
       close()
       jump('tg')
       notify('Подключите Telegram для обновления.')
@@ -256,7 +270,7 @@ export function Desk(props: {
     }
     try {
       if (!ready) {
-        const s = await tg<{ state: string }>('start', data.api)
+        const s = await tg<{ state: string }>('start')
         if (s.state !== 'ready') {
           jump('tg')
           return
@@ -304,445 +318,457 @@ export function Desk(props: {
     close()
   }
   return (
-    <main className="shell">
-      <nav>
-        <div className="brand">
-          <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden>
-            <rect x="1" y="1" width="30" height="30" rx="9" fill="#1464fa" />
-            <path
-              d="M20 9a8 8 0 1 0 0 14"
-              stroke="white"
-              fill="none"
-              strokeWidth="3.6"
-              strokeLinecap="round"
-            />
-            <circle cx="22" cy="16" r="3" fill="white" />
-          </svg>
-          Contact
-        </div>
-        <div className="switch">
-          <button className={tab === 'contacts' ? 'chosen' : ''} onClick={() => jump('contacts')}>
-            <UsersRound size={16} />
-            Картотека
-          </button>
-          <button className={tab === 'tg' ? 'chosen' : ''} onClick={() => jump('tg')}>
-            <Send size={15} />
-            Telegram
-          </button>
-        </div>
-        <div className="navright">
-          {!demo && updates.notice && (
-            <button
-              className="update-pill"
-              aria-label="Доступно обновление"
-              title={'Contact ' + updates.next}
-              onClick={() => open('updates')}
-            >
-              <ArrowDownCircle size={16} />
-              <span>Обновить</span>
-            </button>
-          )}
-          {hasPass && !demo && (
-            <button
-              className="icon"
-              title="Заблокировать"
-              aria-label="Заблокировать"
-              onClick={() =>
-                void task(async () => {
-                  if (ready) await tg('close')
-                  await invoke('store_lock')
-                }, props.lock)
-              }
-            >
-              <Lock size={17} />
-            </button>
-          )}
-          <button
-            className="icon"
-            title="Настройки"
-            aria-label="Настройки"
-            onClick={() => open('settings')}
-          >
-            <Settings2 size={20} />
-          </button>
-        </div>
-      </nav>
-
-      <div className="content">
-        {demo && (
-          <div className="demo">
-            <span>Вымышленные данные</span>
-            {native && (
-              <button onClick={() => toggleDemo(false)}>
-                Выйти из примера <ArrowUpRight size={14} />
-              </button>
-            )}
+    <CompanyLogos.Provider value={data.companyLogos ?? {}}>
+      <main className="shell">
+        <Navbar>
+          <div className="brand">
+            <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden>
+              <rect x="1" y="1" width="30" height="30" rx="9" fill="#1464fa" />
+              <path
+                d="M20 9a8 8 0 1 0 0 14"
+                stroke="white"
+                fill="none"
+                strokeWidth="3.6"
+                strokeLinecap="round"
+              />
+              <circle cx="22" cy="16" r="3" fill="white" />
+            </svg>
+            Contact
           </div>
-        )}
-        {tab === 'contacts' ? (
-          <Directory
-            key={windowKey}
-            contacts={data.contacts}
-            filters={filters}
-            setFilters={filter}
-            select={localContact}
-            filter={() => open('filters')}
-            add={() => {
-              view(empty())
-              open('add')
-            }}
-            demo={() => toggleDemo(true)}
-            connect={() => jump('tg')}
-            inDemo={demo}
-            exportRows={(cards) => {
-              prepare(cards)
-              open('json')
-            }}
-          />
-        ) : ready ? (
-          <Chats
-            open={(p, g) => void fromChat(p, g)}
-            save={saveSelection}
-            notify={notify}
-            logout={() => open('logout')}
-          />
-        ) : (
-          <Telegram data={db} save={save} ready={online} notify={notify} />
-        )}
-        {!modal && msg && <p className="error">{msg}</p>}
-      </div>
-      {modal && (
-        <Modal key={modal} title={titles[modal]} close={close} wide={modal === 'import'}>
-          {modal === 'loading' && <p className="muted">Получаем сведения профиля…</p>}
-          {modal === 'profile' && (
-            <ProfilePane
-              c={current}
-              demo={demo}
-              saved={saved}
-              warning={warn}
-              edit={() => open('edit')}
-              remove={() => open('delete')}
-              refresh={refresh}
-              save={() => saveSelection([current])}
-            />
-          )}
-          {(modal === 'edit' || modal === 'add') && <Editor contact={current} save={edit} />}
-          {modal === 'filters' && (
-            <FilterForm
-              start={filters}
-              contacts={data.contacts}
-              count={(f) => data.contacts.filter((c) => matches(c, f)).length}
-              apply={(f) => {
-                filter({ ...f, query: filters.query })
-                close()
-              }}
-            />
-          )}
-          {modal === 'delete' && (
-            <div className="stack">
-              <p>
-                {current.name} исчезнет из картотеки на этом компьютере. При объединении со старой копией
-                запись можно восстановить.
-              </p>
-              <button
-                className="primary red"
-                disabled={busy}
-                onClick={() =>
-                  void task(
-                    () =>
-                      save({
-                        ...data,
-                        contacts: data.contacts.filter((c) => c.id !== current.id),
-                        deleted: { ...data.deleted, [keyFor(current)]: clock() },
-                      }),
-                    () => {
-                      close()
-                      notify('Контакт удалён')
-                    },
-                  )
+          <Segment
+            aria-label="Раздел"
+            className="view-tabs"
+            selectedKey={tab}
+            onSelectionChange={(id) => jump(id === 'tg' ? 'tg' : 'contacts')}
+          >
+            <Segment.Item id="contacts">
+              <UsersRound size={16} />
+              Картотека
+            </Segment.Item>
+            <Segment.Item id="tg">
+              <Send size={15} />
+              Telegram
+            </Segment.Item>
+          </Segment>
+          <div className="navright">
+            {!demo && updates.notice && (
+              <Button
+                variant="primary"
+                className="update-pill"
+                aria-label="Доступно обновление"
+                onPress={() => open('updates')}
+              >
+                <ArrowDownCircle size={16} />
+                <span>Обновить</span>
+              </Button>
+            )}
+            {hasPass && !demo && (
+              <Button
+                variant="ghost"
+                isIconOnly
+                className="icon"
+                aria-label="Заблокировать"
+                onPress={() =>
+                  void task(async () => {
+                    if (ready) await tg('close')
+                    await invoke('store_lock')
+                  }, props.lock)
                 }
               >
-                Удалить
-              </button>
-              <button className="link" onClick={close}>
-                Отмена
-              </button>
-            </div>
-          )}
-          {modal === 'refresh' && changes && (
-            <div className="stack">
-              {(['name', 'telegram', 'role', 'company', 'bio', 'channel'] as const).map(
-                (field, i) =>
-                  changes[field] !== current[field] && (
-                    <div className="note" key={field}>
-                      <small>
-                        {['Имя', 'Telegram', 'Должность', 'Компания', 'Описание', 'Канал'][i]}
-                      </small>
-                      <s>{current[field] || '—'}</s>
-                      <p>{changes[field] || '—'}</p>
-                    </div>
-                  ),
+                <Lock size={17} />
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              isIconOnly
+              className="icon"
+              aria-label="Настройки"
+              onPress={() => open('settings')}
+            >
+              <Settings2 size={20} />
+            </Button>
+          </div>
+        </Navbar>
+
+        <div className="content">
+          {demo && (
+            <div className="demo">
+              <span>Вымышленные данные</span>
+              {native && (
+                <Button variant="ghost" onPress={() => toggleDemo(false)}>
+                  Выйти из примера <ArrowUpRight size={14} />
+                </Button>
               )}
-              <p className="muted">Ручные правки сохранятся.</p>
-              <button
-                className="primary"
-                onClick={() => void edit(changes).catch((e) => fail(reason(e)))}
-              >
-                Применить изменения
-              </button>
             </div>
           )}
-          {modal === 'save' && (
-            <div className="stack">
-              <p>{batch.length === 1 ? batch[0].name : 'Выбрано контактов · ' + batch.length}</p>
-              <p className="muted">
-                Сохранятся видимые поля и название чата. История сообщений останется в Telegram. Для
-                контактов из списка нажмите «Обновить» в карточке, чтобы запросить описание и канал.
-              </p>
-              <label className="check">
-                <input type="checkbox" checked={permit} onChange={(e) => allow(e.target.checked)} />У
-                меня есть разрешение сохранить эти сведения.
-              </label>
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={outbound}
-                  onChange={(e) => allowExport(e.target.checked)}
-                />
-                Разрешена также выгрузка в JSON.
-              </label>
-              <button className="link" onClick={() => void invoke('link', { target: 'terms' })}>
-                Правила Telegram
-                <ArrowUpRight size={14} />
-              </button>
-              <button
-                className="primary"
-                disabled={!permit || busy}
-                onClick={() => {
-                  const next = addMany(
-                    data,
-                    batch.map((c) => ({ ...c, exportable: outbound })),
-                  )
-                  const added = next.contacts.length - data.contacts.length
-                  void task(
-                    () => save(next),
-                    () => {
-                      close()
-                      notify(
-                        'Добавлено · ' +
-                          added +
-                          (added < batch.length ? '   Уже в контактах · ' + (batch.length - added) : ''),
-                      )
-                    },
-                  )
+          {tab === 'contacts' ? (
+            <Directory
+              key={windowKey}
+              contacts={data.contacts}
+              filters={filters}
+              setFilters={filter}
+              select={localContact}
+              filter={() => open('filters')}
+              add={() => {
+                view(empty())
+                open('add')
+              }}
+              demo={() => toggleDemo(true)}
+              connect={() => jump('tg')}
+              inDemo={demo}
+              exportRows={(cards) => {
+                prepare(cards)
+                open('json')
+              }}
+            />
+          ) : ready ? (
+            <Chats
+              open={(p, g) => void fromChat(p, g)}
+              save={saveSelection}
+              notify={notify}
+              logout={() => open('logout')}
+            />
+          ) : (
+            <Telegram configured={configured} configure={configure} ready={online} notify={notify} />
+          )}
+          {!modal && msg && <p className="error">{msg}</p>}
+        </div>
+        {modal && (
+          <Modal key={modal} title={titles[modal]} close={close} wide={modal === 'import'}>
+            {modal === 'loading' && <p className="muted">Получаем сведения профиля…</p>}
+            {modal === 'profile' && (
+              <ProfilePane
+                c={current}
+                demo={demo}
+                saved={saved}
+                warning={warn}
+                edit={() => open('edit')}
+                remove={() => open('delete')}
+                refresh={refresh}
+                save={() => saveSelection([current])}
+              />
+            )}
+            {(modal === 'edit' || modal === 'add') && <Editor contact={current} save={edit} />}
+            {modal === 'filters' && (
+              <FilterForm
+                start={filters}
+                contacts={data.contacts}
+                count={(f) => data.contacts.filter((c) => matches(c, f)).length}
+                apply={(f) => {
+                  filter({ ...f, query: filters.query })
+                  close()
                 }}
-              >
-                Сохранить
-              </button>
-            </div>
-          )}
-          {modal === 'updates' && <Updates app={updates} task={task} busy={busy} close={close} />}
-          {modal === 'settings' &&
-            (demo ? (
+              />
+            )}
+            {modal === 'delete' && (
               <div className="stack">
-                <p>Пример открыт отдельно от вашей картотеки. Изменения в нём не сохраняются.</p>
-                <button
+                <p>
+                  {current.name} исчезнет из картотеки на этом компьютере. При объединении со старой
+                  копией запись можно восстановить.
+                </p>
+                <Button
+                  variant="primary"
+                  className="primary red"
+                  isDisabled={busy}
+                  onPress={() =>
+                    void task(
+                      () =>
+                        save({
+                          ...data,
+                          contacts: data.contacts.filter((c) => c.id !== current.id),
+                          deleted: { ...data.deleted, [keyFor(current)]: clock() },
+                        }),
+                      () => {
+                        close()
+                        notify('Контакт удалён')
+                      },
+                    )
+                  }
+                >
+                  Удалить
+                </Button>
+                <Button variant="ghost" className="link" onPress={close}>
+                  Отмена
+                </Button>
+              </div>
+            )}
+            {modal === 'refresh' && changes && (
+              <div className="stack">
+                {(['name', 'telegram', 'role', 'company', 'bio', 'channel'] as const).map(
+                  (field, i) =>
+                    changes[field] !== current[field] && (
+                      <div className="note" key={field}>
+                        <small>
+                          {['Имя', 'Telegram', 'Должность', 'Компания', 'Описание', 'Канал'][i]}
+                        </small>
+                        <s>{current[field] || '—'}</s>
+                        <p>{changes[field] || '—'}</p>
+                      </div>
+                    ),
+                )}
+                <p className="muted">Ручные правки сохранятся.</p>
+                <Button
+                  variant="primary"
                   className="primary"
-                  onClick={() => {
-                    if (native) toggleDemo(false)
-                    else toggleDemo(true)
+                  onPress={() => void edit(changes).catch((e) => fail(reason(e)))}
+                >
+                  Применить изменения
+                </Button>
+              </div>
+            )}
+            {modal === 'save' && (
+              <div className="stack">
+                <p>{batch.length === 1 ? batch[0].name : 'Выбрано контактов · ' + batch.length}</p>
+                <p className="muted">
+                  Сохранятся видимые поля и название чата. История сообщений останется в Telegram. Для
+                  контактов из списка нажмите «Обновить» в карточке, чтобы запросить описание и канал.
+                </p>
+                <CheckField isSelected={permit} onChange={(selected) => allow(selected)}>
+                  У меня есть разрешение сохранить эти сведения.
+                </CheckField>
+                <CheckField isSelected={outbound} onChange={(selected) => allowExport(selected)}>
+                  Разрешена также выгрузка в JSON.
+                </CheckField>
+                <Button
+                  variant="ghost"
+                  className="link"
+                  onPress={() => void invoke('link', { target: 'terms' })}
+                >
+                  Правила Telegram
+                  <ArrowUpRight size={14} />
+                </Button>
+                <Button
+                  variant="primary"
+                  className="primary"
+                  isDisabled={!permit || busy}
+                  onPress={() => {
+                    const next = addMany(
+                      data,
+                      batch.map((c) => ({ ...c, exportable: outbound })),
+                    )
+                    const added = next.contacts.length - data.contacts.length
+                    void task(
+                      () => save(next),
+                      () => {
+                        close()
+                        notify(
+                          'Добавлено · ' +
+                            added +
+                            (added < batch.length
+                              ? '   Уже в контактах · ' + (batch.length - added)
+                              : ''),
+                        )
+                      },
+                    )
                   }}
                 >
-                  {native ? 'Вернуться к картотеке' : 'Сбросить пример'}
-                </button>
+                  Сохранить
+                </Button>
               </div>
-            ) : (
-              <div className="options">
-                <Option
-                  icon={<FileUp />}
-                  title="Перенести картотеку"
-                  sub="Создать зашифрованный файл"
-                  click={() => open('export')}
-                />
-                <Option
-                  icon={<FileDown />}
-                  title="Импортировать файл"
-                  sub="Объединить или заменить контакты"
-                  click={() => open('import')}
-                />
-                <Option
-                  icon={<Plug />}
-                  title="Личный MCP"
-                  sub={db.mcp ? 'Включён' : 'Codex и Claude'}
-                  click={() => open('mcp')}
-                />
-                <Option
-                  icon={<LockKeyhole />}
-                  title="Пароль приложения"
-                  sub={hasPass ? 'Включён' : 'Не задан'}
-                  click={() => open('password')}
-                />
-                {updates.version && (
-                  <Option
-                    icon={<ArrowDownCircle />}
-                    title="Обновления"
-                    sub={updates.next ? 'Доступна ' + updates.next : 'Contact ' + updates.version}
-                    click={() => open('updates')}
-                  />
-                )}
-                <Option icon={<Eye />} title="Посмотреть пример" click={() => toggleDemo(true)} />
-                {!!(ready || db.api) && (
-                  <Option icon={<Unplug />} title="Отключить Telegram" click={() => open('logout')} />
-                )}
-                <div className="privacy">
-                  <ShieldCheck size={15} />
-                  Картотека хранится на этом устройстве
+            )}
+            {modal === 'updates' && <Updates app={updates} task={task} busy={busy} close={close} />}
+            {modal === 'settings' &&
+              (demo ? (
+                <div className="stack">
+                  <p>Пример открыт отдельно от вашей картотеки. Изменения в нём не сохраняются.</p>
+                  <Button
+                    variant="primary"
+                    className="primary"
+                    onPress={() => {
+                      if (native) toggleDemo(false)
+                      else toggleDemo(true)
+                    }}
+                  >
+                    {native ? 'Вернуться к картотеке' : 'Сбросить пример'}
+                  </Button>
                 </div>
-              </div>
-            ))}
-          {modal === 'password' && (
-            <PasswordForm
-              enabled={hasPass}
-              submit={async (old, next) => {
-                await invoke('store_password', { old, new: next })
-                protect(!!next)
-                close()
-                notify(next ? 'Пароль сохранён' : 'Пароль отключён')
-              }}
-            />
-          )}
-          {modal === 'logout' && (
-            <div className="stack">
-              <p>Сеанс на этом компьютере завершится. Сохранённые контакты останутся в картотеке.</p>
-              <button
-                className="primary red"
-                disabled={busy}
-                onClick={() =>
-                  void task(
-                    async () => {
-                      if (!ready && db.api) await tg('start', db.api)
-                      await tg('logout')
-                      go('contacts')
-                      online(false)
-                      await save({ ...db, api: undefined })
-                    },
-                    () => {
-                      jump('contacts')
-                      notify('Telegram отключён')
-                    },
-                  )
-                }
-              >
-                Отключить
-              </button>
-              <button className="link" onClick={close}>
-                Отмена
-              </button>
-            </div>
-          )}
-          {(modal === 'import' || modal === 'export') && (
-            <TransferDialog mode={modal} data={db} save={save} close={list} notify={notify} />
-          )}
-          {modal === 'mcp' && (
-            <div className="stack">
-              <p className="muted">
-                Укажите локальную команду в Codex или Claude. Каждый запрос требует подтверждения в
-                Contact.
-              </p>
-              <div className="note">
-                <small>Команда</small>
-                <code>{props.executable}</code>
-                <small>Аргумент</small>
-                <code>--mcp</code>
-              </div>
-              <button
-                className="link"
-                onClick={() =>
-                  void navigator.clipboard
-                    .writeText(props.executable)
-                    .then(() => notify('Путь скопирован'))
-                    .catch(() => fail('Скопируйте путь из поля выше.'))
-                }
-              >
-                <Copy size={14} />
-                Скопировать путь
-              </button>
-              <Option
-                icon={<FolderOpen />}
-                title="Папка JSON"
-                sub={db.exportDir || 'Выберите локальную папку'}
-                click={() => void task(folder)}
+              ) : (
+                <div className="options">
+                  <Option
+                    icon={<FileUp />}
+                    title="Перенести картотеку"
+                    sub="Создать зашифрованный файл"
+                    click={() => open('export')}
+                  />
+                  <Option
+                    icon={<FileDown />}
+                    title="Импортировать файл"
+                    sub="Объединить или заменить контакты"
+                    click={() => open('import')}
+                  />
+                  <Option
+                    icon={<Plug />}
+                    title="Личный MCP"
+                    sub={db.mcp ? 'Включён' : 'Codex и Claude'}
+                    click={() => open('mcp')}
+                  />
+                  <Option
+                    icon={<LockKeyhole />}
+                    title="Пароль приложения"
+                    sub={hasPass ? 'Включён' : 'Не задан'}
+                    click={() => open('password')}
+                  />
+                  {updates.version && (
+                    <Option
+                      icon={<ArrowDownCircle />}
+                      title="Обновления"
+                      sub={updates.next ? 'Доступна ' + updates.next : 'Contact ' + updates.version}
+                      click={() => open('updates')}
+                    />
+                  )}
+                  <Option icon={<Eye />} title="Посмотреть пример" click={() => toggleDemo(true)} />
+                  {ready && (
+                    <Option icon={<Unplug />} title="Отключить Telegram" click={() => open('logout')} />
+                  )}
+                  <div className="privacy">
+                    <ShieldCheck size={15} />
+                    Картотека хранится на этом устройстве
+                  </div>
+                </div>
+              ))}
+            {modal === 'password' && (
+              <PasswordForm
+                enabled={hasPass}
+                submit={async (old, next) => {
+                  await invoke('store_password', { old, new: next })
+                  protect(!!next)
+                  close()
+                  notify(next ? 'Пароль сохранён' : 'Пароль отключён')
+                }}
               />
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={!!db.mcp}
-                  disabled={!db.exportDir || busy}
-                  onChange={(e) => {
-                    const mcp = e.target.checked
+            )}
+            {modal === 'logout' && (
+              <div className="stack">
+                <p>Сеанс на этом компьютере завершится. Сохранённые контакты останутся в картотеке.</p>
+                <Button
+                  variant="primary"
+                  className="primary red"
+                  isDisabled={busy}
+                  onPress={() =>
+                    void task(
+                      async () => {
+                        await tg('logout')
+                        go('contacts')
+                        online(false)
+                      },
+                      () => {
+                        jump('contacts')
+                        notify('Telegram отключён')
+                      },
+                    )
+                  }
+                >
+                  Отключить
+                </Button>
+                <Button variant="ghost" className="link" onPress={close}>
+                  Отмена
+                </Button>
+              </div>
+            )}
+            {(modal === 'import' || modal === 'export') && (
+              <TransferDialog mode={modal} data={db} save={save} close={list} notify={notify} />
+            )}
+            {modal === 'mcp' && (
+              <div className="stack">
+                <p className="muted">
+                  Укажите локальную команду в Codex или Claude. Каждый запрос требует подтверждения в
+                  Contact.
+                </p>
+                <div className="note">
+                  <small>Команда</small>
+                  <code>{props.executable}</code>
+                  <small>Аргумент</small>
+                  <code>--mcp</code>
+                </div>
+                <Button
+                  variant="ghost"
+                  className="link"
+                  onPress={() =>
+                    void navigator.clipboard
+                      .writeText(props.executable)
+                      .then(() => notify('Путь скопирован'))
+                      .catch(() => fail('Скопируйте путь из поля выше.'))
+                  }
+                >
+                  <Copy size={14} />
+                  Скопировать путь
+                </Button>
+                <Option
+                  icon={<FolderOpen />}
+                  title="Папка JSON"
+                  sub={db.exportDir || 'Выберите локальную папку'}
+                  click={() => void task(folder)}
+                />
+                <CheckField
+                  isSelected={!!db.mcp}
+                  isDisabled={!db.exportDir || busy}
+                  onChange={(selected) => {
+                    const mcp = selected
                     void task(() => save({ ...db, mcp }))
                   }}
-                />
-                Принимать запросы MCP
-              </label>
-              <p className="muted">
-                Файлы JSON открываются без пароля. Исключите эту папку из облачной синхронизации и
-                доступа ассистента.
-              </p>
-            </div>
-          )}
-          {(modal === 'approve' || modal === 'json') && (
-            <div className="stack">
-              <p>
-                <b>{filterText(request?.filters || filters)}</b>
-              </p>
-              <div className="note">
-                Выгрузить · {allowed.length}
-                {exportsFor.length > allowed.length && (
-                  <small>Без разрешения на экспорт · {exportsFor.length - allowed.length}</small>
-                )}
+                >
+                  Принимать запросы MCP
+                </CheckField>
+                <p className="muted">
+                  Файлы JSON открываются без пароля. Исключите эту папку из облачной синхронизации и
+                  доступа ассистента.
+                </p>
               </div>
-              <Option
-                icon={<FolderOpen />}
-                title="Папка JSON"
-                sub={db.exportDir || 'Выберите папку на этом устройстве'}
-                click={() => void task(folder)}
-              />
-              <p className="muted">
-                Файл содержит полные карточки без шифрования.
-                {request ? ' Ассистент получит только статус.' : ''}
+            )}
+            {(modal === 'approve' || modal === 'json') && (
+              <div className="stack">
+                <p>
+                  <b>{filterText(request?.filters || filters)}</b>
+                </p>
+                <div className="note">
+                  Выгрузить · {allowed.length}
+                  {exportsFor.length > allowed.length && (
+                    <small>Без разрешения на экспорт · {exportsFor.length - allowed.length}</small>
+                  )}
+                </div>
+                <Option
+                  icon={<FolderOpen />}
+                  title="Папка JSON"
+                  sub={db.exportDir || 'Выберите папку на этом устройстве'}
+                  click={() => void task(folder)}
+                />
+                <p className="muted">
+                  Файл содержит полные карточки без шифрования.
+                  {request ? ' Ассистент получит только статус.' : ''}
+                </p>
+                <Button
+                  variant="primary"
+                  className="primary"
+                  isDisabled={busy || !db.exportDir}
+                  onPress={() =>
+                    void task(next, () => {
+                      open(undefined)
+                      prepare([])
+                    })
+                  }
+                >
+                  <Check size={17} />
+                  Сохранить JSON
+                </Button>
+                <Button variant="ghost" className="link" onPress={close}>
+                  Отмена
+                </Button>
+              </div>
+            )}
+            {msg && <p className="error">{msg}</p>}
+            {note && (
+              <p role="status" className="muted">
+                {note}
               </p>
-              <button
-                className="primary"
-                disabled={busy || !db.exportDir}
-                onClick={() =>
-                  void task(next, () => {
-                    open(undefined)
-                    prepare([])
-                  })
-                }
-              >
-                <Check size={17} />
-                Сохранить JSON
-              </button>
-              <button className="link" onClick={close}>
-                Отмена
-              </button>
-            </div>
-          )}
-          {msg && <p className="error">{msg}</p>}
-          {note && (
-            <p role="status" className="muted">
-              {note}
-            </p>
-          )}
-        </Modal>
-      )}
-      {note && !modal && (
-        <div role="status" className="toast">
-          {note}
-        </div>
-      )}
-    </main>
+            )}
+          </Modal>
+        )}
+        {note && !modal && (
+          <div role="status" className="toast">
+            {note}
+          </div>
+        )}
+      </main>
+    </CompanyLogos.Provider>
   )
 }

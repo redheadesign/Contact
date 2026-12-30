@@ -1,3 +1,7 @@
+@import 'tailwindcss' source(none);
+@import '@heroui/styles';
+@source "./**/*.{tsx,ts}";
+
 :root {
   font-family: 'Inter Variable', Inter, 'Segoe UI', sans-serif;
   font-size: 15px;
@@ -127,7 +131,10 @@ b {
 .shell {
   padding-bottom: 44px;
 }
-nav {
+.shell > nav {
+  position: relative;
+  height: auto;
+  background: transparent;
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   width: min(100%, 1120px);
@@ -162,15 +169,21 @@ footer {
   justify-content: end;
   gap: 4px;
 }
-.switch {
+.shell .view-tabs {
+  flex-direction: row;
+  align-items: center;
+  height: 40px;
   display: flex;
   padding: 4px;
   gap: 2px;
   background: var(--well);
   border-radius: 24px;
 }
-.switch button {
+.view-tabs button {
   flex: 1;
+  gap: 7px;
+  justify-content: center;
+  align-items: center;
   font-size: 13px;
   letter-spacing: -0.01em;
   font-weight: 535;
@@ -180,7 +193,15 @@ footer {
   white-space: nowrap;
   color: var(--sub);
 }
-.switch .chosen {
+.view-tabs .segment__indicator {
+  border-radius: 20px;
+  background: var(--paper);
+  box-shadow: 0 1px 5px #0f172a10;
+}
+.view-tabs button[aria-checked='true'] {
+  color: var(--ink);
+}
+.view-tabs:not(.segment) button[data-selected] {
   color: var(--ink);
   background: var(--paper);
   box-shadow: 0 1px 5px #0f172a10;
@@ -309,6 +330,31 @@ footer {
   letter-spacing: -0.022em;
   color: var(--ink);
 }
+.contact-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  --company-logo-size: 16px;
+}
+.contact-name__text {
+  min-width: 0;
+}
+.brief .contact-name__text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.contact-name > :nth-child(2) {
+  width: var(--company-logo-size);
+  height: var(--company-logo-size);
+  flex: none;
+}
+.person .contact-name {
+  gap: 8px;
+  --company-logo-size: 20px;
+}
 .brief .list-view__description,
 .brief small {
   font-weight: 425;
@@ -333,7 +379,17 @@ footer {
   background: #dbedff;
   color: #255a9c;
 }
-span.avatar > svg {
+.avatar > .avatar__fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+}
+.avatar .avatar__fallback > svg {
   width: 100%;
   height: 100%;
 }
@@ -517,7 +573,7 @@ footer {
   flex-direction: column;
   gap: 15px;
 }
-.stack label:not(.check) {
+.stack label:not(.check *):not(.filter-select *) {
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -527,8 +583,13 @@ footer {
   font-weight: 520;
   min-width: 0;
 }
-.stack input:not([type='checkbox']),
-.stack select,
+.stack.contact-editor {
+  gap: 12px;
+}
+.stack > .button.primary {
+  width: 100%;
+}
+.stack input:not([type='checkbox'], [type='file']),
 .stack textarea {
   width: 100%;
   background: var(--soft);
@@ -542,7 +603,7 @@ footer {
   border: 1px solid transparent;
   resize: vertical;
 }
-.stack :is(input, select, textarea):focus {
+.stack :is(input, textarea):focus {
   border-color: var(--accent);
 }
 .pair {
@@ -557,12 +618,35 @@ footer {
   font-size: 13px;
   cursor: pointer;
 }
-.check input {
-  accent-color: var(--accent);
+.check [data-slot='checkbox-content'] {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+.check [data-slot='checkbox-control'] {
   margin-top: 1px;
-  width: 16px;
-  height: 16px;
-  flex-shrink: 0;
+  flex: none;
+}
+.check [data-slot='label'] {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 440;
+  white-space: normal;
+}
+.telegram-login {
+  margin-inline: auto;
+  max-width: 100%;
+}
+.telegram-login .quiet {
+  font-size: 12px;
+  color: var(--sub);
+}
+.login-progress {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  padding: 40px 0;
+  color: var(--sub);
 }
 .actions {
   justify-content: flex-end;
@@ -576,13 +660,20 @@ footer {
 .actions .secondary {
   flex: 1;
 }
-dialog {
-  background: transparent;
+.dialogBackdrop {
+  background: #14152140;
+  backdrop-filter: blur(4px);
+}
+.dialogBackdrop .modal__container {
+  padding: 22px 16px;
+}
+.dialogBody {
+  background: var(--paper);
   margin: auto;
   color: var(--ink);
   border: 0;
   outline: none;
-  padding: 0;
+  padding: 24px;
   width: min(438px, calc(100vw - 32px));
   max-width: none;
   max-height: calc(100dvh - 44px);
@@ -590,30 +681,27 @@ dialog {
   box-shadow: 0 20px 85px #171e3830;
   overscroll-behavior: contain;
 }
-dialog.wide {
+.dialogBody.wide {
   width: min(504px, calc(100vw - 32px));
 }
-dialog::backdrop {
-  background: #14152140;
-  backdrop-filter: blur(4px);
-}
-body:has(dialog[open]) {
-  overflow: hidden;
-}
-.dialogBody {
-  background: var(--paper);
-  padding: 24px;
-  min-height: 100%;
-}
-.dialogBody > header {
+.dialogBody > .modal__header {
+  flex-direction: row;
+  flex-shrink: 0;
   margin-bottom: 21px;
 }
-.dialogBody > header .icon {
+.dialogBody > .modal__header .icon {
   height: 31px;
   width: 31px;
+  min-width: 31px;
   background: var(--soft);
 }
-dialog h2,
+.dialogBody > .modal__body {
+  margin: -4px;
+  padding: 4px;
+  color: inherit;
+  font: inherit;
+}
+.dialogBody h2,
 .connect h2 {
   font-size: 21px;
 }
@@ -704,8 +792,8 @@ dialog h2,
 .datum small {
   font-size: 12px;
 }
-.dialogBody > .error,
-.dialogBody > .muted {
+.dialogBody > .modal__body > .error,
+.dialogBody > .modal__body > .muted {
   margin-top: 12px;
 }
 .error {
@@ -751,7 +839,7 @@ dialog h2,
   align-self: center;
 }
 @media (max-width: 740px) {
-  nav {
+  .shell > nav {
     padding: 15px 20px 0;
   }
   .brand {
@@ -760,7 +848,7 @@ dialog h2,
   .content {
     margin-top: 30px;
   }
-  .switch button {
+  .view-tabs button {
     padding: 0 11px;
   }
   .navright {
@@ -775,7 +863,7 @@ dialog h2,
   .brand {
     display: none;
   }
-  nav {
+  .shell > nav {
     grid-template-columns: auto 1fr;
     padding: 12px;
   }

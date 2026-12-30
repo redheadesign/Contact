@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Form, Label, Input, TextArea } from '@heroui/react'
+import { CheckField } from './Kit'
+import { useState, type ReactNode } from 'react'
+import { Avatar, Button, Meter, Modal as HeroModal } from '@heroui/react'
 import {
   X,
   ArrowUpRight,
@@ -10,7 +13,9 @@ import {
   ChevronRight,
 } from 'lucide-react'
 import { invoke } from '@tauri-apps/api/core'
+import { FilterSelect } from './FilterSelect'
 import { Illustration } from './Illustration'
+import { CompanyLogo, LogoField, type LogoChange } from './CompanyLogo'
 import {
   completeness,
   fields,
@@ -34,35 +39,34 @@ export function Modal({
   close: () => void
   wide?: boolean
 }) {
-  const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    const d = ref.current!
-    d.showModal()
-    return () => d.close()
-  }, [])
   return (
-    <dialog
-      ref={ref}
-      aria-label={title}
-      className={wide ? 'wide' : ''}
-      onCancel={(e) => {
-        e.preventDefault()
-        close()
-      }}
-      onClick={(e) => {
-        if (e.target === ref.current) close()
+    <HeroModal.Backdrop
+      isOpen
+      isDismissable
+      variant="blur"
+      className="dialogBackdrop"
+      onOpenChange={(open) => {
+        if (!open) close()
       }}
     >
-      <div className="dialogBody">
-        <header className="line">
-          <h2>{title}</h2>
-          <button className="icon pale" aria-label="Закрыть" onClick={close}>
-            <X size={18} />
-          </button>
-        </header>
-        {children}
-      </div>
-    </dialog>
+      <HeroModal.Container placement="center" scroll="inside" size={wide ? 'lg' : 'md'}>
+        <HeroModal.Dialog aria-label={title} className={wide ? 'dialogBody wide' : 'dialogBody'}>
+          <HeroModal.Header className="line">
+            <HeroModal.Heading>{title}</HeroModal.Heading>
+            <Button
+              isIconOnly
+              variant="ghost"
+              className="icon pale"
+              aria-label="Закрыть"
+              onPress={close}
+            >
+              <X size={18} />
+            </Button>
+          </HeroModal.Header>
+          <HeroModal.Body>{children}</HeroModal.Body>
+        </HeroModal.Dialog>
+      </HeroModal.Container>
+    </HeroModal.Backdrop>
   )
 }
 
@@ -74,13 +78,34 @@ export function Battery({ c, detail = false }: { c: Contact; detail?: boolean })
   const label =
     'Заполнено ' + n + ' из 5' + (missing.length ? '. Не хватает полей — ' + missing.join(', ') : '')
   return (
-    <span className="meter" aria-label={label} title={label}>
-      <span className={'battery n' + n}>
+    <Meter
+      aria-label={label}
+      value={n}
+      maxValue={5}
+      valueLabel={n + ' из 5'}
+      style={{ width: 'fit-content' }}
+    >
+      <span className={'battery n' + n} title={label} aria-hidden>
         {[0, 1, 2, 3, 4].map((i) => (
           <i key={i} className={n > i ? 'on' : ''} />
         ))}
       </span>
-      {detail && <span>{n} из 5</span>}
+      {detail && <Meter.Output />}
+    </Meter>
+  )
+}
+
+export function ContactName({
+  c,
+}: {
+  c: Pick<Contact, 'name' | 'company'> & Partial<Pick<Contact, 'id'>>
+}) {
+  return (
+    <span className="contact-name">
+      <span className="contact-name__text" title={c.name}>
+        {c.name}
+      </span>
+      <CompanyLogo company={c.company} demo={c.id?.startsWith('demo-')} />
     </span>
   )
 }
@@ -88,27 +113,29 @@ export function Battery({ c, detail = false }: { c: Contact; detail?: boolean })
 export function Portrait({ c, big = false }: { c: Contact; big?: boolean }) {
   const index = (c.name.codePointAt(0) || 0) % 6
   return (
-    <span aria-hidden className={'avatar a' + index + (big ? ' big' : '')}>
-      {c.avatar && /^demo-[0-4]$/.test(c.avatar) ? (
-        <Illustration id={c.avatar} />
-      ) : (
-        c.name
-          .trim()
-          .split(/\s+/)
-          .slice(0, 2)
-          .map((p) => p.slice(0, 1).toUpperCase())
-          .join('') || '?'
-      )}
-    </span>
+    <Avatar aria-hidden size={big ? 'lg' : 'md'} className={'a' + index + (big ? ' big' : '')}>
+      <Avatar.Fallback>
+        {c.avatar && /^demo-[0-4]$/.test(c.avatar) ? (
+          <Illustration id={c.avatar} />
+        ) : (
+          c.name
+            .trim()
+            .split(/\s+/)
+            .slice(0, 2)
+            .map((p) => Array.from(p)[0]?.toUpperCase())
+            .join('') || '?'
+        )}
+      </Avatar.Fallback>
+    </Avatar>
   )
 }
 export function Jump({ value, demo = false }: { value: string; demo?: boolean }) {
   if (!handle(value) || demo) return <span>{value}</span>
   return (
-    <button className="link" onClick={() => void invoke('link', { target: value })}>
+    <Button variant="ghost" className="link" onPress={() => void invoke('link', { target: value })}>
       {value}
       <ArrowUpRight size={14} />
-    </button>
+    </Button>
   )
 }
 
@@ -124,12 +151,14 @@ export function FilterForm({
   count: (v: Filters) => number
 }) {
   const [f, set] = useState(start)
-  const choices = (xs: string[]) =>
-    uniq(xs)
+  const choices = (xs: string[]): [string, string][] => [
+    ['', 'Все'],
+    ...uniq(xs)
       .sort((a, b) => a.localeCompare(b, 'ru'))
-      .map((x) => <option key={x}>{x}</option>)
+      .map((x): [string, string] => [x, x]),
+  ]
   return (
-    <form
+    <Form
       className="stack"
       onSubmit={(e) => {
         e.preventDefault()
@@ -143,52 +172,55 @@ export function FilterForm({
           ['conference', 'Конференция'],
         ] as const
       ).map(([field, label]) => (
-        <label key={field}>
-          {label}
-          <select value={f[field] || ''} onChange={(e) => set({ ...f, [field]: e.target.value })}>
-            <option value="">Все</option>
-            {choices(contacts.flatMap((c) => (field === 'conference' ? c.conferences : c[field])))}
-          </select>
-        </label>
+        <FilterSelect
+          key={field}
+          label={label}
+          value={f[field] || ''}
+          options={choices(contacts.flatMap((c) => (field === 'conference' ? c.conferences : c[field])))}
+          onChange={(value) => set({ ...f, [field]: value })}
+        />
       ))}
-      <label>
-        Личный канал
-        <select
-          value={f.hasChannel === undefined ? '' : String(f.hasChannel)}
-          onChange={(e) =>
-            set({ ...f, hasChannel: e.target.value === '' ? undefined : e.target.value === 'true' })
-          }
-        >
-          <option value="">Любой</option>
-          <option value="true">С каналом</option>
-          <option value="false">Канал не указан</option>
-        </select>
-      </label>
-      <label>
-        Заполненность
-        <select
-          value={f.minCompleteness || 0}
-          onChange={(e) => set({ ...f, minCompleteness: Number(e.target.value) })}
-        >
-          {[0, 1, 2, 3, 4, 5].map((n) => (
-            <option value={n} key={n}>
-              {n === 0 ? 'Любая' : n === 5 ? '5 из 5' : 'От ' + n + ' из 5'}
-            </option>
-          ))}
-        </select>
-      </label>
+      <FilterSelect
+        label="Личный канал"
+        value={f.hasChannel === undefined ? '' : String(f.hasChannel)}
+        options={[
+          ['', 'Любой'],
+          ['true', 'С каналом'],
+          ['false', 'Канал не указан'],
+        ]}
+        onChange={(value) => set({ ...f, hasChannel: value === '' ? undefined : value === 'true' })}
+      />
+      <FilterSelect
+        label="Заполненность"
+        value={String(f.minCompleteness || 0)}
+        options={[0, 1, 2, 3, 4, 5].map((n) => [
+          String(n),
+          n === 0 ? 'Любая' : n === 5 ? '5 из 5' : 'От ' + n + ' из 5',
+        ])}
+        onChange={(value) => set({ ...f, minCompleteness: Number(value) })}
+      />
       <div className="actions">
-        <button type="button" className="secondary" onClick={() => apply({})}>
+        <Button variant="secondary" type="button" className="secondary" onPress={() => apply({})}>
           Сбросить
-        </button>
-        <button className="primary">Показать · {count(f)}</button>
+        </Button>
+        <Button type="submit" variant="primary" className="primary">
+          Показать · {count(f)}
+        </Button>
       </div>
-    </form>
+    </Form>
   )
 }
 
-export function Editor({ contact, save }: { contact: Contact; save: (c: Contact) => Promise<void> }) {
+export function Editor({
+  contact,
+  save,
+}: {
+  contact: Contact
+  save: (c: Contact, logo?: LogoChange) => Promise<void>
+}) {
   const [c, set] = useState(contact)
+  const [logo, setLogo] = useState<LogoChange>()
+  const [readingLogo, setReadingLogo] = useState(false)
   const [confs, setConfs] = useState(contact.conferences.join(', '))
   const [err, error] = useState(''),
     [busy, wait] = useState(false)
@@ -209,6 +241,7 @@ export function Editor({ contact, save }: { contact: Contact; save: (c: Contact)
     set(next)
   }
   async function submit() {
+    if (busy || readingLogo) return
     let channel = c.channel.trim().replace(/^https?:\/\/t\.me\//i, '@')
     if (!c.name.trim()) return error('Введите имя.')
     if (c.telegram.trim() && !handle(c.telegram)) return error('Проверьте имя пользователя Telegram.')
@@ -216,18 +249,21 @@ export function Editor({ contact, save }: { contact: Contact; save: (c: Contact)
       return error('Укажите @канал или его название.')
     wait(true)
     try {
-      await save({
-        ...c,
-        name: c.name.trim(),
-        telegram: handle(c.telegram),
-        role: c.role.trim(),
-        company: c.company.trim(),
-        bio: c.bio.trim(),
-        channel,
-        conferences:
-          confs === contact.conferences.join(', ') ? contact.conferences : uniq(confs.split(',')),
-        updatedAt: clock(),
-      })
+      await save(
+        {
+          ...c,
+          name: c.name.trim(),
+          telegram: handle(c.telegram),
+          role: c.role.trim(),
+          company: c.company.trim(),
+          bio: c.bio.trim(),
+          channel,
+          conferences:
+            confs === contact.conferences.join(', ') ? contact.conferences : uniq(confs.split(',')),
+          updatedAt: clock(),
+        },
+        logo,
+      )
     } catch (e) {
       error(String(e))
     } finally {
@@ -235,77 +271,79 @@ export function Editor({ contact, save }: { contact: Contact; save: (c: Contact)
     }
   }
   return (
-    <form
-      className="stack"
+    <Form
+      className="stack contact-editor"
       onSubmit={(e) => {
         e.preventDefault()
         void submit()
       }}
     >
-      <label>
+      <Label>
         Имя
-        <input
+        <Input
           autoFocus
           required
           maxLength={150}
           value={c.name}
           onChange={(e) => edit('name', e.target.value)}
         />
-      </label>
-      <label>
+      </Label>
+      <Label>
         Telegram
-        <input
+        <Input
           placeholder="@username"
           maxLength={33}
           value={c.telegram}
           onChange={(e) => edit('telegram', e.target.value)}
         />
-      </label>
-      <label>
+      </Label>
+      <Label>
         Описание
-        <textarea
+        <TextArea
           rows={3}
           maxLength={4000}
           value={c.bio}
           onChange={(e) => edit('bio', e.target.value)}
         />
-      </label>
+      </Label>
       <div className="pair">
-        <label>
+        <Label>
           Должность
-          <input maxLength={180} value={c.role} onChange={(e) => edit('role', e.target.value)} />
-        </label>
-        <label>
+          <Input maxLength={180} value={c.role} onChange={(e) => edit('role', e.target.value)} />
+        </Label>
+        <Label>
           Компания
-          <input maxLength={180} value={c.company} onChange={(e) => edit('company', e.target.value)} />
-        </label>
+          <Input maxLength={180} value={c.company} onChange={(e) => edit('company', e.target.value)} />
+        </Label>
       </div>
-      <label>
+      <LogoField
+        company={c.company}
+        value={logo}
+        onChange={setLogo}
+        onBusy={setReadingLogo}
+        demo={c.id.startsWith('demo-')}
+      />
+      <Label>
         Личный канал
-        <input
+        <Input
           maxLength={180}
           value={c.channel}
           placeholder="@channel"
           onChange={(e) => edit('channel', e.target.value)}
         />
-      </label>
-      <label>
+      </Label>
+      <Label>
         Конференции
-        <input value={confs} placeholder="Через запятую" onChange={(e) => setConfs(e.target.value)} />
-      </label>
-      <label className="check">
-        <input
-          type="checkbox"
-          checked={c.exportable}
-          onChange={(e) => set({ ...c, exportable: e.target.checked })}
-        />
+        <Input value={confs} placeholder="Через запятую" onChange={(e) => setConfs(e.target.value)} />
+      </Label>
+      <CheckField isSelected={c.exportable} onChange={(selected) => set({ ...c, exportable: selected })}>
         Разрешаю выгрузку этой карточки в JSON
-      </label>
+      </CheckField>
       {err && <p className="error">{err}</p>}
-      <button disabled={busy} className="primary">
+      <Button type="submit" variant="primary" isDisabled={busy || readingLogo} className="primary">
         Сохранить
-      </button>
-    </form>
+      </Button>
+    </Form>
   )
 }
 
@@ -337,7 +375,9 @@ export function ProfilePane({
     <div className="stack">
       <div className="person">
         <Portrait c={c} big />
-        <h2>{c.name}</h2>
+        <h2>
+          <ContactName c={c} />
+        </h2>
         <span className="muted">{[c.role, c.company].filter(Boolean).join(' · ')}</span>
         {c.telegram && <Jump demo={demo} value={c.telegram} />}
       </div>
@@ -368,10 +408,10 @@ export function ProfilePane({
           <strong>{c.conferences.join(' · ')}</strong>
         </div>
       )}
-      <button className="datum" onClick={() => toggle(!explain)} aria-expanded={explain}>
+      <Button variant="ghost" className="datum" onPress={() => toggle(!explain)} aria-expanded={explain}>
         <span>Заполненность</span>
         <Battery c={c} detail />
-      </button>
+      </Button>
       {explain && (
         <p className="muted">
           {missing.length ? 'Не заполнены поля — ' + missing.join(', ') : 'Все пять полей заполнены.'}
@@ -387,19 +427,21 @@ export function ProfilePane({
       <div className="actions">
         {saved ? (
           <>
-            <button
+            <Button
+              variant="ghost"
+              isIconOnly
               className="icon danger"
-              onClick={remove}
-              title="Удалить контакт"
+              onPress={remove}
               aria-label="Удалить контакт"
             >
               <Trash2 size={18} />
-            </button>
+            </Button>
             {c.tgId && (
-              <button
+              <Button
+                variant="secondary"
                 className="secondary"
-                disabled={busy}
-                onClick={async () => {
+                isDisabled={busy}
+                onPress={async () => {
                   wait(true)
                   try {
                     await refresh()
@@ -410,18 +452,18 @@ export function ProfilePane({
               >
                 <RefreshCw size={16} />
                 Обновить
-              </button>
+              </Button>
             )}
-            <button className="primary" onClick={edit}>
+            <Button variant="primary" className="primary" onPress={edit}>
               <Pencil size={15} />
               Изменить
-            </button>
+            </Button>
           </>
         ) : (
-          <button className="primary" onClick={save}>
+          <Button variant="primary" className="primary" onPress={save}>
             <Check size={17} />
             Сохранить
-          </button>
+          </Button>
         )}
       </div>
     </div>
@@ -447,7 +489,7 @@ export function PasswordForm({
     }
   }
   return (
-    <form
+    <Form
       className="stack"
       onSubmit={(e) => {
         e.preventDefault()
@@ -456,20 +498,20 @@ export function PasswordForm({
       }}
     >
       {enabled && (
-        <label>
+        <Label>
           Текущий пароль
-          <input
+          <Input
             type="password"
             autoComplete="current-password"
             value={old}
             required
             onChange={(e) => oldSet(e.target.value)}
           />
-        </label>
+        </Label>
       )}
-      <label>
+      <Label>
         Новый пароль
-        <input
+        <Input
           type="password"
           autoComplete="new-password"
           value={next}
@@ -478,29 +520,29 @@ export function PasswordForm({
           placeholder="Минимум 8 символов"
           onChange={(e) => change(e.target.value)}
         />
-      </label>
-      <label>
+      </Label>
+      <Label>
         Ещё раз
-        <input
+        <Input
           type="password"
           autoComplete="new-password"
           value={again}
           required
           onChange={(e) => repeat(e.target.value)}
         />
-      </label>
+      </Label>
       <p className="muted">Пароль для входа в Contact на этом компьютере. Сброса по почте нет.</p>
       {error && <p className="error">{error}</p>}
-      <button className="primary">
+      <Button type="submit" variant="primary" className="primary">
         <LockKeyhole size={16} />
         Сохранить пароль
-      </button>
+      </Button>
       {enabled && (
-        <button type="button" className="link danger" onClick={() => void update('')}>
+        <Button variant="ghost" type="button" className="link danger" onPress={() => void update('')}>
           Отключить пароль
-        </button>
+        </Button>
       )}
-    </form>
+    </Form>
   )
 }
 export function Option({
@@ -515,14 +557,14 @@ export function Option({
   click: () => void
 }) {
   return (
-    <button className="option" onClick={click}>
+    <Button className="option h-auto whitespace-normal" variant="ghost" fullWidth onPress={click}>
       {icon}
       <span>
         {title}
         {sub && <small>{sub}</small>}
       </span>
       <ChevronRight size={16} />
-    </button>
+    </Button>
   )
 }
 export function filterText(f: Filters) {

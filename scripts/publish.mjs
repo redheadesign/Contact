@@ -35,9 +35,20 @@ function prepare(id, publish) {
   const sha = text('git', ['rev-parse', 'HEAD'])
   const tag = 'v' + version
   validateRun(get('actions/runs/' + id), sha, version)
+  if (publish) {
+    const releases = JSON.parse(
+      gh('api', '--paginate', '--slurp', 'repos/' + repo + '/releases?per_page=100'),
+    ).flat()
+    assert.ok(
+      !releases.some((r) => r.tag_name === tag && r.draft),
+      'Existing draft for ' + tag + '. Follow the draft publication steps in docs/RELEASE.md.',
+    )
+  }
   const ref = get('commits/' + encodeURIComponent(sha))
   assert.equal(ref.sha, sha)
-  const files = get('actions/runs/' + id + '/artifacts').artifacts
+  const files = get('actions/runs/' + id + '/artifacts').artifacts.filter((a) =>
+    a.name.startsWith('contact-'),
+  )
   assert.deepEqual(files.map((a) => a.name).sort(), targets.map((t) => 'contact-' + t).sort())
   for (const a of files) {
     assert.ok(!a.expired && a.size_in_bytes > 0 && a.size_in_bytes <= 160 << 20)

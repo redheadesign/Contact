@@ -1,3 +1,4 @@
+import { Form, Label, Input, Button } from '@heroui/react'
 import { createRoot } from 'react-dom/client'
 import { useEffect, useState } from 'react'
 import { invoke, isTauri } from '@tauri-apps/api/core'
@@ -14,6 +15,7 @@ type Start = {
   executable: string
   locked: boolean
   updates?: UpdatesInfo
+  telegramConfigured?: boolean
 }
 function App() {
   const [boot, set] = useState<Start>(),
@@ -41,7 +43,7 @@ function App() {
   if (!boot || boot.locked)
     return (
       <main className="center">
-        <form
+        <Form
           className="stack connect"
           onSubmit={(e) => {
             e.preventDefault()
@@ -51,22 +53,22 @@ function App() {
           <LockKeyhole size={27} />
           <h1>Contact</h1>
           {boot?.locked && (
-            <label>
+            <Label>
               Пароль
-              <input
+              <Input
                 autoFocus
                 type="password"
                 autoComplete="current-password"
                 value={password}
                 onChange={(e) => pass(e.target.value)}
               />
-            </label>
+            </Label>
           )}
           {err && <p className="error">{err}</p>}
-          <button disabled={busy} className="primary">
+          <Button type="submit" variant="primary" isDisabled={busy} className="primary">
             {busy ? 'Открываем…' : boot ? 'Открыть' : 'Повторить'}
-          </button>
-        </form>
+          </Button>
+        </Form>
       </main>
     )
   return (
@@ -75,6 +77,7 @@ function App() {
       protected={boot.protected}
       executable={boot.executable}
       updates={boot.updates}
+      telegramConfigured={boot.telegramConfigured}
       lock={() => set({ ...boot, data: null, locked: true })}
     />
   )

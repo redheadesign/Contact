@@ -1,14 +1,16 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from 'react'
 import { invoke } from '@tauri-apps/api/core'
+import { Button, Form, Input, Label, Spinner } from '@heroui/react'
 import { QRCodeSVG } from 'qrcode.react'
 import { ArrowUpRight, LockKeyhole, QrCode } from 'lucide-react'
-import type { Data } from './model'
+import { tg, reason } from './api'
+import { readTelegramPair } from './telegramSetup'
 
 type Props = {
-  data: Data
-  save: (next: Data, backup?: boolean) => Promise<void>
+  configured: boolean
+  configure: (value: boolean) => void
   ready: (value: boolean) => void
-  notify: (s: string) => void
+  notify: (message: string) => void
 }
 type Session = {
   state: 'idle' | 'loading' | 'qr' | 'password' | 'ready' | 'closing'
@@ -16,182 +18,196 @@ type Session = {
   hint?: string
 }
 
-export function Telegram({ data, save, ready, notify }: Props) {
-  const [apiId, setId] = useState(data.api?.apiId.toString() ?? '')
-  const [apiHash, setHash] = useState(data.api?.apiHash ?? '')
+export function Telegram({ configured, configure, ready, notify }: Props) {
+  const [apiId, setId] = useState('')
+  const [apiHash, setHash] = useState('')
   const [password, setPassword] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [session, setSession] = useState<Session>({ state: data.api ? 'loading' : 'idle' })
-  const latest = useRef({ data, save, ready, notify })
-  latest.current = { data, save, ready, notify }
-  const generation = useRef(0)
+  const [busy, wait] = useState(false)
+  const [error, fail] = useState('')
+  const [reset, confirmReset] = useState(false)
+  const [session, setSession] = useState<Session>({ state: configured ? 'loading' : 'idle' })
   const timer = useRef<number | undefined>(undefined)
-  const api = useRef(data.api)
+  const generation = useRef(0)
+  const active = useRef(false)
 
-  function cancelPolling() {
+  function cancel() {
     window.clearTimeout(timer.current)
     return ++generation.current
   }
-
-  async function request(op: 'start' | 'status' | 'password' | 'close', args: object = {}) {
-    const current = cancelPolling()
-    if (op !== 'status') setBusy(true)
-    setError('')
+  async function request(op: 'start' | 'password' | 'status' | 'configure' | 'reset') {
+    const current = cancel()
+    if (op !== 'status') wait(true)
+    fail('')
     try {
-      const state = await invoke<Session>('telegram', { op, args })
-      if (current !== generation.current) return
-      if (op === 'close') {
+      if (op === 'reset') {
+        await invoke('telegram_forget')
+        configure(false)
+        if (current !== generation.current) return
+        setPassword('')
+        confirmReset(false)
         setSession({ state: 'idle' })
         return
       }
+      if (op === 'configure') {
+        await invoke('telegram_configure', { apiId: Number(apiId), apiHash: apiHash.trim() })
+        configure(true)
+        setHash('')
+        setId('')
+        if (current !== generation.current) return
+      }
+      if (op === 'start' || op === 'configure') setSession({ state: 'loading' })
+      const args = op === 'password' ? { password } : {}
+      if (op === 'password') setPassword('')
+      const state = await tg<Session>(op === 'configure' ? 'start' : op, args)
+      if (current !== generation.current) return
       if (state.state === 'ready') {
-        const credentials = api.current
-        const prev = latest.current.data
-        if (
-          credentials &&
-          (prev.api?.apiId !== credentials.apiId || prev.api.apiHash !== credentials.apiHash)
-        ) {
-          try {
-            await latest.current.save({ ...prev, api: credentials })
-          } catch {
-            if (current === generation.current)
-              latest.current.notify(
-                'Telegram подключён, но ключи не сохранены. При следующем входе введите их ещё раз.',
-              )
-          }
-        }
-        if (current === generation.current) latest.current.ready(true)
+        active.current = true
+        ready(true)
         return
       }
       if (state.state === 'idle') {
-        setError('Сессия завершена. Подключите Telegram ещё раз.')
+        fail('Сессия завершена. Войдите ещё раз.')
       } else if (state.state !== 'password') {
         timer.current = window.setTimeout(() => void request('status'), 1000)
       }
       setSession(state)
-    } catch (reason) {
+    } catch (e) {
       if (current !== generation.current) return
-      setError(
-        typeof reason === 'string' ? reason : 'Не удалось подключиться к Telegram. Попробуйте ещё раз.',
-      )
-      if (op !== 'password') setSession({ state: 'idle' })
+      fail(reason(e))
+      if (op !== 'password' && op !== 'reset') setSession({ state: 'idle' })
     } finally {
-      if (current === generation.current) setBusy(false)
+      if (current === generation.current) wait(false)
     }
   }
 
   useEffect(() => {
-    // Defer one tick to avoid duplicate client starts when React remounts in development.
-    const stored = api.current
-    if (stored) timer.current = window.setTimeout(() => void request('start', stored), 0)
+    if (configured) timer.current = window.setTimeout(() => void request('start'), 0)
     return () => {
-      cancelPolling()
+      cancel()
+      if (!active.current) void tg('close').catch(() => {})
     }
   }, [])
 
+  function paste(e: ClipboardEvent<HTMLInputElement>) {
+    const raw = e.clipboardData.getData('text')
+    const pair = readTelegramPair(raw)
+    if (pair) {
+      e.preventDefault()
+      setId(String(pair.apiId))
+      setHash(pair.apiHash)
+      fail('')
+    } else if (raw.trim().includes('\n') || raw.length > 64) {
+      e.preventDefault()
+      fail('Скопируйте две строки с API ID и API Hash.')
+    }
+  }
   function submit(e: FormEvent) {
     e.preventDefault()
-    if (busy) return
-    if (session.state === 'password') {
-      if (!password) return
-      void request('password', { password })
-      setPassword('')
-    } else if (session.state === 'idle') {
-      if (!/^[1-9]\d{0,9}$/.test(apiId.trim()) || Number(apiId) > 2147483647) {
-        setError('API ID должен быть положительным числом.')
-        return
-      }
-      if (!/^[\da-f]{32}$/i.test(apiHash.trim())) {
-        setError('API Hash состоит из 32 символов. Скопируйте его целиком.')
-        return
-      }
-      api.current = { apiId: Number(apiId), apiHash: apiHash.trim() }
-      setSession({ state: 'loading' })
-      void request('start', api.current)
-    }
+    if (busy || reset) return
+    if (!configured) {
+      if (!/^[1-9]\d{0,9}$/.test(apiId.trim()) || Number(apiId) > 2147483647)
+        return fail('Проверьте API ID.')
+      if (!/^[a-f\d]{32}$/i.test(apiHash.trim())) return fail('API Hash состоит из 32 символов.')
+      void request('configure')
+    } else if (session.state === 'password' && password) void request('password')
+    else if (session.state === 'idle') void request('start')
   }
 
   return (
-    <form
-      className="connect stack"
-      onSubmit={submit}
-      autoComplete="off"
-      style={{ width: 380, maxWidth: '100%', marginInline: 'auto' }}
-    >
-      {session.state === 'idle' ? (
+    <Form className="connect stack telegram-login" onSubmit={submit} autoComplete="off">
+      {reset ? (
+        <>
+          <h2>Сбросить параметры?</h2>
+          <p className="muted">
+            Для подключения понадобятся ключи приложения. Действующие сеансы завершаются в Telegram →
+            Устройства.
+          </p>
+          <Button className="primary red" isDisabled={busy} onPress={() => void request('reset')}>
+            Сбросить параметры
+          </Button>
+          <Button
+            variant="ghost"
+            className="link"
+            isDisabled={busy}
+            onPress={() => {
+              confirmReset(false)
+              void request('start')
+            }}
+          >
+            Отмена
+          </Button>
+        </>
+      ) : !configured ? (
         <>
           <h2>Подключить Telegram</h2>
           <p className="muted">
-            Создайте приложение в разделе API development tools. Ключи сохранятся на этом компьютере
-            после входа.
+            Настройка один раз на этом компьютере. Скопируйте обе строки с ключами и вставьте в любое
+            поле.
           </p>
-          <button
-            type="button"
+          <Button
+            variant="ghost"
             className="link"
-            style={{ alignSelf: 'flex-start' }}
-            onClick={() =>
+            onPress={() =>
               void invoke('link', { target: 'api' }).catch(() =>
                 notify('Откройте my.telegram.org в браузере.'),
               )
             }
           >
-            Получить ключи на my.telegram.org <ArrowUpRight size={14} aria-hidden />
-          </button>
-          <label>
+            Открыть my.telegram.org <ArrowUpRight size={14} />
+          </Button>
+          <Label>
             API ID
-            <input
-              value={apiId}
-              onChange={(e) => setId(e.target.value)}
+            <Input
               inputMode="numeric"
-              placeholder="Числовой идентификатор"
               autoComplete="off"
               disabled={busy}
               required
+              value={apiId}
+              onPaste={paste}
+              onChange={(e) => setId(e.target.value.replace(/\D/g, '').slice(0, 10))}
+              placeholder="Номер приложения"
             />
-          </label>
-          <label>
+          </Label>
+          <Label>
             API Hash
-            <input
+            <Input
               type="password"
-              value={apiHash}
-              onChange={(e) => setHash(e.target.value)}
-              placeholder="32 символа"
               autoComplete="off"
               spellCheck={false}
               disabled={busy}
               required
+              value={apiHash}
+              onPaste={paste}
+              onChange={(e) => setHash(e.target.value.trim())}
+              placeholder="32 символа"
             />
-          </label>
-          <button className="primary" type="submit" disabled={busy}>
-            <QrCode size={16} aria-hidden /> Показать QR-код
-          </button>
+          </Label>
+          <Button className="primary" type="submit" isDisabled={busy}>
+            <QrCode size={16} />
+            Показать QR-код
+          </Button>
         </>
       ) : session.state === 'password' ? (
         <>
           <h2>Облачный пароль</h2>
           <p className="muted">В Telegram включена двухэтапная проверка.</p>
-          <label>
+          <Label>
             Пароль Telegram
-            <input
-              type="password"
-              autoComplete="off"
-              value={password}
+            <Input
               autoFocus
               required
+              autoComplete="off"
+              type="password"
+              value={password}
               disabled={busy}
               onChange={(e) => setPassword(e.target.value)}
             />
-          </label>
-          {session.hint && (
-            <p className="muted" style={{ overflowWrap: 'anywhere' }}>
-              Подсказка — {session.hint}
-            </p>
-          )}
-          <button type="submit" className="primary" disabled={busy || !password}>
-            <LockKeyhole size={16} aria-hidden />
+          </Label>
+          {session.hint && <p className="muted">Подсказка — {session.hint}</p>}
+          <Button className="primary" type="submit" isDisabled={busy || !password}>
+            <LockKeyhole size={16} />
             {busy ? 'Проверяем…' : 'Войти'}
-          </button>
+          </Button>
         </>
       ) : (
         <>
@@ -200,21 +216,26 @@ export function Telegram({ data, save, ready, notify }: Props) {
             <>
               <QRCodeSVG
                 value={session.link}
-                size={208}
+                size={222}
                 marginSize={4}
                 level="M"
                 title="QR-код для входа в Telegram"
-                style={{ marginInline: 'auto', borderRadius: 12, maxWidth: '100%', height: 'auto' }}
+                style={{ marginInline: 'auto', borderRadius: 14, maxWidth: '100%', height: 'auto' }}
               />
               <p className="muted">
-                На телефоне откройте Telegram → Настройки → Устройства → Подключить устройство.
-                Отсканируйте код.
+                На телефоне откройте Telegram → Настройки → Устройства → Подключить устройство и
+                отсканируйте код.
               </p>
             </>
+          ) : session.state === 'idle' ? (
+            <Button type="submit" className="primary" isDisabled={busy}>
+              Показать QR-код
+            </Button>
           ) : (
-            <p className="muted" role="status">
-              {session.state === 'closing' ? 'Завершаем сеанс…' : 'Подключаемся…'}
-            </p>
+            <div className="login-progress" role="status">
+              <Spinner size="sm" />
+              Подключаемся…
+            </div>
           )}
         </>
       )}
@@ -223,19 +244,21 @@ export function Telegram({ data, save, ready, notify }: Props) {
           {error}
         </p>
       )}
-      {session.state !== 'idle' && (
-        <button
-          className="secondary"
-          type="button"
-          disabled={busy}
-          onClick={() => {
+      {configured && !reset && !busy && session.state !== 'loading' && (
+        <Button
+          variant="ghost"
+          className="link quiet"
+          onPress={() => {
+            cancel()
             setPassword('')
-            void request('close')
+            fail('')
+            setSession({ state: 'idle' })
+            confirmReset(true)
           }}
         >
-          Назад
-        </button>
+          Изменить параметры приложения
+        </Button>
       )}
-    </form>
+    </Form>
   )
 }

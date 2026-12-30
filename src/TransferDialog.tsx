@@ -1,6 +1,9 @@
+import { Button, Form, Label, Input, Disclosure } from '@heroui/react'
+import { CheckField } from './Kit'
 import { invoke } from '@tauri-apps/api/core'
 import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { fields, keyFor, type Contact, type Data } from './model'
+import { ContactName } from './parts'
 import { combine, validateTransfer } from './transfer'
 
 interface Props {
@@ -28,23 +31,33 @@ function ContactList({
   const [limit, setLimit] = useState(20)
   if (!cards.length) return null
   return (
-    <details>
-      <summary style={{ cursor: 'pointer', fontWeight: 500 }}>
-        {title} · {cards.length}
-      </summary>
-      <div style={{ maxHeight: 208, overflow: 'auto', overflowWrap: 'anywhere' }}>
-        {cards.slice(0, limit).map((c) => (
-          <div key={c.id} style={{ padding: '8px 0' }}>
-            {render(c)}
-          </div>
-        ))}
-        {limit < cards.length && (
-          <button type="button" className="link" onClick={() => setLimit((n) => n + 20)}>
-            Показать ещё
-          </button>
-        )}
-      </div>
-    </details>
+    <Disclosure>
+      <Disclosure.Heading>
+        <Disclosure.Trigger>
+          {title} · {cards.length}
+          <Disclosure.Indicator />
+        </Disclosure.Trigger>
+      </Disclosure.Heading>
+      <Disclosure.Content>
+        <div style={{ maxHeight: 208, overflow: 'auto', overflowWrap: 'anywhere' }}>
+          {cards.slice(0, limit).map((c) => (
+            <div key={c.id} style={{ padding: '8px 0' }}>
+              {render(c)}
+            </div>
+          ))}
+          {limit < cards.length && (
+            <Button
+              variant="ghost"
+              type="button"
+              className="link"
+              onPress={() => setLimit((n) => n + 20)}
+            >
+              Показать ещё
+            </Button>
+          )}
+        </div>
+      </Disclosure.Content>
+    </Disclosure>
   )
 }
 
@@ -153,15 +166,15 @@ export function TransferDialog({ data, save, close, notify, mode }: Props) {
 
   if (!preview)
     return (
-      <form className="stack" onSubmit={selectFile} noValidate>
+      <Form className="stack" onSubmit={selectFile} validationBehavior="aria">
         <p className="muted">
           {importing
             ? 'Перед импортом вы увидите изменения.'
             : 'В файле будут только контакты. Сохраните пароль отдельно.'}
         </p>
-        <label>
+        <Label>
           Пароль файла
-          <input
+          <Input
             type="password"
             name="password"
             required
@@ -171,44 +184,45 @@ export function TransferDialog({ data, save, close, notify, mode }: Props) {
             autoComplete={importing ? 'current-password' : 'new-password'}
             placeholder="От 12 символов"
           />
-        </label>
+        </Label>
         {!importing && (
-          <label>
+          <Label>
             Повторите пароль
-            <input type="password" name="repeat" required autoComplete="new-password" disabled={busy} />
-          </label>
+            <Input type="password" name="repeat" required autoComplete="new-password" disabled={busy} />
+          </Label>
         )}
         {error && <p role="alert">{error}</p>}
-        <button className="primary" type="submit" disabled={busy}>
+        <Button variant="primary" className="primary" type="submit" isDisabled={busy}>
           {busy ? 'Подождите…' : importing ? 'Выбрать файл' : 'Выбрать место сохранения'}
-        </button>
-      </form>
+        </Button>
+      </Form>
     )
 
   const { result, missing } = preview
   const noChanges = !replacing && result && !result.added && !result.changed
   return (
-    <form className="stack" onSubmit={apply}>
+    <Form className="stack" onSubmit={apply}>
       <div
         role="group"
         aria-label="Способ импорта"
         style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}
       >
         {(['merge', 'replace'] as const).map((method) => (
-          <button
+          <Button
+            variant="ghost"
             key={method}
             type="button"
             aria-pressed={choice === method}
             className={choice === method ? 'primary' : 'secondary'}
-            disabled={busy}
-            onClick={() => {
+            isDisabled={busy}
+            onPress={() => {
               setChoice(method)
               setConfirmed(false)
               setError('')
             }}
           >
             {method === 'merge' ? 'Объединить' : 'Заменить'}
-          </button>
+          </Button>
         ))}
       </div>
       {result && (
@@ -237,22 +251,24 @@ export function TransferDialog({ data, save, close, notify, mode }: Props) {
             cards={result.restorable}
             render={(c) =>
               replacing ? (
-                c.name
+                <ContactName c={c} />
               ) : (
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={restore.includes(c.id)}
-                    disabled={busy}
-                    onChange={() => setRestore((ids) => toggle(ids, c.id))}
-                  />
-                  {c.name}
-                </label>
+                <CheckField
+                  isSelected={restore.includes(c.id)}
+                  isDisabled={busy}
+                  onChange={() => setRestore((ids) => toggle(ids, c.id))}
+                >
+                  <ContactName c={c} />
+                </CheckField>
               )
             }
           />
           {replacing && (
-            <ContactList title="Исчезнут с устройства" cards={missing} render={(c) => c.name} />
+            <ContactList
+              title="Исчезнут с устройства"
+              cards={missing}
+              render={(c) => <ContactName c={c} />}
+            />
           )}
           <ContactList
             title={replacing ? 'Различия' : 'Выбрать версию из файла'}
@@ -262,17 +278,17 @@ export function TransferDialog({ data, save, close, notify, mode }: Props) {
               return (
                 <>
                   {replacing ? (
-                    <strong>{here.name}</strong>
+                    <strong>
+                      <ContactName c={here} />
+                    </strong>
                   ) : (
-                    <label className="check">
-                      <input
-                        type="checkbox"
-                        checked={preferIncoming.includes(c.id)}
-                        disabled={busy}
-                        onChange={() => setPreferIncoming((ids) => toggle(ids, c.id))}
-                      />
-                      {here.name}
-                    </label>
+                    <CheckField
+                      isSelected={preferIncoming.includes(c.id)}
+                      isDisabled={busy}
+                      onChange={() => setPreferIncoming((ids) => toggle(ids, c.id))}
+                    >
+                      <ContactName c={here} />
+                    </CheckField>
                   )}
                   <Differences here={here} file={c} />
                 </>
@@ -280,29 +296,32 @@ export function TransferDialog({ data, save, close, notify, mode }: Props) {
             }}
           />
           {replacing && (
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={confirmed}
-                disabled={busy}
-                onChange={(e) => setConfirmed(e.target.checked)}
-              />
+            <CheckField
+              isSelected={confirmed}
+              isDisabled={busy}
+              onChange={(selected) => setConfirmed(selected)}
+            >
               Подтверждаю полную замену
-            </label>
+            </CheckField>
           )}
         </>
       )}
       {(preview.error || error) && <p role="alert">{preview.error || error}</p>}
-      <button className="primary" type="submit" disabled={busy || !result || (replacing && !confirmed)}>
+      <Button
+        variant="primary"
+        className="primary"
+        type="submit"
+        isDisabled={busy || !result || (replacing && !confirmed)}
+      >
         {busy
           ? 'Сохраняем…'
           : noChanges
             ? 'Готово без изменений'
             : (replacing ? 'Заменить картотеку' : 'Объединить') + ' · ' + (result?.contacts.length ?? 0)}
-      </button>
-      <button className="link" type="button" onClick={close} disabled={busy}>
+      </Button>
+      <Button variant="ghost" className="link" type="button" onPress={close} isDisabled={busy}>
         Отмена
-      </button>
-    </form>
+      </Button>
+    </Form>
   )
 }

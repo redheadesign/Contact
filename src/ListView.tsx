@@ -1,5 +1,37 @@
 import type { ReactNode } from 'react'
-import { GridList, GridListItem, type Key } from 'react-aria-components'
+import type { Key } from 'react-aria-components'
+import { ListBox, ToggleButton, ToggleButtonGroup } from '@heroui/react'
+export { EmptyState } from '@heroui/react'
+export function Navbar({ children }: Slot) {
+  return <nav>{children}</nav>
+}
+function Switch({
+  selectedKey,
+  onSelectionChange,
+  children,
+  ...rest
+}: Slot & {
+  'aria-label': string
+  className: string
+  selectedKey: string
+  onSelectionChange: (k: Key) => void
+  isDisabled?: boolean
+}) {
+  return (
+    <ToggleButtonGroup
+      {...rest}
+      selectedKeys={[selectedKey]}
+      disallowEmptySelection
+      selectionMode="single"
+      onSelectionChange={(keys) => {
+        if (keys.size) onSelectionChange([...keys][0])
+      }}
+    >
+      {children}
+    </ToggleButtonGroup>
+  )
+}
+export const Segment = Object.assign(Switch, { Item: ToggleButton })
 
 type Slot = { children: ReactNode }
 type List = Slot & {
@@ -10,17 +42,17 @@ type List = Slot & {
 
 function Root({ children, onAction, 'aria-label': label }: List) {
   return (
-    <GridList aria-label={label} onAction={onAction} className="list-view">
+    <ListBox aria-label={label} onAction={onAction} className="list-view">
       {children}
-    </GridList>
+    </ListBox>
   )
 }
 
 function Item({ id, textValue, children }: Slot & { id: string; textValue: string }) {
   return (
-    <GridListItem className="list-view__item" id={id} textValue={textValue}>
+    <ListBox.Item className="list-view__item" id={id} textValue={textValue}>
       {children}
-    </GridListItem>
+    </ListBox.Item>
   )
 }
 

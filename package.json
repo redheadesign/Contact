@@ -1,6 +1,6 @@
 {
   "name": "contact-desktop",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -13,28 +13,31 @@
     "tdlib": "node scripts/tdlib.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "^5.2.0",
     "@heroui/react": "3.2.1",
     "@heroui/styles": "3.2.1",
+    "@tauri-apps/api": "^2.9.0",
+    "lucide-react": "^0.562.0",
+    "motion": "12.43.0",
+    "qrcode.react": "^4.2.0",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0",
     "react-aria-components": "^1.18.0",
+    "react-dom": "^19.2.0",
+    "react-resizable-panels": "4.28.2",
+    "simple-icons": "16.42.0",
     "tailwind-merge": "^3.4.0",
     "tailwind-variants": "^3.2.0",
-    "tailwindcss": "^4.1.0",
-    "lucide-react": "^0.562.0",
-    "qrcode.react": "^4.2.0",
-    "@tauri-apps/api": "^2.9.0",
-    "@fontsource-variable/inter": "^5.2.0"
+    "tailwindcss": "^4.1.0"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "^4.1.0",
     "@tauri-apps/cli": "^2.10.0",
-    "vite": "^7.3.0",
-    "vitest": "^4.0.0",
-    "typescript": "^5.9.3",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^5.1.1",
-    "@tailwindcss/vite": "^4.1.0",
-    "playwright": "^1.57.0"
+    "playwright": "^1.57.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.0",
+    "vitest": "^4.0.0"
   }
 }

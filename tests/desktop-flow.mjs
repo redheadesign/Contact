@@ -30,6 +30,9 @@ function installBridge() {
     failures: [],
     pending: null,
     connected: false,
+    configured: false,
+    setups: 0,
+    logins: 0,
     profiles: 0,
     searches: [],
     updateChecks: 0,
@@ -43,8 +46,13 @@ function installBridge() {
   function telegram({ op, args }) {
     switch (op) {
       case 'start':
-        if (args.apiId !== 42 || args.apiHash !== '0'.repeat(32)) return invalid('mock credentials')
+        if (!state.configured || Object.keys(args).length) return invalid('exposed credentials')
+        state.logins++
         return { state: 'qr', link: 'https://example.invalid/mock-qr' }
+      case 'logout':
+      case 'close':
+        state.connected = false
+        return { state: 'idle' }
       case 'status':
         return { state: state.connected ? 'ready' : 'password' }
       case 'password':
@@ -87,6 +95,7 @@ function installBridge() {
             locked: false,
             data: structuredClone(state.data),
             protected: true,
+            telegramConfigured: state.configured,
             executable: 'fixture.exe',
             updates: { version: '0.2.0', automatic: location.hash === '#manual' ? false : state.auto },
           }
@@ -98,7 +107,17 @@ function installBridge() {
         case 'update_install':
           state.installs.push(args.version)
           throw new Error('Проверка подписи не пройдена')
+        case 'telegram_configure':
+          if (args.apiId !== 42 || args.apiHash !== '0'.repeat(32)) return invalid('mock credentials')
+          state.configured = true
+          state.setups++
+          return
+        case 'telegram_forget':
+          state.configured = false
+          return
         case 'store_save':
+          if ('api' in args.data || JSON.stringify(args.data).includes('0'.repeat(32)))
+            return invalid('credentials in UI data')
           state.data = args.data
           return null
         case 'telegram':
@@ -135,8 +154,8 @@ async function exercise(page) {
     const confirm = pane.getByRole('button', { name: 'Сохранить', exact: true })
     await pane.waitFor()
     assert.ok(await confirm.isDisabled())
-    await pane.getByLabel(/разрешение сохранить/).check()
-    if (allowExport) await pane.getByLabel(/выгрузка в JSON/).check()
+    await pane.getByText(/разрешение сохранить/).click()
+    if (allowExport) await pane.getByText(/выгрузка в JSON/).click()
     await confirm.click()
     await closed()
   }
@@ -150,22 +169,31 @@ async function exercise(page) {
   assert.equal(await button('Доступно обновление').count(), 0)
   assert.deepEqual(await page.evaluate(() => window.fixture.installs), [])
   await click('Настройки')
-  await dialog('Настройки').getByRole('button', { name: /^Обновления/ }).click()
-  await page.getByLabel('Проверять обновления автоматически').uncheck()
+  await dialog('Настройки')
+    .getByRole('button', { name: /^Обновления/ })
+    .click()
+  await page.getByText('Проверять обновления автоматически', { exact: true }).click()
   await page.waitForFunction(() => window.fixture.auto === false)
   await click('Обновить и перезапустить')
   await page.getByText('Проверка подписи не пройдена').waitFor()
   assert.deepEqual(await page.evaluate(() => window.fixture.installs), ['0.3.0'])
   await click('Закрыть')
   await click('Настройки')
-  await dialog('Настройки').getByRole('button', { name: /^Обновления/ }).click()
-  await page.getByLabel('Проверять обновления автоматически').check()
+  await dialog('Настройки')
+    .getByRole('button', { name: /^Обновления/ })
+    .click()
+  await page.getByText('Проверять обновления автоматически', { exact: true }).click()
   await page.waitForFunction(() => window.fixture.auto === true)
   await click('Закрыть')
   console.log('OK: обновление, отложенная установка, отказ при неверной подписи')
   await click('Подключить Telegram')
-  await page.getByLabel('API ID').fill('42')
-  await page.getByLabel('API Hash').fill('0'.repeat(32))
+  await page.getByLabel('API ID').evaluate((input) => {
+    const clipboardData = new DataTransfer()
+    clipboardData.setData('text/plain', 'App api_id:\n42\nApp api_hash:\n' + '0'.repeat(32))
+    input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }))
+  })
+  assert.equal(await page.getByLabel('API ID').inputValue(), '42')
+  assert.equal((await page.getByLabel('API Hash').inputValue()).length, 32)
   await click('Показать QR-код')
   await page.locator('svg').filter({ hasText: 'QR-код для входа в Telegram' }).waitFor()
   await page.getByLabel('Пароль Telegram').fill('fixture-telegram')
@@ -177,6 +205,7 @@ async function exercise(page) {
   await click('Искать')
   await page.locator('.chatrow').filter({ hasText: 'Алёна Примерова' }).click()
   await dialog('Контакт').getByText('@test_ideas').waitFor()
+  await dialog('Контакт').locator('.company-logo[title="Компания · Макет"]').waitFor()
   await page.getByRole('button', { name: /Заполненность/ }).click()
   await page.getByText('Все пять полей заполнены.').waitFor()
   await click('Сохранить')
@@ -190,7 +219,7 @@ async function exercise(page) {
   assert.equal(first.exportable, true)
   console.log('OK: вход, QR, тестовая 2FA, участники, профиль, батарейка, сохранение')
 
-  await click('Сообщения')
+  await page.locator('.view-tabs').getByText('Сообщения', { exact: true }).click()
   await page.getByPlaceholder('Например, ищем дизайнера').fill('Ищем дизайнера')
   await click('Искать')
   await click('Выбрать')
@@ -208,14 +237,22 @@ async function exercise(page) {
   ])
   console.log('OK: поиск сообщений и групповое сохранение без истории')
 
-  await click('Картотека')
+  await page.locator('.view-tabs').getByText('Картотека', { exact: true }).click()
   const saved = page.locator('.roster').getByText('Алёна Примерова', { exact: true })
   await saved.click()
   await click('Изменить')
-  await dialog('Изменить контакт').getByLabel('Компания').fill('Вручную')
+  await dialog('Изменить контакт')
+    .getByRole('textbox', { name: 'Компания', exact: true })
+    .fill('Вручную')
+  const chooser = page.waitForEvent('filechooser')
+  await click('Загрузить логотип')
+  await (await chooser).setFiles(join(root, 'src-tauri/icons/32x32.png'))
+  await dialog('Изменить контакт').locator('[data-brand="custom"] img').waitFor()
   await click('Сохранить')
   await closed()
+  await page.locator('.roster [data-brand="custom"] img').waitFor()
   await saved.click()
+  await dialog('Контакт').locator('[data-brand="custom"] img').waitFor()
   await click('Обновить')
   await dialog('Обновление профиля').getByText('CEO', { exact: true }).waitFor()
   await click('Применить изменения')
@@ -227,7 +264,10 @@ async function exercise(page) {
   assert.equal(refreshed.bio, 'CEO в Обновлено')
   assert.ok(refreshed.manual.includes('company'))
   await click('Фильтры')
-  await dialog('Фильтры').getByLabel('Личный канал').selectOption('true')
+  await dialog('Фильтры')
+    .getByRole('button', { name: /Личный канал/ })
+    .click()
+  await page.getByRole('option', { name: 'С каналом', exact: true }).click()
   await click('Показать · 1')
   await closed()
   await saved.waitFor()
@@ -245,7 +285,7 @@ async function exercise(page) {
   assert.deepEqual(await exports(), [{ request: null, ids: [first.id] }])
   await click('Настройки')
   await page.getByRole('button', { name: /Личный MCP/ }).click()
-  await page.getByLabel('Принимать запросы MCP').check()
+  await page.getByText('Принимать запросы MCP', { exact: true }).click()
   await page.waitForFunction(() => window.fixture.data.mcp === true)
   await click('Закрыть')
   const request = async (id) => {
@@ -268,6 +308,20 @@ async function exercise(page) {
   assert.deepEqual((await exports())[1], { request: 'mock-approve', ids: [first.id] })
   assert.deepEqual(await page.evaluate(() => window.fixture.failures), [])
   console.log('OK: JSON, права выгрузки, отмена и подтверждение MCP')
+  await click('Настройки')
+  await click('Отключить Telegram')
+  await click('Отключить')
+  await closed()
+  await page.locator('.view-tabs').getByText('Telegram', { exact: true }).click()
+  await page.locator('svg').filter({ hasText: 'QR-код для входа в Telegram' }).waitFor()
+  assert.equal(await page.getByLabel('API ID').count(), 0)
+  assert.deepEqual(await page.evaluate(() => [window.fixture.logins, window.fixture.setups]), [2, 1])
+  await click('Изменить параметры приложения')
+  await click('Сбросить параметры')
+  await page.getByLabel('API ID').waitFor()
+  assert.equal(await page.getByLabel('API Hash').inputValue(), '')
+  assert.equal((await contacts()).length, 3)
+  console.log('OK: повторный вход сразу по QR, сброс параметров отдельно от контактов')
 }
 
 const server = await preview({
