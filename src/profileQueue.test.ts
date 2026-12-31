@@ -1,0 +1,131 @@
+import { describe, expect, it, vi } from 'vitest'
+import { empty, keyFor, type Contact, type Data } from './model'
+import { collectProfiles, prepareProfiles, startProfiles, type ProfileReply } from './profileQueue'
+import { processRun, remaining } from './batches'
+import { moveCard } from './review'
+import { portable } from './transfer'
+
+const card = (i:number):Contact => ({
+  ...empty(), tgId:String(i), name:'Демо', source:'Telegram Web', exportable:false, channelSource:'Не проверен',
+})
+const prefs = {model:'model-a', instruction:'Различай должности',effort:'high' as const}
+const fresh = (n:number):Data => ({contacts:Array.from({length:n}, (_,i)=>card(i+1)),deleted:{}})
+const profile = (id:string):ProfileReply => ({
+  status:'ok', id, bio:'Product Designer в Т-Банке', channelState:'none',
+})
+function fixture(data:Data) {
+  let db = startProfiles(data,prefs)
+  let saves = 0
+  return {
+    read:()=>db,
+    update:(next:Data)=>{db=next},
+    commit:async (apply:(current:Data)=>Data)=>{db=apply(db); saves++},
+    saves:()=>saves,
+    connect:vi.fn(async()=>{}),
+    signal:new AbortController().signal,
+    progress:vi.fn(),
+    request:vi.fn(async (_:string,item:{tgId:string})=>profile(item.tgId)),
+  }
+}
+
+describe('Telegram profiles to Codex',()=>{
+  it('checks the full active set even with old reviews, then packs results automatically', async()=>{
+    const initial = fresh(3157)
+    initial.reviews={'tg:1':{analyzedAt:'before',codexRevision:'old'}}
+    const state = fixture(initial)
+    await collectProfiles(state)
+    expect(state.request).toHaveBeenCalledTimes(3157)
+    expect(state.saves()).toBe(158)
+    expect(state.read().reviews?.['tg:1']?.analyzedAt).toBeUndefined()
+    const next = await prepareProfiles(state.read())
+    expect(next.profileRun).toBeUndefined()
+    expect(next.analysis?.profiles?.loaded).toBe(3157)
+    expect(remaining(next.analysis)).toBe(3157)
+    state.update(next)
+    const sizes:number[]=[]
+    await processRun({...state, request:async(batch,effort,model)=>{
+      expect([effort,model,batch.instruction]).toEqual(['high','model-a',prefs.instruction])
+      sizes.push(batch.people.length)
+      return {rows:batch.people.map(p=>[p.id,1,1,1,[1],[1]])}
+    }})
+    expect(sizes).toEqual([500,500,500,500,500,500,157])
+    expect(remaining(state.read().analysis)).toBe(0)
+    expect(Object.values(state.read().reviews!).every(r=>!!r.codexRevision)).toBe(true)
+  },30000)
+
+  it('checkpoints on pause, discards late results, and resumes only pending IDs after restart',async()=>{
+    const control = new AbortController()
+    const s = fixture(fresh(23))
+    await collectProfiles({...s,signal:control.signal,request:async(_,item)=>{
+      if (item.tgId==='22') control.abort()
+      return profile(item.tgId)
+    }})
+    expect(s.read().profileRun?.items.filter(i=>i.state==='queued')).toHaveLength(2)
+    expect(s.saves()).toBe(2)
+    await expect(prepareProfiles(s.read())).rejects.toThrow()
+    s.update(JSON.parse(JSON.stringify(s.read())))
+    await collectProfiles(s)
+    expect(s.request.mock.calls.map(([,i])=>i.tgId)).toEqual(['22','23'])
+    expect(s.saves()).toBe(3)
+  })
+
+  it('preserves changes, refuses wrong peers and never requests archived/deleted/new IDs',async()=>{
+    const data = fresh(6)
+    data.reviews={'tg:1':{archived:'personal'}}
+    data.deleted['tg:2']='deleted'
+    const s = fixture(data)
+    await collectProfiles({...s,request:async(_,item)=>{
+      expect(['3','6']).toContain(item.tgId)
+      if (item.tgId==='3') {
+        const d=moveCard(s.read(),data.contacts[3],'manual')
+        const edited={...d.contacts[2],bio:'Исправлено',updatedAt:'edited'}
+        s.update({...d,contacts:[d.contacts[0],d.contacts[1],edited,d.contacts[3],d.contacts[5],card(7)]})
+      }
+      return profile(item.tgId)
+    }})
+    const after=await prepareProfiles(s.read())
+    expect(after.contacts[2].bio).toBe('Исправлено')
+    expect(after.analysis?.items.map(i=>i.state)).toEqual(['changed','waiting'])
+    const bad=fixture(fresh(1))
+    await expect(collectProfiles({...bad,request:async()=>profile('1000')})).rejects.toThrow('другой профиль')
+    expect(bad.read().contacts[0].bio).toBe('')
+    expect(bad.read().profileRun?.items[0].state).toBe('queued')
+  })
+
+  it.each(['limited','login','unsupported','cancelled'] as const)('pauses on %s and keeps the failed ID queued',async status=>{
+    const s=fixture(fresh(3))
+    await expect(collectProfiles({...s,request:async(_,i)=>i.tgId==='1' ? profile(i.tgId):{status}})).rejects.toThrow()
+    expect(s.read().profileRun?.items.map(i=>i.state)).toEqual(['ready','queued','queued'])
+    expect(s.read().analysis).toBeUndefined()
+  })
+
+  it('keeps unavailable profiles unverified and manual fields unchanged, keeps unknown authors local',async()=>{
+    const data=fresh(4)
+    const c=data.contacts[0]
+    c.manual=['company','bio']
+    c.company='Исправлено'
+    c.bio='Analyst в Ozon'
+    c.intro='Я дизайнер в Яндексе'
+    data.contacts[1].bio='Дизайнер в Ozon'
+    const s=fixture(data)
+    await collectProfiles({...s,request:async(_,i)=> i.tgId==='2' ? {status:'unavailable'} :
+      i.tgId==='3' ? {status:'ok',id:'3',channelState:'unknown',bio:''}:
+      i.tgId==='4' ? {status:'ok',id:'4',channelState:'none',bio:''}:
+      {status:'ok',id:i.tgId,bio:'Новый текст',channelState:'available',channel:'@prod_demo',channelTitle:'Канал',
+        channelPosts:[{text:'Работаю в Альфа-Банке',authored:false,date:new Date().toISOString()}]}})
+    const next=await prepareProfiles(s.read())
+    const first=next.contacts[0]
+    expect([first.company,first.bio,first.channel]).toEqual(['Исправлено','Analyst в Ozon','@prod_demo'])
+    expect(first.channelPosts).toHaveLength(1)
+    expect(portable(first)).not.toHaveProperty('channelPosts')
+    expect(next.analysis?.profiles).toEqual({loaded:3,channels:1,posts:1,unavailable:[data.contacts[1].id],changed:[]})
+    expect(next.reviews?.[keyFor(next.contacts[2])]?.archived).toBeUndefined()
+    expect(next.reviews?.[keyFor(next.contacts[3])]?.archived).toBe('empty')
+    s.update(next)
+    const request = vi.fn(async()=>({rows:[[1,0,0,0,[],[]] as [number,number,number,number,number[],number[]]]}))
+    await processRun({...s,request})
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(request.mock.calls)).not.toMatch(/Альфа|prod_demo|Демо|Дизайнер|intro|Яндекс/)
+    expect(s.read().contacts[0].intro).toBe(c.intro)
+  })
+})

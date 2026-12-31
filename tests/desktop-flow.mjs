@@ -10,6 +10,7 @@ import { preview } from 'vite'
 import { exerciseBattery } from './battery-flow.mjs'
 import { exerciseAssistant } from './assistant-flow.mjs'
 import { exerciseSummary } from './summary-flow.mjs'
+import { exerciseProfiles } from './profile-flow.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
@@ -45,6 +46,9 @@ function installBridge(releaseVersion) {
     setups: 0,
     logins: 0,
     webOpens: 0,
+    webBackground: 0,
+    webVisible: false,
+    webLoading: 0,
     webPages: [],
     webLogin: false,
     webCancel: 0,
@@ -200,12 +204,29 @@ function installBridge(releaseVersion) {
         case 'telegram':
           if (location.hash === '#manual') return invalid('unexpected TDLib call')
           return structuredClone(await telegram(args))
+        case 'telegram_web_background':
+          if (Object.keys(args).length) return invalid('unexpected Web session payload')
+          state.webBackground++
+          if (state.webUnavailable) throw new Error('Окно Telegram Web недоступно.')
+          state.webVisible = false
+          return null
+        case 'telegram_web_status':
+          if (state.webLoading > 0) {
+            state.webLoading--
+            return 'loading'
+          }
+          return state.webLogin ? 'ready' : 'login'
+        case 'telegram_web_hide':
+          state.webVisible = false
+          return null
         case 'telegram_web':
           if (Object.keys(args).length) return invalid('unexpected Web login payload')
           state.webOpens++
           if (state.webUnavailable) throw new Error('Окно Telegram Web недоступно.')
+          state.webVisible = true
           return null
         case 'telegram_web_groups':
+          if (state.webVisible) return invalid('visible chat scan')
           if (!state.webLogin) return { state: 'login', groups: [] }
           return {
             state: 'ready',
@@ -217,6 +238,7 @@ function installBridge(releaseVersion) {
             ],
           }
         case 'telegram_web_members':
+          if (state.webVisible) return invalid('visible roster scan')
           state.webPages.push(args.groupId)
           if (state.webPaused) await new Promise(resolve => { state.resumeWeb = resolve })
           switch (args.groupId) {
@@ -298,10 +320,11 @@ async function exerciseWeb(page) {
   await button('Картотека').click()
   await button('Подключить Telegram').click()
   await button('Войти по QR-коду').click()
-  await page.waitForFunction(() => window.fixture.webOpens === 2)
+  await page.waitForFunction(() => window.fixture.webOpens === 1 && window.fixture.webVisible)
   assert.equal(await page.getByLabel(/^API (ID|Hash)$/).count(), 0)
   assert.deepEqual(await page.evaluate(() => window.fixture.data.contacts), [])
   await page.locator('.pane-tg').getByRole('button', { name: 'Добавить контакт' }).click()
+  await page.waitForFunction(() => !window.fixture.webVisible)
   const editor = page.getByRole('region', { name: 'Новый контакт' })
   await editor.getByRole('textbox', { name: 'Имя', exact: true }).fill('Ольга Примерова')
   const username = 'test_person_customer_engineer_01'
@@ -335,6 +358,7 @@ async function exerciseWebGroups(page) {
   await page.waitForFunction(() => window.fixture.webOpens === 1)
   await page.evaluate(() => { window.fixture.webLogin = true })
   await page.getByRole('heading', { name: 'Выберите чаты' }).waitFor()
+  assert.equal(await page.evaluate(() => window.fixture.webVisible), false)
   await page.getByLabel('Найти чат').fill('форум')
   await row('Закрытый форум').getByText('Закрытый форум').click()
   assert.ok(await check('Закрытый форум').isChecked())
@@ -393,9 +417,18 @@ async function exerciseWebGroups(page) {
 
   // Repeat with one existing and one new person. Changing selected groups
   // invalidates consent and the resulting list is scoped to this import.
+  await page.evaluate(() => { window.fixture.webLoading = 2 })
   await button('Добавить контакт').click()
   await page.getByRole('heading', { name: 'Выберите чаты' }).waitFor()
-  assert.equal(await page.evaluate(() => window.fixture.webOpens), 2)
+  assert.deepEqual(await page.evaluate(() => {
+    const {webOpens, webBackground, webLoading, webVisible} = window.fixture
+    return [webOpens, webBackground, webLoading, webVisible]
+  }), [1, 2, 0, false])
+  await button('Сменить папку').click()
+  await page.waitForFunction(() => window.fixture.webVisible)
+  await button('Обновить список чатов').click()
+  await page.getByRole('heading', { name: 'Выберите чаты' }).waitFor()
+  assert.equal(await page.evaluate(() => window.fixture.webVisible), false)
   await row('Дизайн').getByText('Дизайн').click()
   const consent = page.getByRole('checkbox', { name: 'Разрешаю разбор в Codex через OpenAI' })
   await page.getByText('Разрешаю разбор в Codex через OpenAI').click()
@@ -498,6 +531,7 @@ async function exerciseInsights(page) {
   await button('Сбросить фильтры').click()
   await exerciseBattery(page)
   await button('Разбор контактов').click()
+  await button('Состав картотеки').click()
   await dialog('Разбор контактов').getByText('Компании',{exact:true}).waitFor()
   await snapshot(page,'summary')
   await dialog('Разбор контактов').getByRole('button',{name:/Нужно проверить/}).click()
@@ -508,6 +542,7 @@ async function exerciseInsights(page) {
   await button('Сбросить фильтры').click()
   await button('Загрузить фото').click()
   await button('Найти фото 1').click()
+  assert.deepEqual(await page.evaluate(() => [window.fixture.webOpens, window.fixture.webBackground]), [0, 1])
   await button('Сохранить фото').click()
   await row('Анна').locator('img.person-photo').waitFor()
   assert.ok(await row('Анна').locator('img.person-photo').evaluate(el=>el.naturalWidth===64))
@@ -885,6 +920,8 @@ try {
     await page.goto(origin + '/?summary#manual')
     await page.emulateMedia({ colorScheme:'dark' })
     await exerciseSummary(page, snapshot)
+    await page.goto(origin + '/?profiles#manual')
+    await exerciseProfiles(page,snapshot)
     assert.deepEqual(errors, [])
   } catch (error) {
     if (process.env.CONTACT_TEST_SCREENS)

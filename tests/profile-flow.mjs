@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict'
+
+// The Telegram and model replies are both synthetic. No external traffic or actual vault.
+export async function exerciseProfiles(page, snapshot) {
+  const button = name => page.getByRole('button',{name,exact:true})
+  const consent = page.getByText('Есть согласие каждого автора на разбор в OpenAI')
+  await page.evaluate(() => {
+    const s = window.fixture
+    const contacts = ['Мария', 'Антон', 'Дарья', 'Максим', 'Алёна'].map((name,i) => ({
+      id:crypto.randomUUID(),tgId:String(i+11),name,source:'Telegram Web',
+      role:'',company:'',telegram:'',channel:'',channelSource:'Не проверен',
+      conferences:['Демо'],updatedAt:'2026-02-01T10:00:00.000Z',
+      bio:'',manual:[],exportable:false,
+    }))
+    s.data = {contacts,deleted:{},reviews:{'tg:15':{archived:'personal'}}}
+    s.webLogin = true
+    s.reads = []
+    const call = window.__TAURI_INTERNALS__.invoke
+    window.__TAURI_INTERNALS__.invoke = async (command,args) => {
+      if (command === 'telegram_web_profile') {
+        if (!s.consent || s.webVisible || args.runId !== s.data.profileRun.id || args.channel!=='linked')
+          throw new Error('Invalid web profile scope')
+        s.reads.push(args.id)
+        if (args.id==='12' && s.reads.length===2) await new Promise(resolve => {s.unblock=resolve})
+        if (args.id==='13') return {status:'unavailable'}
+        const post = {text:'Наша команда в Т-Банке развивает платежи',date:new Date().toISOString(),authored:true}
+        return {status:'ok',id:args.id,bio:args.id==='11' ? 'Я продуктовый дизайнер в Т-Банке @secret_handle' :
+          args.id==='12' ? 'Аналитик в Ozon' : 'Привет!',
+          ...(args.id==='11' ? {channelState:'available',channel:'@my_channel',channelTitle:'Канал о дизайне',
+            channelBio:'Мы делаем продукты в Т-Банке', channelPosts:[post]} : {channelState:'none'})}
+      }
+      if (command==='telegram_web_cancel') s.unblock?.()
+      return call(command,args)
+    }
+  })
+  await page.getByLabel('Пароль',{exact:true}).fill('fixture-vault')
+  await button('Открыть').click()
+  await button('Разбор контактов').click()
+  assert.equal(await button('Обновить и разобрать все').isDisabled(),true)
+  await consent.click()
+  await snapshot(page,'telegram-start')
+  await page.evaluate(()=>{window.fixture.consent=true})
+  await button('Обновить и разобрать все').click()
+  await page.waitForFunction(()=>!!window.fixture.unblock)
+  const meter = page.getByRole('progressbar',{name:'Профили Telegram'})
+  assert.equal(await meter.getAttribute('aria-valuemax'),'4')
+  assert.equal(await meter.getAttribute('aria-valuenow'),'1')
+  await snapshot(page,'telegram-progress')
+  await button('Пауза').click()
+  await page.getByText('Обновление на паузе').waitFor()
+  assert.deepEqual(await page.evaluate(()=>[window.fixture.batches.length, window.fixture.data.profileRun.items[0].state]),[0,'ready'])
+  assert.equal(await button('Продолжить').isDisabled(),true)
+  await page.getByText('Разрешаю разбор в Codex через OpenAI').click()
+  await button('Продолжить').click()
+  await page.getByText('Ответы Codex получены').waitFor()
+  await snapshot(page,'telegram-finish')
+  const result = await page.evaluate(()=>({
+    calls:window.fixture.batches,reads:window.fixture.reads,
+    opens:window.fixture.webOpens, card:window.fixture.data.contacts[0],
+    done:!window.fixture.data.profileRun,stats:window.fixture.data.analysis.profiles,
+  }))
+  assert.deepEqual(result.reads,['11','12','12','13','14'])
+  assert.equal(result.done,true)
+  assert.equal(result.opens,0)
+  assert.equal(result.calls.length,1)
+  assert.equal(result.calls[0].batch.people.length,2)
+  assert.ok(result.calls[0].batch.people[0].fragments.some(f=>f.source==='post'))
+  assert.doesNotMatch(JSON.stringify(result.calls),/secret_handle|my_channel|Мария|Демо/)
+  assert.equal(result.card.channel,'@my_channel')
+  assert.equal(result.stats.loaded,3)
+  assert.equal(result.stats.unavailable.length,1)
+  await page.getByRole('button',{name:/Профиль недоступен\s*1/}).click()
+  await page.getByRole('heading',{name:'Профиль недоступен',exact:true}).waitFor()
+  console.log('OK: профили Telegram, пауза, публикации, Codex и список недоступных')
+}

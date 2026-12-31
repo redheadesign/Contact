@@ -1,5 +1,6 @@
-//! User-initiated list reader for the bundled WebK window. Only the local
+//! User-initiated readers for the bundled WebK window. Only the local
 //! main window can start a job. The remote page never gets a command bridge.
+mod profiles;
 use crate::{web_login::LABEL, Reply, Session};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
@@ -14,6 +15,7 @@ use tauri::{AppHandle, Manager, State, WebviewWindow};
 const GROUPS: &str = include_str!("webk_groups.js");
 const ROSTER: &str = include_str!("webk_roster.js");
 const JOB: &str = include_str!("webk_job.js");
+const STATUS: &str = include_str!("webk_status.js");
 const REOPEN: &str = "Откройте Telegram Web в Contact и снова загрузите чаты.";
 const RETRY: &str = "Не удалось прочитать список Telegram Web. Обновите список или откройте нужную папку в веб-окне.";
 const CANCELLED: &str = "Загрузка отменена.";
@@ -31,6 +33,8 @@ struct Access {
     page: u128,
     groups: HashSet<String>,
     active: Option<u128>,
+    profiles: Option<profiles::Scope>,
+    next_profile: Option<Instant>,
 }
 impl Access {
     // IDs must come from the group picker for the same open WebK document.
@@ -66,6 +70,14 @@ impl Access {
 pub fn reset(app: &AppHandle) {
     if let Ok(mut access) = app.state::<WebAccess>().0.lock() {
         *access = Access::default();
+    }
+}
+
+// Called after each successful vault write. The next profile read derives
+// its scope again from the persisted queue, including removals and archives.
+pub fn invalidate_profiles(app: &AppHandle) {
+    if let Ok(mut access) = app.state::<WebAccess>().0.lock() {
+        access.profiles = None;
     }
 }
 
@@ -188,7 +200,9 @@ fn checked(data: ResultPage, roster: bool) -> Reply<(Value, Option<HashSet<Strin
         "ok" => false,
         "partial" => true,
         "hidden" | "unavailable" if roster => true,
-        "login" if !roster => return Ok((json!({"state":"login","groups":[]}), None)),
+        "loading" | "login" if !roster => {
+            return Ok((json!({"state":data.status,"groups":[]}), None))
+        }
         "cancelled" => return Err(CANCELLED.into()),
         "stale" | "login" | "unavailable" => return Err(REOPEN.into()),
         _ => return Err(RETRY.into()),
@@ -271,7 +285,11 @@ fn checked(data: ResultPage, roster: bool) -> Reply<(Value, Option<HashSet<Strin
     }
 }
 
-fn evaluate(window: &WebviewWindow, script: String, budget: &mut usize) -> Reply<ResultPage> {
+fn evaluate<T: serde::de::DeserializeOwned>(
+    window: &WebviewWindow,
+    script: String,
+    budget: &mut usize,
+) -> Reply<T> {
     let (tx, rx) = mpsc::sync_channel(1);
     window
         .eval_with_callback(script, move |result| {
@@ -346,7 +364,7 @@ fn run(app: &AppHandle, group: Option<&str>) -> Reply<Value> {
             if first {
                 let url = window.url().map_err(|_| REOPEN)?;
                 if url.as_str() == "about:blank" && group.is_none() {
-                    return Ok((json!({"state":"login","groups":[]}), None));
+                    return Ok((json!({"state":"loading","groups":[]}), None));
                 }
                 if !super::web_login::allowed(&url) || !matches!(url.path(), "/k/" | "/k") {
                     return Err(REOPEN.into());
@@ -358,7 +376,7 @@ fn run(app: &AppHandle, group: Option<&str>) -> Reply<Value> {
                 poll.clone()
             };
             first = false;
-            let mut response = evaluate(&window, code, &mut budget)?;
+            let mut response: ResultPage = evaluate(&window, code, &mut budget)?;
             if group.is_some() {
                 append_batch(&mut pending, &mut response)?;
                 if response.status == "batch" {
@@ -396,6 +414,45 @@ async fn read(app: AppHandle, group: Option<String>) -> Reply<Value> {
 }
 
 #[tauri::command]
+pub async fn telegram_web_status(app: AppHandle) -> Reply<String> {
+    drop(app.state::<Session>().guard()?);
+    tauri::async_runtime::spawn_blocking(move || {
+        let window = app.get_webview_window(LABEL).ok_or(REOPEN)?;
+        let url = window.url().map_err(|_| REOPEN)?;
+        if url.as_str() == "about:blank" {
+            return Ok("loading".into());
+        }
+        if !super::web_login::allowed(&url) || !matches!(url.path(), "/k/" | "/k") {
+            return Err(REOPEN.into());
+        }
+        let mut budget = 128;
+        let page: ResultPage = evaluate(&window, STATUS.to_owned(), &mut budget)?;
+        drop(app.state::<Session>().guard()?);
+        match page.status.as_str() {
+            "loading" | "login" | "ready" => Ok(page.status),
+            _ => Err(REOPEN.into()),
+        }
+    })
+    .await
+    .map_err(|_| REOPEN)?
+}
+
+#[tauri::command]
+pub async fn telegram_web_profile(
+    app: AppHandle,
+    run_id: String,
+    id: String,
+    channel: Option<String>,
+) -> Reply<Value> {
+    drop(app.state::<Session>().guard()?);
+    tauri::async_runtime::spawn_blocking(move || {
+        profiles::read(&app, &run_id, &id, channel.as_deref())
+    })
+    .await
+    .map_err(|_| RETRY)?
+}
+
+#[tauri::command]
 pub async fn telegram_web_groups(app: AppHandle) -> Reply<Value> {
     read(app, None).await
 }
@@ -407,7 +464,9 @@ pub async fn telegram_web_members(app: AppHandle, group_id: String) -> Reply<Val
 
 #[tauri::command]
 pub fn telegram_web_cancel(access: State<'_, WebAccess>) -> Reply<()> {
-    access.0.lock().map_err(|_| RETRY)?.active = None;
+    let mut access = access.0.lock().map_err(|_| RETRY)?;
+    access.active = None;
+    access.profiles = None;
     Ok(())
 }
 

@@ -1,7 +1,7 @@
 // Synchronous WebView evaluation cannot await a Promise on all platforms.
 // The native caller polls this single short-lived job. Nothing is posted to
 // a URL, a web storage area, the clipboard or a Tauri event/IPC channel.
-function webkJob(action, key, page, id) {
+function webkJob(action, key, page, id, profile) {
   const slot = Symbol.for('contact.webk.job')
   const marker = Symbol.for('contact.webk.list')
   const here = () => location.origin === 'https://web.telegram.org' && /^\/k\/?$/.test(location.pathname)
@@ -17,6 +17,11 @@ function webkJob(action, key, page, id) {
     const job = window[slot]
     if (job?.key !== key) return { status: 'unavailable' }
     if (!job.result) return { status: 'waiting' }
+    if (job.profile && job.result.status === 'ok' && !job.currentProfile()) {
+      clearTimeout(job.timer)
+      delete window[slot]
+      return { status: 'cancelled' }
+    }
     if (job.result.members?.length && !job.hasProfile()) {
       clearTimeout(job.timer)
       delete window[slot]
@@ -35,6 +40,7 @@ function webkJob(action, key, page, id) {
   if (!id) delete window[marker]
   const job = {
     key,
+    profile: !!profile,
     hasProfile: () => !webkGroupsLocked() && document.body.classList.contains('is-right-column-shown') &&
       document.querySelector('#column-right .shared-media-container.active .profile-name .peer-title')
         ?.dataset.peerId === id,
@@ -43,6 +49,12 @@ function webkJob(action, key, page, id) {
   window[slot] = job
   const stop = () => window[slot] !== job || !here()
   async function run() {
+    if (profile) {
+      const result = await webkProfile(profile.id, profile.channel, stop)
+      const hash = location.hash
+      job.currentProfile = () => !webkGroupsLocked() && location.hash === hash
+      return result
+    }
     if (!id) {
       const result = await webkGroups(stop)
       if (!stop() && ['ok', 'partial'].includes(result.status)) window[marker] = page

@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { chromium } from 'playwright'
 const src = (name) => readFileSync(new URL('../src-tauri/src/webk_' + name + '.js', import.meta.url), 'utf8')
 const groups = src('groups'), roster = src('roster'), control = src('job')
+const status = src('status'), profile = src('profile')
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined })
 try {
   const page = await browser.newPage({ viewport: { width: 940, height: 730 }, serviceWorkers: 'block' })
@@ -27,9 +28,10 @@ try {
     return route.fulfill({ contentType: 'text/html', body: html })
   })
   await page.goto('https://web.telegram.org/k/')
-  const call = (action, key, group = null, doc = 'page1') => {
-    const params = JSON.stringify([action, key, doc, group])
-    const readers = action === 'start' ? groups + '\n' + (group ? roster : '') : ''
+  const check = () => page.evaluate(status).then(r => r.status)
+  const call = (action, key, group = null, doc = 'page1', peer = null) => {
+    const params = JSON.stringify([action, key, doc, group, peer])
+    const readers = action === 'start' ? groups + '\n' + (peer ? profile : group ? roster : '') : ''
     return page.evaluate('(()=>{\n' + readers + '\n' + control + '\nreturn webkJob(...' + params + ');\n})()')
   }
   async function run(key, id) {
@@ -40,8 +42,12 @@ try {
     }
     return result
   }
+  assert.equal(await check(), 'loading')
+  await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<div class="auth-pages"><canvas></canvas></div>'))
+  assert.equal(await check(), 'login')
   assert.equal((await run('login')).status, 'login')
   await page.evaluate(() => {
+    document.querySelector('.auth-pages').remove()
     document.body.className = ''
     const title = (id, name) => '<div class="user-title"><span class="peer-title" data-peer-id="'+id+'">'+name+'</span></div>'
     const row = (id, name) => '<a class="chatlist-chat" data-peer-id="'+id+'">'+title(id,name)+'<div class="dialog-subtitle">do not collect</div></a>'
@@ -62,6 +68,7 @@ try {
       }
     }
   })
+  assert.equal(await check(), 'ready')
   const list = await run('list')
   assert.deepEqual(list.groups.map(g => g.id), ['-42','-76'])
   assert.equal(JSON.stringify(list).includes('do not collect'),false)
@@ -118,10 +125,34 @@ try {
   assert.deepEqual(chunks.flatMap(x => x.members.map(m => m.id)),
     Array.from({ length: 260 }, (_, i) => String(1000+i)))
   assert.equal((await call('poll','large')).status,'unavailable')
+  // The profile bridge uses the same polling/cancellation slot as rosters.
+  // Locking Web K after the reader resolves must discard the unclaimed reply.
+  await page.evaluate(() => {
+    const title = '<div class="peer-title" data-peer-id="42">A</div>'
+    document.getElementById('column-center').innerHTML =
+      '<div class="chat active"><div class="topbar"><div class="chat-info"><div class="user-title">' +
+      title + '</div></div></div></div>'
+    document.getElementById('column-right').innerHTML =
+      '<div class="shared-media-container active"><div class="profile-content"><div class="profile-name">' +
+      title + '</div><div class="row row-with-icon"><div class="row-title pre-wrap">Profile text</div>' +
+      '<div class="row-subtitle">Bio</div></div></div></div>'
+  })
+  await page.clock.install()
+  await page.clock.pauseAt(new Date(Date.now() + 2000))
+  const peer = {id:'42',channel:'linked'}
+  assert.equal((await call('start','initial',null,null,peer)).status,'waiting')
+  await page.clock.runFor(2500)
+  assert.deepEqual(await call('poll','initial'), {status:'ok',id:'42',bio:'Profile text',channelState:'none'})
+  await call('start','pending',null,null,peer)
+  await page.clock.runFor(2500)
+  await page.evaluate(() => document.body.classList.add('deactivated'))
+  assert.equal(await check(), 'login')
+  assert.equal((await call('poll','pending')).status,'cancelled')
+  await page.clock.resume()
   await page.reload()
   assert.equal((await call('start','reloaded','-42')).status,'stale')
   await page.goto('https://example.invalid/k/')
   assert.equal((await call('start','foreign')).status, 'unavailable')
   assert.deepEqual(errors,[])
-  console.log('OK: Web K reader, cancellation, consecutive groups, stale page and foreign origin')
+  console.log('OK: Web K login state, groups, profiles, cancellation, lock, stale page and foreign origin')
 } finally { await browser.close() }

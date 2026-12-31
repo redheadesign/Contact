@@ -4,7 +4,9 @@ import { labels, type Scope, type Summary } from './summary'
 import type { Effort, RunProgress } from './batchTypes'
 import { batchSize, remaining } from './batches'
 import { CodexOptions } from './CodexOptions'
-import { ProgressCard } from './RunProgress'
+import { FilterSelect } from './FilterSelect'
+import { ProfileMeter, ProgressCard } from './RunProgress'
+import type { ProfileProgress, ProfileRun } from './profileQueue'
 import { Segment } from '#contact-list'
 import { Button, CheckField } from './Kit'
 import { Disclosure, TextArea } from '@heroui/react'
@@ -121,6 +123,22 @@ export type Tuning = {
 }
 export const Preferences = createContext<Tuning | null>(null)
 
+function AnalysisOptions({prefs}: {prefs:Tuning}) {
+  return <>
+    <CodexOptions />
+    <TextArea rows={2} maxLength={400} value={prefs.instruction} aria-label="Инструкция для Codex"
+      placeholder="Что учесть? Например, различать продуктовый и графический дизайн"
+      onChange={event => prefs.setInstruction(event.target.value)} />
+    <small>Инструкция уточняет компанию и должность. Она не меняет состав очереди.</small>
+  </>
+}
+
+function Terms() {
+  return <Button variant="ghost" className="link" onPress={() => void invoke('link',{target:'terms'}).catch(() => {})}>
+    Правила Telegram
+  </Button>
+}
+
 export function AnalysisConsent({ cloud, change, resume }: {
   cloud: boolean; change: (value: boolean) => void; resume?: boolean
 }) {
@@ -130,21 +148,75 @@ export function AnalysisConsent({ cloud, change, resume }: {
       Разрешаю разбор в Codex через OpenAI
     </CheckField>
     <small>Только с согласия авторов. В OpenAI уйдут фрагменты текста, даты и инструкция.{' '}
-      <Button variant="ghost" className="link" onPress={() => void invoke('link',{target:'terms'}).catch(() => {})}>
-        Правила Telegram
-      </Button>
+      <Terms />
     </small>
     {cloud && prefs && !resume && <Disclosure defaultExpanded={!!prefs.instruction}>
       <Disclosure.Heading><Disclosure.Trigger>Настроить разбор<Disclosure.Indicator /></Disclosure.Trigger></Disclosure.Heading>
       <Disclosure.Content><Disclosure.Body>
-        <CodexOptions />
-        <TextArea rows={2} maxLength={400} value={prefs.instruction} aria-label="Инструкция для Codex"
-          placeholder="Что учесть? Например, различать продуктовый и графический дизайн"
-          onChange={event => prefs.setInstruction(event.target.value)} />
-        <small>Инструкция уточняет компанию и должность. Она не меняет состав очереди.</small>
+        <AnalysisOptions prefs={prefs}/>
       </Disclosure.Body></Disclosure.Content>
     </Disclosure>}
   </div>
+}
+
+type Readiness = { eligible: number; unchecked: number }
+type ProfileAction = {queue?:ProfileRun; live?:ProfileProgress; start:()=>void; cancel:()=>void; count:number}
+const plurals = new Intl.PluralRules('ru')
+const peopleLabel = (n:number) => {
+  const form = plurals.select(n)
+  return form === 'one' ? 'контакт' : form === 'few' ? 'контакта' : 'контактов'
+}
+
+function Launch({size, readiness, run, profiles, repeat}: {
+  size:number; readiness?:Readiness; run:(cloud:boolean)=>void; profiles?:ProfileAction; repeat:boolean
+}) {
+  const prefs = useContext(Preferences)
+  const [mode, choose] = useState(profiles?.count ? 'web' : 'saved')
+  const [cloud, grant] = useState(false)
+  const source = mode === 'web' && !profiles?.count ? 'saved' : mode
+  const local = source === 'local', deep = source === 'web'
+  const modes:[string,string][] = [['saved','Только Codex'],['local','На устройстве']]
+  if (profiles?.count) modes.unshift(['web','Telegram и Codex'])
+  const start = () => {
+    if (!local && !cloud) return
+    grant(false)
+    if (deep) profiles?.start()
+    else run(!local)
+  }
+  return <section className="launch" aria-label="Запуск разбора">
+    {!repeat && <div className="launch-total">
+      <strong>{number(size)}</strong>
+      <span>{peopleLabel(size)}</span>
+    </div>}
+    <div className="launch-settings">
+      <div className="launch-mode">
+        <FilterSelect label="Режим" options={modes} value={source}
+          onChange={value => { if (value !== source) { grant(false); choose(value) } }} />
+      </div>
+      {!local && prefs && <Disclosure className="launch-config">
+        <Disclosure.Heading>
+          <Disclosure.Trigger aria-label="Настроить разбор">
+            <span>Настройки Codex</span><span>{prefs.model || 'Авто'}</span><Disclosure.Indicator/>
+          </Disclosure.Trigger>
+        </Disclosure.Heading>
+        <Disclosure.Content><Disclosure.Body><AnalysisOptions prefs={prefs}/></Disclosure.Body></Disclosure.Content>
+      </Disclosure>}
+    </div>
+    {local ? <small>Проверим сохранённые карточки без отправки в OpenAI.</small> :
+      <div className="cloud-option launch-permission">
+        <CheckField isSelected={cloud} onChange={grant}>Есть согласие каждого автора на разбор в OpenAI</CheckField>
+        <small>
+          {deep ? <>Codex получит фрагменты профиля, канала и до трёх постов. Диалоги могут стать прочитанными. </> :
+            <>В Codex уйдут сохранённые фрагменты и даты. </>}
+          <Terms/>
+        </small>
+      </div>}
+    {source === 'saved' && readiness && <small role="status">С данными для Codex {number(readiness.eligible)} из {number(size)}</small>}
+    {deep && profiles && profiles.count !== size && <small>С профилем Telegram {number(profiles.count)} из {number(size)}</small>}
+    <Button variant="primary" className="primary launch-go" isDisabled={!local && !cloud} onPress={start}>
+      {deep ? 'Обновить и разобрать все' : 'Разобрать все'}
+    </Button>
+  </section>
 }
 
 function Results({ summary, choose, scope, select }: {
@@ -153,7 +225,7 @@ function Results({ summary, choose, scope, select }: {
   const {groups, counts, run, index} = summary
   const rows = [
     ['checked', CircleCheck], ['review', CircleHelp], ['pending',Clock],
-    ['local', Monitor], ['empty', FileQuestion], ['archived', Archive],
+    ['local', Monitor], ['unavailable', FileQuestion], ['empty', FileQuestion], ['archived', Archive],
     ['changed',ListRestart], ['direct',Sparkles], ['related', Sparkles],
   ] as const
   return <>
@@ -169,6 +241,11 @@ function Results({ summary, choose, scope, select }: {
         <Disclosure.Content>
           <Disclosure.Body>
             <dl className="analysis-details">
+              {run.profiles && <>
+                <div><dt>Получено профилей</dt><dd>{number(run.profiles.loaded)}</dd></div>
+                <div><dt>Каналов</dt><dd>{number(run.profiles.channels)}</dd></div>
+                <div><dt>Публикаций</dt><dd>{number(run.profiles.posts)}</dd></div>
+              </>}
               {([
                 ['Новые ответы Codex', counts.codex - counts.reused], ['Сохранённые ответы', counts.reused],
                 ['Только на устройстве', counts.local], ['Нет данных для Codex', counts.empty],
@@ -192,7 +269,7 @@ function Results({ summary, choose, scope, select }: {
         </Button>)}
     </section>
     {!!groups.empty.length && !remaining(run) && <small className="run-explainer">
-      Карточки без сведений о работе остались непроверенными. Добавьте описание профиля и запустите разбор снова.
+      В этих карточках пока нет сведений о работе. Codex их не проверял.
     </small>}
     {(['company','role'] as const).map(field => {
       const facets = field === 'company' ? index.companies : index.roles
@@ -211,29 +288,46 @@ function Results({ summary, choose, scope, select }: {
   </>
 }
 
-export function Analysis({ index, choose, photos, total, refresh, summary, missing, assistant, run,
+export function Analysis({ index, choose, photos, total, refresh, summary, missing, assistant, run, profiles,
   scope, select, running, resume, pause, cancel, problem, progress, readiness }: {
   index: ContactIndex; choose: FilterAction; photos: number; total: number; refresh?: () => void
   summary?: Summary; missing: number; assistant: () => void; run?: (cloud: boolean) => void
   scope?: Scope; select: (key: Scope) => void; running: boolean; resume: () => void
   pause: () => void; cancel: () => void; problem: string
-  progress?: RunProgress; readiness?: { eligible: number; unchecked: number }
+  progress?: RunProgress; readiness?: Readiness
+  profiles?: ProfileAction
 }) {
   const [cloud, grant] = useState(false)
   const pending = remaining(summary?.run)
-  const actions = <div className="analysis-run">
-    <AnalysisConsent cloud={cloud} change={grant} resume={!!pending} />
-    {cloud && readiness && !pending && <small role="status">С данными для Codex {number(readiness.eligible)} из {number(index.byId.size)}</small>}
-    {pending ? <>
-      <Button variant="primary" className="primary" isDisabled={!cloud} onPress={() => { grant(false); resume() }}>
+  const profileNotice = <small className="profile-notice">
+    Запускай только с разрешением Telegram и отдельным согласием каждого автора на обработку профиля, связанного канала и трёх последних публикаций в OpenAI. Диалоги могут стать прочитанными.
+  </small>
+  if (profiles?.queue) return <div className="analysis-body">
+    <ProfileMeter queue={profiles.queue} live={profiles.live} running={running} pause={pause} problem={problem}/>
+    {!running && <div className="analysis-run">
+      <AnalysisConsent cloud={cloud} change={grant} resume />
+      {cloud && profileNotice}
+      <Button variant="primary" className="primary" isDisabled={!cloud} onPress={() => {grant(false); resume()}}>
         <Play size={16}/> Продолжить
       </Button>
-      <Button variant="ghost" className="link" onPress={() => { grant(false); cancel() }}>Завершить без Codex</Button>
-    </> : run && <Button variant="primary" className="primary" onPress={() => { run(cloud); grant(false) }}>
-      <ScanSearch size={17} /> Разобрать все
-    </Button>}
-    {!cloud && !pending && <small>Без разрешения проверим только на устройстве.</small>}
+      <Button variant="ghost" className="link" onPress={() => { grant(false); profiles.cancel() }}>Остановить без отправки</Button>
+    </div>}
   </div>
+  const actions = pending ? <div className="analysis-run">
+    <AnalysisConsent cloud={cloud} change={grant} resume />
+    <Button variant="primary" className="primary" isDisabled={!cloud} onPress={() => { grant(false); resume() }}>
+      <Play size={16}/> Продолжить
+    </Button>
+    <Button variant="ghost" className="link" onPress={() => { grant(false); cancel() }}>Завершить без Codex</Button>
+  </div> : run && <Launch size={index.byId.size} readiness={readiness} run={run} profiles={profiles} repeat={!!summary} />
+  const tools = <>
+    {!!index.byId.size && <Button variant="secondary" className="secondary analysis-ask" onPress={assistant}>
+      <Sparkles size={16}/> Спросить Codex
+    </Button>}
+    {refresh && <Button variant="ghost" className="analysis-row analysis-photos" onPress={refresh}>
+      <Camera size={18} /><span>Обновить фото</span><b>{number(photos)} из {number(total)}</b><ChevronRight size={15}/>
+    </Button>}
+  </>
   return (
     <div className="analysis-body">
       {summary ? <>
@@ -241,32 +335,32 @@ export function Analysis({ index, choose, photos, total, refresh, summary, missi
         {summary.run.notices.map((text,i) => <small key={i}>{text}</small>)}
         {!!pending && !running && actions}
         <Results summary={summary} select={select} scope={scope} choose={choose} />
+        {tools}
+        {!pending && run && <div className="run-again">{actions}</div>}
       </> : <>
-        <dl className="analysis-numbers">
-          <div><dt>Контактов</dt><dd>{number(index.byId.size)}</dd></div>
-          <div><dt>Компаний</dt><dd>{number(index.companies.length)}</dd></div>
-          <div><dt>Чатов</dt><dd>{number(index.groups.length)}</dd></div>
-        </dl>
-        {!!readiness?.unchecked && <div className="run-unchecked">Без проверки Codex <b>{number(readiness.unchecked)}</b></div>}
-        {run && actions}
-        <Breakdown index={index} choose={choose} />
-        {!!index.review && <Button variant="ghost" className="analysis-row" onPress={() => choose({insight:'review'})}>
-          <CircleHelp size={18}/><span>Нужно проверить</span><b>{number(index.review)}</b><ChevronRight size={15}/>
-        </Button>}
-        {!!index.unknown && <Button variant="ghost" className="analysis-row" onPress={() => choose({insight:'unknown'})}>
-          <Building2 size={18}/><span>Без компании</span><b>{number(index.unknown)}</b><ChevronRight size={15}/>
-        </Button>}
-        {!!missing && <Button variant="ghost" className="analysis-row" onPress={() => choose({insight:'missing'})}>
-          <ScanSearch size={18}/><span>Неполные профили</span><b>{number(missing)}</b><ChevronRight size={15}/>
-        </Button>}
+        {run ? actions : <div className="launch-total"><strong>0</strong><span>контактов</span></div>}
+        {!!index.byId.size && <Disclosure className="launch-details">
+          <Disclosure.Heading><Disclosure.Trigger>Состав картотеки<Disclosure.Indicator/></Disclosure.Trigger></Disclosure.Heading>
+          <Disclosure.Content><Disclosure.Body>
+            <dl className="analysis-numbers">
+              <div><dt>Без проверки Codex</dt><dd>{number(readiness?.unchecked ?? 0)}</dd></div>
+              <div><dt>Компаний</dt><dd>{number(index.companies.length)}</dd></div>
+              <div><dt>Чатов</dt><dd>{number(index.groups.length)}</dd></div>
+            </dl>
+            <Breakdown index={index} choose={choose} />
+            {!!index.review && <Button variant="ghost" className="analysis-row" onPress={() => choose({insight:'review'})}>
+              <CircleHelp size={18}/><span>Нужно проверить</span><b>{number(index.review)}</b><ChevronRight size={15}/>
+            </Button>}
+            {!!index.unknown && <Button variant="ghost" className="analysis-row" onPress={() => choose({insight:'unknown'})}>
+              <Building2 size={18}/><span>Без компании</span><b>{number(index.unknown)}</b><ChevronRight size={15}/>
+            </Button>}
+            {!!missing && <Button variant="ghost" className="analysis-row" onPress={() => choose({insight:'missing'})}>
+              <ScanSearch size={18}/><span>Неполные профили</span><b>{number(missing)}</b><ChevronRight size={15}/>
+            </Button>}
+            {tools}
+          </Disclosure.Body></Disclosure.Content>
+        </Disclosure>}
       </>}
-      {!!index.byId.size && <Button variant="secondary" className="secondary analysis-ask" onPress={assistant}>
-        <Sparkles size={16}/> Спросить Codex
-      </Button>}
-      {summary && !pending && run && <div className="run-again">{actions}</div>}
-      {refresh && <Button variant="ghost" className="analysis-row analysis-photos" onPress={refresh}>
-        <Camera size={18} /><span>Обновить фото</span><b>{number(photos)} из {number(total)}</b><ChevronRight size={15}/>
-      </Button>}
     </div>
   )
 }

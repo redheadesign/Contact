@@ -15,6 +15,7 @@ import { excludeDeleted, mergeMembers, webCard, type Member, type ImportOptions 
 import { ImportActions } from './ImportActions'
 import { collectPhotos, sourceChats } from './photos'
 import { ChatToolbar, SavedMark } from './Chats'
+import { connectWeb } from './webConnection'
 import './web-import.css'
 
 export type WebImportProps = ImportOptions & {
@@ -30,7 +31,7 @@ export type WebImportProps = ImportOptions & {
 }
 
 type Chat = Group & { uncertain?: boolean }
-type ChatList = { state: 'login' | 'ready'; groups: Chat[]; limited?: boolean }
+type ChatList = { state: 'loading' | 'login' | 'ready'; groups: Chat[]; limited?: boolean }
 type Roster = { members: Member[]; notices: string[] }
 type Progress = { title: string; index: number; total: number }
 
@@ -39,16 +40,26 @@ export function WebImport({ contacts, save, add, direct, photoMode, analyze, del
   const [picked, pick] = useState(new Set<string>())
   const [progress, setProgress] = useState<Progress>()
   const [roster, show] = useState<Roster>()
-  const [waiting, wait] = useState(false)
+  const [autoConnect] = useState(() => !!photoMode || contacts.some(c => c.source === 'Telegram Web'))
+  const [waiting, wait] = useState<'loading' | 'login' | 'chats' | undefined>(autoConnect ? 'loading' : undefined)
   const [folder, switchFolder] = useState(false)
   const [error, fail] = useState('')
   const generation = useRef(0)
   const running = useRef(false)
-  const timer = useRef<number | undefined>(undefined)
+  const connection = useRef<AbortController | null>(null)
+  const folderShown = useRef(false)
+
+  function hideFolder() {
+    if (!folderShown.current) return
+    folderShown.current = false
+    void invoke('telegram_web_hide').catch(() => {})
+  }
 
   function cancel() {
     ++generation.current
-    clearTimeout(timer.current)
+    connection.current?.abort()
+    connection.current = null
+    hideFolder()
     if (running.current) void invoke('telegram_web_cancel').catch(() => {})
     running.current = false
   }
@@ -56,51 +67,66 @@ export function WebImport({ contacts, save, add, direct, photoMode, analyze, del
   useEffect(() => {
     // The + action is explicit. On a returning Web account go straight to
     // the chat picker. Back and Cancel keep the alternative entry points.
-    if (!photoMode && !contacts.some(c => c.source === 'Telegram Web')) return
-    const launch = window.setTimeout(() => void connect(), 0)
+    if (!autoConnect) return
+    const ticket = generation.current
+    const launch = window.setTimeout(() => {
+      if (ticket === generation.current) void connect()
+    }, 0)
     return () => clearTimeout(launch)
   }, [])
+
+  async function openFolder() {
+    if (running.current || folderShown.current) return
+    const ticket = ++generation.current
+    folderShown.current = true
+    switchFolder(true)
+    try {
+      await invoke('telegram_web')
+      if (ticket !== generation.current && !folderShown.current) await invoke('telegram_web_hide')
+    } catch (e) {
+      if (ticket !== generation.current) return
+      folderShown.current = false
+      switchFolder(false)
+      fail(reason(e))
+      setChats(undefined)
+    }
+  }
 
   async function connect() {
     if (running.current) return
     const ticket = ++generation.current
+    const controller = new AbortController()
+    connection.current = controller
     running.current = true
-    wait(true)
+    wait('loading')
+    folderShown.current = false
     switchFolder(false)
     fail('')
     setChats(undefined)
     pick(new Set())
     try {
-      await invoke('telegram_web')
+      await connectWeb(controller.signal, () => wait('login'))
       if (ticket !== generation.current) return
-      async function check() {
-        try {
-          const list = await invoke<ChatList>('telegram_web_groups')
-          if (ticket !== generation.current) return
-          if (list.state === 'login') {
-            timer.current = window.setTimeout(check, 1200)
-            return
-          }
-          if (photoMode) {
-            const sources = sourceChats(contacts, photoMode.target)
-            const titles = new Map<string, number>()
-            for (const row of list.groups) titles.set(row.title, (titles.get(row.title) || 0) + 1)
-            pick(new Set(list.groups.filter(g => sources.has(g.title) && titles.get(g.title) === 1).map(g => g.id)))
-          }
-          setChats(list)
-        } catch (e) {
-          if (ticket !== generation.current) return
-          fail(reason(e))
-        }
-        running.current = false
-        wait(false)
+      wait('chats')
+      const list = await invoke<ChatList>('telegram_web_groups')
+      if (ticket !== generation.current) return
+      if (list.state !== 'ready') throw new Error('Telegram отключился. Подключитесь снова.')
+      if (photoMode) {
+        const sources = sourceChats(contacts, photoMode.target)
+        const titles = new Map<string, number>()
+        for (const row of list.groups) titles.set(row.title, (titles.get(row.title) || 0) + 1)
+        pick(new Set(list.groups.filter(g => sources.has(g.title) && titles.get(g.title) === 1).map(g => g.id)))
       }
-      void check()
+      setChats(list)
     } catch (e) {
       if (ticket !== generation.current) return
-      running.current = false
       fail(reason(e))
-      wait(false)
+    } finally {
+      if (ticket === generation.current) {
+        connection.current = null
+        running.current = false
+        wait(undefined)
+      }
     }
   }
 
@@ -168,7 +194,7 @@ export function WebImport({ contacts, save, add, direct, photoMode, analyze, del
 
   if (folder) return (
     <Card className="connect stack telegram-login web-login">
-      <ChatToolbar title="Сменить папку" label="К списку чатов" back={() => switchFolder(false)} />
+      <ChatToolbar title="Сменить папку" label="К списку чатов" back={() => { cancel(); switchFolder(false) }} />
       <FolderOpen className="web-folder" size={40} />
       <p className="muted">Откройте папку или архив в Telegram Web и обновите список здесь.</p>
       <Button variant="primary" className="primary" onPress={() => void connect()}>
@@ -182,11 +208,8 @@ export function WebImport({ contacts, save, add, direct, photoMode, analyze, del
       <ChatToolbar title={photoMode ? 'Фото контактов' : 'Выберите чаты'}
         label={photoMode ? 'В картотеку' : 'К входу в Telegram'}
         back={() => photoMode ? photoMode.close() : setChats(undefined)}>
-        <Button isIconOnly variant="ghost" className="icon" aria-label="Сменить папку" title="Сменить папку" onPress={() =>
-          void invoke('telegram_web').then(() => switchFolder(true), (e) => {
-            fail(reason(e))
-            setChats(undefined)
-          })}>
+        <Button isIconOnly variant="ghost" className="icon" aria-label="Сменить папку" title="Сменить папку в Telegram Web"
+          onPress={() => void openFolder()}>
           <FolderOpen size={18} />
         </Button>
         <Button isIconOnly variant="ghost" className="icon" aria-label="Обновить список чатов" title="Обновить список чатов"
@@ -235,19 +258,22 @@ export function WebImport({ contacts, save, add, direct, photoMode, analyze, del
       <svg className="web-logo" aria-hidden viewBox="0 0 24 24">
         <path d={siTelegram.path} fill="currentColor" />
       </svg>
-      <h2>{photoMode ? 'Фото контактов' : 'Telegram Web'}</h2>
-      <p className="muted">
-        {waiting
-          ? 'В настройках Telegram на телефоне выберите «Устройства» и нажмите «Подключить устройство».'
-          : photoMode ? 'Выберите чаты для обновления фотографий.' : 'Войдите, чтобы выбрать чаты и сохранить участников.'}
-      </p>
-      <Button variant="primary" className="primary" isDisabled={waiting} onPress={() => void connect()}>
-        {waiting ? <Spinner size="sm" /> : <QrCode size={17} />}
-        {waiting ? 'Подключаемся…' : 'Войти по QR-коду'}
-      </Button>
-      {waiting && (
-        <Button variant="ghost" className="link" onPress={() => { cancel(); wait(false) }}>Отменить</Button>
-      )}
+      {waiting ? <>
+        <h2 role="status">{waiting === 'login' ? 'Войдите в Telegram' :
+          waiting === 'chats' ? 'Загружаем чаты' : 'Подключаемся'}</h2>
+        {waiting === 'login' && <p className="muted">В открывшемся окне войдите в Telegram или разблокируйте его.</p>}
+        <ProgressBar aria-label="Подключение к Telegram" isIndeterminate>
+          <ProgressBar.Track><ProgressBar.Fill /></ProgressBar.Track>
+        </ProgressBar>
+        <Button variant="ghost" className="link" onPress={() => { cancel(); wait(undefined) }}>Отменить</Button>
+      </> : <>
+        <h2>{photoMode ? 'Фото контактов' : 'Вход в Telegram'}</h2>
+        <p className="muted">{photoMode ? 'Выберите чаты для обновления фотографий.' :
+          'Войдите, чтобы выбрать чаты и сохранить участников.'}</p>
+        <Button variant="primary" className="primary" onPress={() => void connect()}>
+          {error ? <><RefreshCw size={17} /> Повторить</> : <><QrCode size={17} /> Войти по QR-коду</>}
+        </Button>
+      </>}
       {photoMode && <Button variant="ghost" className="link" onPress={photoMode.close}>В картотеку</Button>}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="web-alternatives">
@@ -257,7 +283,7 @@ export function WebImport({ contacts, save, add, direct, photoMode, analyze, del
             Открыть в браузере
           </Button>
         )}
-        {!photoMode && <Button variant="ghost" className="link" onPress={add}>Добавить контакт</Button>}
+        {!photoMode && <Button variant="ghost" className="link" onPress={() => { cancel(); wait(undefined); add() }}>Добавить контакт</Button>}
         {!photoMode && <Button variant="ghost" className="link quiet" onPress={direct}>Подключить через API</Button>}
       </div>
     </Card>

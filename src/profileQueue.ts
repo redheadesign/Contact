@@ -1,0 +1,219 @@
+import { begin, remaining } from './batches'
+import type { Effort, Run } from './batchTypes'
+import { accepted, clock, findChannel, handle, keyFor, type Contact, type Data } from './model'
+
+// Stored only in the encrypted vault. A checkpoint is not permission to
+// resume after the app closes, and newly imported cards never join this run.
+export type ProfileItem = {
+  id: string
+  tgId: string
+  updatedAt: string
+  channel?: 'linked'
+  state: 'queued' | 'ready' | 'empty' | 'unavailable' | 'changed' | 'local'
+  posts?: number
+  linked?: boolean
+}
+export type ProfileRun = {
+  id: string
+  items: ProfileItem[]
+  model?: string
+  instruction: string
+  effort: Effort
+}
+type Result = {
+  status: 'ok'
+  id: string
+  bio: string
+  channel?: string
+  channelId?: string
+  linked?: boolean
+  channelTitle?: string
+  channelBio?: string
+  channelState: 'available' | 'none' | 'unknown'
+  channelPosts?: Contact['channelPosts']
+}
+export type ProfileReply = Result | {status: 'unavailable' | 'login' | 'limited' | 'unsupported' | 'cancelled'}
+export type ProfileProgress = {
+  phase: 'connecting' | 'login' | 'reading' | 'preparing' | 'pausing'
+  done: number
+  total: number
+  loaded: number
+  unavailable: number
+}
+
+export const hasPeer = (c: Contact) => /^[1-9]\d{0,15}$/.test(c.tgId) && Number(c.tgId) < 2 ** 52
+const active = (d: Data, c: Contact) => !d.deleted[keyFor(c)] && !d.reviews?.[keyFor(c)]?.archived
+
+export function startProfiles(data: Data, prefs: Pick<ProfileRun, 'effort' | 'model' | 'instruction'>): Data {
+  if (remaining(data.analysis) || data.profileRun) throw new Error('Сначала завершите текущую очередь.')
+  const items = data.contacts.filter(c => active(data, c)).map((c): ProfileItem => ({
+    id: c.id, tgId: c.tgId, updatedAt:c.updatedAt,
+    ...(hasPeer(c) ? { state:'queued', channel:'linked' } : { state:'local' }),
+  }))
+  if (!items.some(i => i.state === 'queued')) throw new Error('Нет доступных профилей Telegram.')
+  return {...data, analysis:undefined, profileRun: {id:crypto.randomUUID(), items,
+    effort:prefs.effort, model:prefs.model, instruction:prefs.instruction.trim()}}
+}
+
+export function profileProgress(run: ProfileRun): ProfileProgress {
+  const meter: ProfileProgress = {phase:'connecting',done:0,total:0,loaded:0,unavailable:0}
+  for (const item of run.items) {
+    if (item.state === 'local') continue
+    meter.total++
+    if (item.state !== 'queued') meter.done++
+    if (item.state === 'ready' || item.state === 'empty') meter.loaded++
+    if (item.state === 'unavailable') meter.unavailable++
+  }
+  return meter
+}
+
+// A collapsed panel or a temporarily missing field is not a request to
+// erase local notes. Never transfer an old preview to a different channel.
+function enrich(card: Contact, result: Result): Contact {
+  const next = {...card, profileState:'checked' as const, updatedAt:clock()}
+  if (!card.manual.includes('bio') && result.bio.trim()) next.bio = result.bio.trim()
+  const title = result.channelTitle?.trim()
+  const usable = title && !/^(?:@|[a-z][a-z\d+.-]*:)/i.test(title) ? title : ''
+  const link = findChannel(result.bio, handle(result.channel), usable)
+  if (!card.manual.includes('channel')) {
+    if (link.channel) {
+      Object.assign(next, link)
+      next.channelState = result.channelState === 'none' ? 'unknown' : result.channelState
+      next.channelTitle = title
+      next.channelPeerId = result.linked && /^-[1-9]\d{0,15}$/.test(result.channelId ?? '')
+        ? result.channelId : undefined
+      next.channelBio = result.channelBio
+      next.channelPosts = result.channelPosts?.filter(p => !p.forwarded).slice(0,3)
+    } else {
+      next.channelState = card.channel || title ? 'unknown' : result.channelState
+      if (!card.channel) next.channelSource = next.channelState === 'unknown' ? 'Не проверен' : ''
+    }
+  }
+  return accepted(next)
+}
+
+type Runner = {
+  read: () => Data
+  commit: (apply:(current:Data)=>Data) => Promise<void>
+  connect: (signal:AbortSignal, login:()=>void) => Promise<void>
+  request: (runId:string, item:ProfileItem) => Promise<ProfileReply>
+  progress: (value:ProfileProgress) => void
+  signal: AbortSignal
+}
+const failures = {
+  limited: 'Telegram ограничил запросы. Продолжите позже.',
+  login: 'Нужно заново войти в Telegram. Нажмите «Продолжить».',
+  unsupported: 'Не удалось прочитать профиль в Telegram Web. Очередь сохранена.',
+  cancelled: 'Соединение с Telegram прервано. Продолжите после подключения.',
+}
+const matches = (item: ProfileItem, c?:Contact) =>
+  c && c.id === item.id && item.tgId === c.tgId && item.updatedAt === c.updatedAt
+
+// Only one navigation at a time. Flush completed results on pause/error as
+// well as every 20 profiles, not an entire encrypted vault per network call.
+export async function collectProfiles({read,commit,connect,request,progress,signal}: Runner) {
+  const run = read().profileRun
+  if (!run) return
+  const runId = run.id
+  const meter = profileProgress(run)
+  const live = () => read().profileRun?.id === run.id && !signal.aborted
+  function report(phase: ProfileProgress['phase']) {
+    if (live()) progress({...meter,phase})
+  }
+  const buffer = new Map<string,{item:ProfileItem; card?:Contact}>()
+  async function flush() {
+    if (!buffer.size) return
+    await commit(data => {
+      if (data.profileRun?.id !== runId) return data
+      const reviews = {...data.reviews}
+      const applied = new Map<string,ProfileItem>()
+      const contacts = data.contacts.map(c => {
+        const row = buffer.get(c.id)
+        if (!row || !matches(row.item, c) || !active(data,c)) return c
+        const update = row.card
+        applied.set(c.id, update ? {...row.item,updatedAt:update.updatedAt} : row.item)
+        if (!update) return c
+        const key = keyFor(c)
+        const {analyzedAt:_, codexRevision:__, ...rest} = reviews[key] ?? {}
+        reviews[key] = rest
+        return update
+      })
+      const items = data.profileRun.items.map((row):ProfileItem => buffer.has(row.id)
+        ? applied.get(row.id) ?? {...row,state:'changed'} : row)
+      return {...data, reviews, contacts, profileRun:{...data.profileRun,items}}
+    })
+    buffer.clear()
+  }
+  let previous: Data | undefined
+  let cards = new Map<string,Contact>()
+  let misses = 0
+  if (!live()) return
+  if (meter.done < meter.total) {
+    report('connecting')
+    await connect(signal, () => report('login'))
+  }
+  try {
+    for (const item of run.items) {
+      if (!live()) return
+      if (item.state !== 'queued') continue
+      report('reading')
+      const data = read()
+      if (previous !== data) {
+        cards = new Map(data.contacts.map(c => [c.id,c]))
+        previous = data
+      }
+      const c = cards.get(item.id)
+      if (!c || !matches(item,c) || !active(data,c)) {
+        buffer.set(item.id,{item:{...item,state:'changed'}})
+      } else {
+        const reply = await request(run.id,item)
+        if (!live()) return
+        if (reply.status === 'unavailable') {
+          if (++misses >= 5) throw new Error('Несколько профилей подряд недоступны. Проверьте подключение к Telegram.')
+          buffer.set(item.id,{item:{...item,state:'unavailable'}})
+          meter.unavailable++
+        } else if (reply.status === 'ok') {
+          if (reply.id !== c.tgId) throw new Error('Telegram открыл другой профиль. Данные не сохранены.')
+          misses = 0
+          const card = enrich(c,reply)
+          buffer.set(item.id,{card,item:{...item,
+            state: card.bio || card.channel ? 'ready' : 'empty',
+            linked:reply.channelState === 'available',
+            posts:reply.channelPosts?.length ?? 0}})
+          meter.loaded++
+        } else throw new Error(failures[reply.status] ?? failures.unsupported)
+      }
+      meter.done++
+      report('reading')
+      if (buffer.size >= 20) await flush()
+    }
+  } finally {
+    await flush()
+  }
+  if (live()) report('preparing')
+}
+
+// Final handoff is one atomic store_save. No new IDs, archived records,
+// inaccessible profiles or edited snapshots are passed to the provider.
+export async function prepareProfiles(data:Data): Promise<Data> {
+  const run = data.profileRun
+  if (!run || run.items.some(i => i.state === 'queued')) throw new Error('Проверка профилей не завершена.')
+  const byId = new Map(data.contacts.map(c=>[c.id,c]))
+  const keys = new Set<string>()
+  const profiles: NonNullable<Run['profiles']> = {loaded:0,channels:0,posts:0,unavailable:[],changed:[]}
+  for (const item of run.items) {
+    const c = byId.get(item.id)
+    if (!c || !active(data,c) || c.tgId !== item.tgId) continue
+    keys.add(keyFor(c))
+    if (item.state === 'changed' || !matches(item,c)) profiles.changed.push(c.id)
+    else if (item.state === 'unavailable') profiles.unavailable.push(c.id)
+    else if (item.state !== 'local') {
+      profiles.loaded++
+      if (item.linked) profiles.channels++
+      profiles.posts += item.posts ?? 0
+    }
+  }
+  if (!keys.size) throw new Error('В очереди не осталось активных контактов.')
+  const {effort,model,instruction} = run
+  return begin({...data,profileRun:undefined}, keys, {cloud:true,profiles,effort,model,instruction})
+}

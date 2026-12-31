@@ -1,4 +1,4 @@
-//! WebK handles its own sign-in. Only web_members reads the requested lists.
+//! WebK handles its own sign-in. Only web_members reads requested data.
 //! The remote window has no Contact IPC permissions.
 use crate::{Reply, Session, LOCKED};
 use tauri::{
@@ -28,7 +28,23 @@ pub(super) fn dismiss(app: &AppHandle) -> bool {
 
 #[tauri::command]
 pub async fn telegram_web(app: AppHandle, session: State<'_, Session>) -> Reply<()> {
-    open(app, session, None)
+    open(app, session, None, true)
+}
+
+// Keep the ordinary Web K window and its origin restrictions. A returning
+// user stays in Contact. Only explicit login, folder or peer actions show it.
+#[tauri::command]
+pub async fn telegram_web_background(app: AppHandle, session: State<'_, Session>) -> Reply<()> {
+    open(app, session, None, false)
+}
+
+#[tauri::command]
+pub async fn telegram_web_hide(app: AppHandle, session: State<'_, Session>) -> Reply<()> {
+    drop(session.guard()?);
+    if let Some(window) = app.get_webview_window(LABEL) {
+        window.hide().map_err(|_| UNAVAILABLE)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -40,7 +56,7 @@ pub async fn telegram_web_person(
     if !crate::web_members::numeric_id(&id) {
         return Err("Не удалось открыть профиль.".into());
     }
-    open(app, session, Some(id))
+    open(app, session, Some(id), true)
 }
 
 fn group_peer(id: &str) -> bool {
@@ -59,10 +75,15 @@ pub async fn telegram_web_group(
     if !group_peer(&id) {
         return Err("Не удалось открыть общий чат.".into());
     }
-    open(app, session, Some(id))
+    open(app, session, Some(id), true)
 }
 
-fn open(app: AppHandle, session: State<'_, Session>, peer: Option<String>) -> Reply<()> {
+fn open(
+    app: AppHandle,
+    session: State<'_, Session>,
+    peer: Option<String>,
+    show: bool,
+) -> Reply<()> {
     drop(session.guard()?);
     let mut url = Url::parse(ADDRESS).map_err(|_| UNAVAILABLE)?;
     url.set_fragment(peer.as_deref());
@@ -82,6 +103,7 @@ fn open(app: AppHandle, session: State<'_, Session>, peer: Option<String>) -> Re
             .min_inner_size(400., 510.)
             .center()
             .visible(false)
+            .focused(false)
             .profile_identifier(*b"contact-webk-v01")
             .devtools(false)
             .on_navigation(allowed)
@@ -104,6 +126,9 @@ fn open(app: AppHandle, session: State<'_, Session>, peer: Option<String>) -> Re
     {
         dismiss(&app);
         return Err(LOCKED.into());
+    }
+    if !show {
+        return window.hide().map_err(|_| UNAVAILABLE.into());
     }
     window.show().map_err(|_| UNAVAILABLE)?;
     let _ = window.unminimize();

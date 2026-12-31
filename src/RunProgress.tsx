@@ -3,6 +3,7 @@ import { CircleAlert, CircleCheck, CirclePause, Pause } from 'lucide-react'
 import type { RunProgress } from './batchTypes'
 import { codexProgress, type Summary } from './summary'
 import { Button } from './Kit'
+import { profileProgress, type ProfileProgress, type ProfileRun } from './profileQueue'
 
 const number = (value: number) => value.toLocaleString('ru-RU')
 const phaseLabels = {
@@ -18,6 +19,46 @@ export function PreparingAnalysis() {
     <ProgressBar className="run-meter" aria-label="Подготовка карточек" isIndeterminate>
       <ProgressBar.Track><ProgressBar.Fill /></ProgressBar.Track>
     </ProgressBar>
+  </Card>
+}
+
+const profilePhases = {
+  connecting: 'Подключаем Telegram',
+  login: 'Заверши вход в Telegram',
+  reading: 'Проверяем профили и каналы',
+  preparing: 'Готовим данные для Codex',
+  pausing: 'Сохраняем очередь',
+}
+
+export function ProfileMeter({queue, live, running, problem, pause}: {
+  queue: ProfileRun; live?: ProfileProgress; running:boolean; problem:string; pause:()=>void
+}) {
+  const {done, total, loaded, unavailable, phase} = live ?? profileProgress(queue)
+  const percent = total ? Math.min(done < total ? 99.9 : 100, Math.round(done * 1000 / total) / 10) : 0
+  const ratio = number(done) + ' из ' + number(total)
+  return <Card className="run-card" data-state={problem ? 'error' : running ? 'active' : 'paused'}>
+    <div className="run-heading">
+      <div className="run-status" role="status">
+        {running ? <Spinner size="sm" aria-hidden /> : problem ? <CircleAlert /> : <CirclePause />}
+        <span>{running ? profilePhases[phase] : 'Обновление на паузе'}</span>
+      </div>
+      {running && phase !== 'pausing' && <Button className="run-pause" variant="secondary" size="sm" onPress={pause}>
+        <Pause size={15}/> Пауза
+      </Button>}
+    </div>
+    <ProgressBar className="run-meter" aria-label="Профили Telegram" aria-valuetext={ratio}
+      value={done} maxValue={total || 1}>
+      <div className="run-amount">
+        <ProgressBar.Output>{done && !percent ? '<0,1' : number(percent)}%</ProgressBar.Output>
+        <span>{ratio}</span>
+      </div>
+      <ProgressBar.Track><ProgressBar.Fill /></ProgressBar.Track>
+    </ProgressBar>
+    <div className="run-caption">
+      <span>Получено {number(loaded)}</span>
+      <span>{unavailable ? 'Недоступно ' + number(unavailable) : 'Далее — Codex'}</span>
+    </div>
+    {problem && <p className="error" role="alert">{problem}</p>}
   </Card>
 }
 

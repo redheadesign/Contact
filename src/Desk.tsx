@@ -51,6 +51,8 @@ import { Analysis, Preferences, report } from './Analysis'
 import { PreparingAnalysis } from './RunProgress'
 import { hasCodexEvidence } from './evidence'
 import { WebImport } from './WebImport'
+import { connectWeb } from './webConnection'
+import { collectProfiles, hasPeer, prepareProfiles, startProfiles, type ProfileProgress } from './profileQueue'
 import { LocalPhotos } from './parts'
 import { collectPhotos } from './photos'
 import { ArchiveList } from './Archive'
@@ -106,10 +108,11 @@ export function Desk(props: {
   const { active, archived } = useMemo(() => collections(data), [data.contacts, data.reviews])
   const index = useMemo(() => indexContacts(active), [active])
   const [dialogue, setDialogue] = useState<Conversation>(() => db.goal ? [db.goal] : [])
-  const [effort, changeEffort] = useState<Effort>(db.analysisDraft?.effort ?? db.analysis?.effort ?? 'auto')
-  const [model, changeModel] = useState(db.analysis?.model ?? '')
-  const [instruction, setInstruction] = useState(db.analysisDraft?.instruction ?? db.analysis?.instruction ?? '')
+  const [effort, changeEffort] = useState<Effort>(db.profileRun?.effort ?? db.analysisDraft?.effort ?? db.analysis?.effort ?? 'auto')
+  const [model, changeModel] = useState(db.profileRun?.model ?? db.analysis?.model ?? '')
+  const [instruction, setInstruction] = useState(db.profileRun?.instruction ?? db.analysisDraft?.instruction ?? db.analysis?.instruction ?? '')
   const [progress, showProgress] = useState<RunProgress>()
+  const [profileMeter, setProfileMeter] = useState<ProfileProgress>()
   const [running, setRunning] = useState(false)
   const [problem, setProblem] = useState('')
   const controller = useRef<AbortController | null>(null)
@@ -127,11 +130,11 @@ export function Desk(props: {
   const search = (c: Contact, f: Filters) => matchesIndexed(c, f, index.byId.get(c.id)!)
   const [tab, go] = useState<'contacts' | 'tg'>('contacts'),
     [ready, online] = useState(false)
-  const [page, open] = useState<Page | undefined>(() => native && remaining(db.analysis) ? 'analysis' : undefined),
+  const [page, open] = useState<Page | undefined>(() => native && (db.profileRun || remaining(db.analysis)) ? 'analysis' : undefined),
     [pending, view] = useState<Contact>(empty),
     [warn, warning] = useState('')
   const readiness = useMemo(() => {
-    if (page !== 'analysis' || remaining(data.analysis) || !active.length) return
+    if (page !== 'analysis' || data.profileRun || remaining(data.analysis) || !active.length) return
     return {
       eligible: active.filter(hasCodexEvidence).length,
       unchecked: active.filter(c => !data.reviews?.[keyFor(c)]?.codexRevision).length,
@@ -279,6 +282,11 @@ export function Desk(props: {
   }, [request])
   const jump = (t: typeof tab) => {
     if (working.current) return
+    if (t === 'tg' && latest.current.profileRun && controller.current) {
+      navigate('analysis')
+      notify('Приостановите обновление профилей.')
+      return
+    }
     if (demo && t === 'tg' && !native) {
       notify('Подключение доступно в приложении Contact.')
       return
@@ -317,19 +325,67 @@ export function Desk(props: {
   function pauseAnalysis() {
     if (!controller.current) return
     controller.current.abort()
+    if (latest.current.profileRun) {
+      setProfileMeter(value => value && {...value, phase:'pausing'})
+      void invoke('telegram_web_cancel').catch(() => {})
+      return
+    }
     controller.current = null
     showProgress(undefined)
     setRunning(false)
     void invoke('codex_cancel', {kind:'analyze'}).catch(() => {})
   }
-  useEffect(() => () => { controller.current?.abort() }, [])
+  useEffect(() => () => {
+    if (controller.current && latest.current.profileRun) void invoke('telegram_web_cancel').catch(() => {})
+    controller.current?.abort()
+    controller.current = null
+  }, [])
+
+  function startProfileAnalysis() {
+    if (working.current || controller.current || demo) return
+    setProblem('')
+    selectScope()
+    void task(() => save(startProfiles(data,{model,effort,instruction})), () => void resumeAnalysis())
+  }
+  function discardProfiles() {
+    const run = data.profileRun
+    if (!run || controller.current) return
+    void task(() => save({...data,profileRun:undefined,
+      analysisDraft:{instruction:run.instruction,effort:run.effort}}), () => setProblem(''))
+  }
   async function resumeAnalysis() {
-    if (controller.current || !remaining(latest.current.analysis) || demo) return
+    if (controller.current || demo || (!latest.current.profileRun && !remaining(latest.current.analysis))) return
     const handle = new AbortController()
     controller.current = handle
     setProblem('')
     setRunning(true)
     try {
+      if (latest.current.profileRun) {
+        await collectProfiles({
+          read: () => latest.current,
+          signal:handle.signal, connect:connectWeb, progress:setProfileMeter,
+          request: (runId, item) => invoke('telegram_web_profile', {runId, id:item.tgId, channel:item.channel}),
+          commit:async apply => {
+            // Flush completed profiles when pausing, but never after lock or disposal.
+            while (working.current && controller.current === handle) await new Promise(resolve => setTimeout(resolve,50))
+            if (controller.current !== handle) return
+            const next = apply(latest.current)
+            if (next !== latest.current) await save(next,false,true)
+          },
+        })
+        while (!handle.signal.aborted && latest.current.profileRun) {
+          while (working.current && !handle.signal.aborted) await new Promise(resolve => setTimeout(resolve,50))
+          if (handle.signal.aborted) return
+          const current = latest.current
+          const next = await prepareProfiles(current)
+          if (handle.signal.aborted) return
+          if (current !== latest.current || working.current) continue
+          await save(next,false,true)
+          break
+        }
+        if (handle.signal.aborted) return
+        setProfileMeter(undefined)
+      }
       await processRun({
         signal: handle.signal,
         read: () => latest.current,
@@ -349,7 +405,12 @@ export function Desk(props: {
     } catch (e) {
       if (!handle.signal.aborted) setProblem(reason(e))
     } finally {
-      if (handle === controller.current) { controller.current = null; showProgress(undefined); setRunning(false) }
+      if (handle === controller.current) {
+        controller.current = null
+        showProgress(undefined)
+        setProfileMeter(undefined)
+        setRunning(false)
+      }
     }
   }
   function finishLocal() {
@@ -365,7 +426,7 @@ export function Desk(props: {
   }
   function runAnalysis(cloud: boolean, incoming?: Contact[], notices: string[] = []) {
     if (working.current || demo) return
-    if (remaining(data.analysis)) {
+    if (data.profileRun || remaining(data.analysis)) {
       navigate('analysis')
       notify('Сначала завершите текущий разбор.')
       return
@@ -549,6 +610,11 @@ export function Desk(props: {
   }
   function startPhotos(target?: string) {
     if (working.current) return
+    if (data.profileRun && controller.current) {
+      navigate('analysis')
+      notify('Приостановите обновление профилей.')
+      return
+    }
     navigate()
     setPictures({target})
     go('tg')
@@ -654,7 +720,7 @@ export function Desk(props: {
                 filter={() => navigate(page === 'filters' ? undefined : 'filters')}
                 add={() => {
                   if (!native) { navigate('add'); view(empty()); return }
-                  if (remaining(data.analysis)) { navigate('analysis'); notify('Сначала завершите текущий разбор.'); return }
+                  if (data.profileRun || remaining(data.analysis)) { navigate('analysis'); notify('Сначала завершите текущий разбор.'); return }
                   jump('tg')
                 }}
                 inDemo={demo}
@@ -737,6 +803,8 @@ export function Desk(props: {
                     select={c => localContact(c, 'archive')} restore={c => move(c)} busy={busy} />}
                   {page === 'loading' && <p className="muted">Получаем сведения профиля…</p>}
                   {page === 'analysis' && <Analysis run={active.length ? runAnalysis : undefined} index={index} photos={photoCount} total={totalTg}
+                    profiles={!demo ? {queue:data.profileRun, live:profileMeter, count:active.filter(hasPeer).length,
+                      start:startProfileAnalysis, cancel:discardProfiles} : undefined}
                     summary={summary} scope={scope} select={selectScope} missing={active.filter(profileMissing).length}
                     progress={progress} readiness={readiness}
                     running={running} problem={problem} pause={pauseAnalysis} cancel={finishLocal}

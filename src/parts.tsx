@@ -229,6 +229,7 @@ export function Editor({
     }
     if (key === 'channel' || next.channel !== c.channel) {
       next.channelTitle = undefined
+      next.channelPeerId = undefined
       next.channelBio = undefined
       next.channelPosts = undefined
     }
@@ -365,6 +366,8 @@ function ChannelCard({ c, demo, fail }: { c: Contact; demo: boolean; fail: (mess
   const channel = channelDetails(c)
   if (!channel) return null
   const { title, username, label, post, postTarget } = channel
+  const peer = c.channelState === 'available' && c.channelSource.startsWith('Профиль') &&
+    c.channelPeerId && isGroupId(c.channelPeerId) ? c.channelPeerId : undefined
   const sample = demo && c.id === 'demo-0' && title === 'Пиксель в среду'
   const thumbnail = sample ? demoTransfer : channel.thumbnail
   const text = post?.text || 'Публикация с медиа'
@@ -372,9 +375,10 @@ function ChannelCard({ c, demo, fail }: { c: Contact; demo: boolean; fail: (mess
   async function open(target: string) {
     fail('')
     try {
-      await invoke('link', { target })
+      if (!target && peer) await invoke('telegram_web_group', {id:peer})
+      else await invoke('link', { target })
     } catch {
-      fail(target === postTarget ? 'Не удалось открыть публикацию в Telegram.' : 'Не удалось открыть канал в Telegram.')
+      fail(target && target === postTarget ? 'Не удалось открыть публикацию в Telegram.' : 'Не удалось открыть канал в Telegram.')
     }
   }
   const heading = (
@@ -393,7 +397,7 @@ function ChannelCard({ c, demo, fail }: { c: Contact; demo: boolean; fail: (mess
         {!post && username && username !== title && <small>{username}</small>}
       </span>
       {date && <time dateTime={post.date}>{date}</time>}
-      {username && !demo && <ArrowUpRight size={15} />}
+      {(username || peer) && !demo && <ArrowUpRight size={15} />}
     </>
   )
   return (
@@ -401,7 +405,7 @@ function ChannelCard({ c, demo, fail }: { c: Contact; demo: boolean; fail: (mess
       <h3>{label}</h3>
       <div className={'channel-card' + (post ? ' with-post' : '')}>
         <div className="channel-copy">
-          {username && !demo ? (
+          {(username || peer) && !demo ? (
             <Button className="channel-heading" variant="ghost" aria-label={'Открыть канал ' + title}
               onPress={() => void open(username)}>{heading}</Button>
           ) : <div className="channel-heading">{heading}</div>}

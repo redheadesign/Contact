@@ -143,7 +143,12 @@ fn replace_data(doc: &mut Value, data: Value) {
 }
 
 #[tauri::command]
-async fn store_save(session: State<'_, Session>, data: Value, backup: bool) -> Reply<()> {
+async fn store_save(
+    app: tauri::AppHandle,
+    session: State<'_, Session>,
+    data: Value,
+    backup: bool,
+) -> Reply<()> {
     let _guard = session.guard()?;
     let mut data = data;
     tg_app::strip_legacy(&mut data);
@@ -155,7 +160,9 @@ async fn store_save(session: State<'_, Session>, data: Value, backup: bool) -> R
         vault::backup()?;
     }
     replace_data(&mut doc, data);
-    vault::save(&doc)
+    vault::save(&doc)?;
+    web_members::invalidate_profiles(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -537,6 +544,10 @@ fn main() {
         tg_app::telegram_configure,
         tg_app::telegram_forget,
         web_login::telegram_web,
+        web_login::telegram_web_background,
+        web_login::telegram_web_hide,
+        web_members::telegram_web_status,
+        web_members::telegram_web_profile,
         web_login::telegram_web_person,
         web_login::telegram_web_group,
         web_members::telegram_web_groups,

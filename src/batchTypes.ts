@@ -27,6 +27,13 @@ export type RunItem = {
   reused?: boolean
 }
 export type Run = {
+  profiles?: {
+    loaded: number
+    channels: number
+    posts: number
+    unavailable: string[]
+    changed: string[]
+  }
   id: string
   created: string
   title: string

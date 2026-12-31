@@ -1,0 +1,401 @@
+//! One pending, persisted profile at a time. The Web K window receives only
+//! the requested peer and channel scope, never the address book or run ID.
+use super::{
+    clean, evaluate, numeric_id, Reply, Session, WebAccess, CANCELLED, GROUPS, JOB, LABEL, REOPEN,
+    RETRY,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Manager};
+
+const PROFILE: &str = include_str!("../webk_profile.js");
+const PAUSE: Duration = Duration::from_secs(2);
+const OUT_OF_SCOPE: &str = "Контакт или канал не входит в текущую очередь.";
+
+fn handle(s: &str) -> bool {
+    s.strip_prefix('@').is_some_and(|name| {
+        (3..=32).contains(&name.len())
+            && name.as_bytes()[0].is_ascii_alphabetic()
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    })
+}
+
+fn channel_id(s: &str) -> bool {
+    s.strip_prefix('-').is_some_and(numeric_id)
+}
+
+pub(super) struct Scope {
+    run_id: String,
+    queued: HashMap<String, Option<String>>,
+}
+
+impl Scope {
+    // Cache IDs only. Lock, cancellation, navigation and every successful
+    // vault write invalidate this cache. Consume each grant on first use.
+    fn new(data: &Value, run_id: &str) -> Reply<Self> {
+        let run = &data["profileRun"];
+        if run_id.is_empty() || run_id.len() > 64 || run["id"] != run_id {
+            return Err(OUT_OF_SCOPE.into());
+        }
+        let saved: HashSet<_> = data["contacts"]
+            .as_array()
+            .ok_or(OUT_OF_SCOPE)?
+            .iter()
+            .filter_map(|card| {
+                Some((
+                    card["id"].as_str()?,
+                    card["tgId"].as_str()?,
+                    card["updatedAt"].as_str()?,
+                ))
+            })
+            .collect();
+        let mut queued = HashMap::new();
+        for item in run["items"].as_array().ok_or(OUT_OF_SCOPE)? {
+            if item["state"] != "queued" {
+                continue;
+            }
+            let Some(id) = item["tgId"].as_str().filter(|s| numeric_id(s)) else {
+                continue;
+            };
+            let key = format!("tg:{id}");
+            let (Some(card), Some(stamp)) = (item["id"].as_str(), item["updatedAt"].as_str())
+            else {
+                continue;
+            };
+            if !saved.contains(&(card, id, stamp))
+                || !data["reviews"][&key]["archived"].is_null()
+                || data["deleted"].get(&key).is_some()
+            {
+                continue;
+            }
+            let channel = match &item["channel"] {
+                Value::Null => None,
+                Value::String(s) if s == "linked" || handle(s) || channel_id(s) => Some(s.clone()),
+                _ => continue,
+            };
+            if queued.insert(id.to_owned(), channel).is_some() {
+                return Err(OUT_OF_SCOPE.into());
+            }
+        }
+        Ok(Self {
+            run_id: run_id.to_owned(),
+            queued,
+        })
+    }
+
+    fn consume(&mut self, id: &str, channel: Option<&str>) -> Reply<()> {
+        if self.queued.get(id).map(|s| s.as_deref()) != Some(channel) {
+            return Err(OUT_OF_SCOPE.into());
+        }
+        self.queued.remove(id);
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Profile {
+    status: String,
+    id: Option<String>,
+    bio: Option<String>,
+    channel: Option<String>,
+    channel_id: Option<String>,
+    linked: Option<bool>,
+    channel_title: Option<String>,
+    channel_state: Option<String>,
+    channel_bio: Option<String>,
+    channel_posts: Option<Vec<Post>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Post {
+    text: String,
+    date: String,
+    #[serde(default)]
+    authored: bool,
+}
+
+fn text(raw: &str, limit: usize) -> String {
+    raw.lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+        .chars()
+        .filter(|c| {
+            *c == '\n'
+                || (!c.is_control()
+                    && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        })
+        .take(limit)
+        .collect()
+}
+
+fn checked(page: Profile, id: &str, channel: Option<&str>) -> Reply<Value> {
+    match page.status.as_str() {
+        "unavailable" | "limited" | "login" | "unsupported" | "cancelled" => {
+            return Ok(json!({"status":page.status}));
+        }
+        "ok" if page.id.as_deref() == Some(id) => {}
+        _ => return Err(OUT_OF_SCOPE.into()),
+    }
+    let state = match page.channel_state.as_deref() {
+        Some(v @ ("available" | "none" | "unknown")) => v,
+        _ => return Err(RETRY.into()),
+    };
+    let mut result = json!({
+        "status":"ok", "id":id, "bio":text(page.bio.as_deref().ok_or(RETRY)?,256),
+        "channelState":state
+    });
+    if state == "none" {
+        return Ok(result);
+    }
+    let username = page.channel.as_deref().filter(|name| handle(name));
+    let peer = page.channel_id.as_deref().filter(|s| channel_id(s));
+    if let Some(name) = username {
+        result["channel"] = json!(name);
+    }
+    if let Some(peer) = peer {
+        result["channelId"] = json!(peer);
+    }
+    if let Some(name) = page.channel_title.as_deref() {
+        result["channelTitle"] = json!(clean(name));
+    }
+    // Seeing a link in a profile grants no access to the channel content.
+    let linked = page.linked == Some(true) && peer.is_some();
+    if linked {
+        result["linked"] = json!(true);
+    }
+    let allowed = match channel {
+        Some("linked") => linked,
+        Some(key) => {
+            linked && (peer == Some(key) || username.is_some_and(|s| s.eq_ignore_ascii_case(key)))
+        }
+        None => false,
+    };
+    if !allowed || state != "available" {
+        return Ok(result);
+    }
+    if let Some(bio) = page.channel_bio {
+        result["channelBio"] = json!(text(&bio, 256));
+    }
+    if let Some(posts) = page.channel_posts {
+        if posts.len() > 3 {
+            return Err(RETRY.into());
+        }
+        let mut accepted = Vec::new();
+        for post in posts {
+            let body = text(&post.text, 500);
+            let Ok(date) = chrono::DateTime::parse_from_rfc3339(&post.date) else {
+                continue;
+            };
+            if body.is_empty() || date > chrono::Utc::now() || date.timestamp() < 0 {
+                continue;
+            }
+            let date = date
+                .to_utc()
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            accepted.push(json!({"text":body,"date":date,"authored":post.authored}));
+        }
+        result["channelPosts"] = json!(accepted);
+    }
+    Ok(result)
+}
+
+fn begin(app: &AppHandle, run_id: &str, id: &str, channel: Option<&str>) -> Reply<(u128, Instant)> {
+    let session = app.state::<Session>();
+    let _guard = session.guard()?;
+    let state = app.state::<WebAccess>();
+    let mut access = state.0.lock().map_err(|_| RETRY)?;
+    if access.active.is_some() {
+        return Err(super::BUSY.into());
+    }
+    if access
+        .profiles
+        .as_ref()
+        .is_none_or(|scope| scope.run_id != run_id)
+    {
+        access.profiles = Some(Scope::new(&crate::vault::load()?["data"], run_id)?);
+    }
+    access
+        .profiles
+        .as_mut()
+        .ok_or(OUT_OF_SCOPE)?
+        .consume(id, channel)?;
+    let (key, _) = access.begin(None)?;
+    let now = Instant::now();
+    let start = access.next_profile.unwrap_or(now).max(now);
+    access.next_profile = Some(start + PAUSE);
+    Ok((key, start))
+}
+
+fn script(action: &str, key: u128, id: &str, channel: Option<&str>) -> String {
+    if action != "start" {
+        return super::script(action, key, 0, None);
+    }
+    let params = json!([action, key.to_string(), null, null, {"id":id,"channel":channel}]);
+    format!("(()=>{{\n{GROUPS}\n{PROFILE}\n{JOB}\nreturn webkJob(...{params});\n}})()")
+}
+
+pub(super) fn read(app: &AppHandle, run_id: &str, id: &str, channel: Option<&str>) -> Reply<Value> {
+    let window = app.get_webview_window(LABEL).ok_or(REOPEN)?;
+    let state = app.state::<WebAccess>();
+    let (key, start) = begin(app, run_id, id, channel)?;
+    let result = (|| {
+        let poll = script("poll", key, id, channel);
+        let mut first = true;
+        let mut budget = 64 * 1024;
+        loop {
+            {
+                let access = state.0.lock().map_err(|_| RETRY)?;
+                if access.active != Some(key) || access.profiles.is_none() {
+                    return Err(CANCELLED.into());
+                }
+            }
+            if Instant::now() < start {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            if start.elapsed() > Duration::from_secs(90) {
+                return Err("Telegram не успел загрузить профиль. Попробуйте позже.".into());
+            }
+            let url = window.url().map_err(|_| REOPEN)?;
+            if !crate::web_login::allowed(&url) || !matches!(url.path(), "/k/" | "/k") {
+                return Err(REOPEN.into());
+            }
+            let code = if first {
+                script("start", key, id, channel)
+            } else {
+                poll.clone()
+            };
+            first = false;
+            let page: Profile = evaluate(&window, code, &mut budget)?;
+            if page.status != "waiting" {
+                return checked(page, id, channel);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    })();
+    let _ = window.eval(script("clear", key, id, channel));
+    let session = app.state::<Session>();
+    let _guard = session.guard()?;
+    let mut access = state.0.lock().map_err(|_| RETRY)?;
+    access.finish(key, None)?;
+    if access.profiles.is_none() {
+        return Err(CANCELLED.into());
+    }
+    // Login, a limit or a failed navigation pauses this run. Re-check the
+    // encrypted checkpoint if the user later chooses to resume that item.
+    if result.as_ref().ok().and_then(|v| v["status"].as_str()) != Some("ok") {
+        access.profiles = None;
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn example() -> Value {
+        json!({
+            "contacts":[{"id":"local","tgId":"42","updatedAt":"stamp"}],
+            "profileRun":{"id":"run","items":[{
+                "id":"local","tgId":"42","updatedAt":"stamp","state":"queued","channel":"linked"
+            }]}
+        })
+    }
+
+    #[test]
+    fn only_a_current_saved_target_can_be_consumed_once() {
+        let data = example();
+        assert!(Scope::new(&data, "different").is_err());
+        let mut scope = Scope::new(&data, "run").unwrap();
+        assert!(scope.consume("43", Some("linked")).is_err());
+        assert!(scope.consume("42", Some("@other")).is_err());
+        assert!(scope.consume("42", None).is_err());
+        scope.consume("42", Some("linked")).unwrap();
+        assert!(scope.consume("42", Some("linked")).is_err());
+
+        for field in ["id", "tgId", "updatedAt", "state", "channel"] {
+            let mut data = example();
+            data["profileRun"]["items"][0][field] = json!("invalid");
+            assert!(Scope::new(&data, "run").unwrap().queued.is_empty());
+        }
+        let mut data = example();
+        data["deleted"] = json!({"tg:42":"time"});
+        assert!(Scope::new(&data, "run").unwrap().queued.is_empty());
+        let mut data = example();
+        data["reviews"] = json!({"tg:42":{"archived":"manual"}});
+        assert!(Scope::new(&data, "run").unwrap().queued.is_empty());
+        let mut data = example();
+        data["profileRun"]["items"][0]["channel"] = Value::Null;
+        let mut scope = Scope::new(&data, "run").unwrap();
+        assert!(scope.consume("42", Some("linked")).is_err());
+        scope.consume("42", None).unwrap();
+    }
+
+    fn response() -> Value {
+        json!({
+            "status":"ok","id":"42","bio":"X".repeat(300),
+            "channelState":"available","linked":true,"channelId":"-123","channel":"@Demo",
+            "channelTitle":"Example","channelBio":"Bio",
+            "channelPosts":[
+                {"date":"2024-01-01T00:00:00.000Z","text":"Local preview"},
+                {"date":"bad","text":"Invalid date","authored":true},
+                {"date":"2023-01-01T00:00:00.000Z","text":"Profile content","authored":true}
+            ]
+        })
+    }
+    fn profile(value: Value) -> Profile {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn channel_content_requires_its_own_scope_and_verified_link() {
+        for grant in [None, Some("@another"), Some("-77")] {
+            let accepted = checked(profile(response()), "42", grant).unwrap();
+            assert_eq!(accepted["channelTitle"], "Example");
+            assert!(accepted.get("channelBio").is_none());
+            assert!(accepted.get("channelPosts").is_none());
+        }
+        for grant in ["linked", "-123", "@demo"] {
+            let accepted = checked(profile(response()), "42", Some(grant)).unwrap();
+            assert_eq!(accepted["bio"].as_str().unwrap().len(), 256);
+            assert_eq!(accepted["channelBio"], "Bio");
+            let posts = accepted["channelPosts"].as_array().unwrap();
+            assert_eq!(posts.len(), 2);
+            assert_eq!(posts[0]["authored"], false);
+            assert_eq!(posts[1]["authored"], true);
+
+            let mut data = response();
+            data["linked"] = json!(false);
+            let unlinked = checked(profile(data), "42", Some(grant)).unwrap();
+            assert!(unlinked.get("channelPosts").is_none());
+        }
+    }
+
+    #[test]
+    fn wrong_replies_and_unrelated_remote_fields_are_not_admitted() {
+        assert!(checked(profile(response()), "43", Some("linked")).is_err());
+        let mut data = response();
+        data["channelPosts"][0]["forwarded"] = json!(true);
+        assert!(serde_json::from_value::<Profile>(data).is_err());
+        let mut data = response();
+        data["channelPosts"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"text":"Fourth","date":"bad"}));
+        assert!(checked(profile(data), "42", Some("linked")).is_err());
+        let mut data = response();
+        data["status"] = json!("limited");
+        assert_eq!(
+            checked(profile(data), "42", Some("linked")).unwrap(),
+            json!({"status":"limited"})
+        );
+    }
+}

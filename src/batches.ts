@@ -5,10 +5,19 @@ import type { Batch, Effort, Row, Run, RunItem, RunProgress } from './batchTypes
 
 export const batchSize = 500
 const versions = { rules: 1, dictionary: 1, decision: 1 }
-type Options = { cloud: boolean; effort: Effort; model?: string; instruction?: string; title?: string; notices?: string[] }
+type Options = { cloud: boolean; effort: Effort; model?: string; instruction?: string; title?: string; notices?: string[]; profiles?: Run['profiles'] }
 
 const eligible = (data: Data, c: Contact) =>
   !data.deleted[keyFor(c)] && !data.reviews?.[keyFor(c)]?.archived
+
+// A profile refresh covers profiles and their linked channels only. A
+// self-introduction from a group has its own context and stays on device.
+function analysisInput(c:Contact, run:Run) {
+  if (!run.profiles || !c.tgId) return c
+  const linked = c.channelState === 'available' && c.channelSource.startsWith('Профиль')
+  return {...c, intro:undefined, introDate:undefined,
+    channelState:linked ? c.channelState : 'unknown' as const}
+}
 
 // Identity, archive flags and review history never go to the provider. The
 // digest is only a local cache key. Re-ordering JSON keys on disk is harmless.
@@ -38,20 +47,26 @@ export function remaining(run?: Run) {
 export async function begin(data: Data, keys: Set<string>, options: Options): Promise<Data> {
   const selected = data.contacts.filter(c => keys.has(keyFor(c)) && eligible(data, c))
   if (!selected.length) throw new Error('В выборке нет доступных контактов.')
-  const { next } = analyzeAll({ ...data, contacts: selected })
+  const unavailable = new Set(options.profiles?.unavailable)
+  const changed = new Set(options.profiles?.changed)
+  const { next } = analyzeAll({ ...data, contacts: selected.filter(c =>
+    !unavailable.has(c.id) && !changed.has(c.id)) })
   const run: Run = {
     id: crypto.randomUUID(), created: clock(), title: options.title || 'Вся картотека',
     notices: options.notices ?? [], effort: options.effort, versions, items: [], calls: 0,
+    profiles: options.profiles,
     cloud: options.cloud, model: options.cloud ? options.model || undefined : undefined,
     instruction: options.cloud ? options.instruction?.trim() || undefined : undefined,
   }
   const byId = new Map(next.contacts.map(c => [c.id, c]))
-  for (let offset = 0; offset < next.contacts.length; offset += batchSize) {
-    const cards = next.contacts.slice(offset, offset + batchSize)
-    const available = new Set(makeBatch(cards).people.filter(p => p.fragments.length).map(p => p.id))
+  for (let offset = 0; offset < selected.length; offset += batchSize) {
+    const cards = selected.slice(offset, offset + batchSize).map(c => byId.get(c.id) ?? c)
+    const available = new Set(makeBatch(cards.map(c => analysisInput(c,run))).people.map(p => p.id))
     const part = await Promise.all(cards.map(async (c, i): Promise<RunItem> => {
       const review = next.reviews[keyFor(c)]
       const id = c.id
+      if (changed.has(id)) return {id, state:'changed'}
+      if (unavailable.has(id)) return {id, state:'local'}
       if (!available.has(i + 1) || review?.archived) {
         delete review?.analyzedAt
         delete review?.codexRevision
@@ -59,7 +74,7 @@ export async function begin(data: Data, keys: Set<string>, options: Options): Pr
       }
       if (!options.cloud) return { id, state: 'local' }
       const rev = await revision(c, run)
-      if (review?.codexRevision === rev) return { id, state: 'codex', reused: true }
+      if (!options.profiles && review?.codexRevision === rev) return { id, state: 'codex', reused: true }
       if (review) {
         delete review.analyzedAt
         delete review.codexRevision
@@ -125,7 +140,8 @@ export async function processRun({ read, commit, signal, request, onProgress }: 
     // A user edit could have completed while the digests were being computed.
     if (data !== read()) return part(targets, batchNumber, retries, retry)
     const cards = candidates.filter((c): c is Contact => !!c)
-    const batch = makeBatch(cards)
+    const inputs = cards.map(c => analysisInput(c,start))
+    const batch = makeBatch(inputs)
     if (start.instruction) batch.instruction = start.instruction
     const updates = new Map<string, { before: Contact; after: Contact; hash: string }>()
     async function checkpoint() {
@@ -173,9 +189,11 @@ export async function processRun({ read, commit, signal, request, onProgress }: 
       throw error
     }
     if (!enter('checking', cards.length)) return
-    const parsed = checkedRows(cards, batch, Array.isArray(output?.rows) ? output.rows : [])
-    await Promise.all(Array.from(parsed, async ([id, after]) => {
+    const parsed = checkedRows(inputs, batch, Array.isArray(output?.rows) ? output.rows : [])
+    await Promise.all(Array.from(parsed, async ([id, result]) => {
       const before = cards[id - 1]
+      const after = inputs[id - 1] === before ? result : {...before, proof:result.proof,
+        role:result.role, company:result.company, updatedAt:result.updatedAt}
       updates.set(before.id, { before, after, hash: await revision(after, start) })
     }))
     await checkpoint()

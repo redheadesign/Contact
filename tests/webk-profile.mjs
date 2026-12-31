@@ -1,0 +1,145 @@
+// Offline replicas of Web K's peerProfile.tsx / rowTsx.tsx / chat/bubbles.ts.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { chromium } from 'playwright'
+
+const reader = ['groups', 'profile'].map(name =>
+  readFileSync(new URL('../src-tauri/src/webk_' + name + '.js', import.meta.url), 'utf8')).join('\n')
+const executablePath = process.env.CHROMIUM || process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+const browser = await chromium.launch({ executablePath })
+const page = await browser.newPage({ offline: true })
+const requests = []
+page.on('request', request => requests.push(request.url()))
+const title = id => '<span class="peer-title" data-peer-id="' + id + '" data-thread-id="0">Peer</span>'
+const info = body => '<div class="row row-with-icon"><div class="row-title pre-wrap">' +
+  body + '</div><div class="row-subtitle">О себе</div></div>'
+const personal = '<a class="chatlist-chat personal-channel" data-peer-id="-10"><div class="user-title">' +
+  title('-10').replace('Peer', '<span class="peer-title-inner">Design</span><i>Badge</i>') +
+  '</div><span class="dialog-subtitle">Not a post</span></a>'
+const broadcast = info('Design news') +
+  '<div class="row row-with-icon"><div class="row-title">t.me/News_Design</div>' +
+  '<div class="row-right">QR</div></div>'
+const card = { status: 'ok', id: '42', bio: 'Lead @example', linked: true,
+  channelTitle: 'Design', channelId: '-10', channelState: 'available' }
+const date = n => new Date((1700000000 + n) * 1000).toISOString()
+const post = (n, text, author = '', extra = '', peer = '-10') =>
+  '<div class="bubble channel-post ' + extra + '" data-mid="' + n + '" data-timestamp="' + (1700000000 + n) +
+  '" data-peer-id="' + peer + '"><div class="bubble-content-wrapper"><div class="bubble-content">' +
+  (author ? '<div class="name" data-peer-id="' + author + '">' + title(author) + '</div>' : '') +
+  '<div class="message">' + text + '<span class="time">12:42</span><div class="reactions">Reactions</div></div></div></div></div>'
+
+async function setup({ user = personal + info(card.bio), channel = broadcast, messages = '',
+  feedClass = 'is-broadcast', atEnd = true } = {}) {
+  await page.setContent('<style>body{font-size:10px}</style><div id="column-center"></div><div id="column-right"></div>')
+  await page.addScriptTag({ content: reader })
+  await page.evaluate(({ markup, user, channel, messages, feedClass, atEnd, dm }) => {
+    window.abortScan = false
+    window.opens = []
+    window.addEventListener('click', event => {
+      if (!event.target.classList.contains('chat-info')) window.abortScan = true
+    }, {once: true})
+    window.onhashchange = null
+    history.replaceState(null, '', '#initial')
+    window.onhashchange = () => {
+      const peer = location.hash.slice(1)
+      const isUser = peer === '42'
+      window.opens.push(peer)
+      const center = document.getElementById('column-center')
+      const right = document.getElementById('column-right')
+      document.body.classList.remove('is-right-column-shown')
+      right.replaceChildren()
+      center.innerHTML = '<div class="chat active"><div class="topbar"><div class="chat-info">' +
+        '<div class="user-title">' + markup[peer] + '</div></div></div>' +
+        '<div class="bubbles ' + (atEnd ? 'scrolled-down' : '') + '"><div class="bubbles-inner ' + feedClass + '">' +
+        (isUser ? dm : messages) + '<div>End</div></div></div></div>'
+      center.querySelector('.chat-info').onclick = () => {
+        right.innerHTML = '<div class="shared-media-container active"><div class="profile-content">' +
+          '<div class="profile-name">' + markup[peer] + '</div>' +
+          (isUser ? user : channel) + '</div></div>'
+        document.body.classList.add('is-right-column-shown')
+      }
+    }
+  }, { markup: {42: title('42'), '-10': title('-10')}, user, channel, messages, feedClass, atEnd,
+    dm: post(100, 'Private chat', '42', '', '42') })
+}
+
+async function read(channel = 'linked', id = '42') {
+  await page.evaluate(({channel, id}) => {
+    window.pending = webkProfile(id, channel, () => window.abortScan)
+  }, { channel, id })
+  await page.clock.runFor(28000)
+  return page.evaluate(() => window.pending)
+}
+
+try {
+  await page.clock.install()
+  await page.clock.pauseAt(new Date(Date.now() + 2000))
+  await setup()
+  for (const id of ['42#', '42?text=hi', '-42', '042', '0', 42, '4503599627370496'])
+    assert.deepEqual(await read(null, id), {status: 'unavailable'})
+  for (const ref of ['42', '-01', '#-10', '@a/b', 'https://t.me/News_Design'])
+    assert.deepEqual(await read(ref), {status: 'unavailable'})
+  assert.deepEqual(await page.evaluate(() => window.opens), [])
+  assert.deepEqual(await read(null), card)
+  assert.deepEqual(await page.evaluate(() => window.opens), ['42'])
+  assert.deepEqual(await read('-11'), card)
+  assert.deepEqual(await page.evaluate(() => window.opens), ['42'])
+
+  await setup({user:
+    '<div class="search-super">' + info('Other bio') + '</div>' +
+    '<div data-peer-id="100">' + info('Another peer') + '</div>' +
+    '<div hidden>' + info('Hidden') + '</div><div class="row-title pre-wrap">Other note</div>' +
+    info('Мой канал @other')})
+  assert.deepEqual(await read(), {status:'ok',id:'42',bio:'Мой канал @other',channelState:'none'})
+  assert.deepEqual(await page.evaluate(() => window.opens), ['42'])
+  await setup({user:personal.replace('data-peer-id="-10"', 'data-peer-id="-11"')})
+  assert.deepEqual(await read(), {status:'ok',id:'42',bio:'',channelState:'unknown'})
+  assert.deepEqual(await page.evaluate(() => window.opens), ['42'])
+
+  await setup({messages: [
+    post(1,'Old'), post(3,'Anonymous<span style="display:none">Hidden</span>'), post(2,'Guest','58'), post(4,'My<br>work','42'),
+    post(5,'Forward','42','forwarded'), post(6,'Ad','','is-sponsored'), post(7,'Protected','','no-forwards'),
+    post(8,'Unrelated','42','','-11'), post(9,'<span class="spoiler">Spoiler</span>','42'),
+    post(10,'Old repost<span class="bubble-name-forwarded">Header</span>','42'),
+    post(11,'Reply','42','is-reply'), post(12,'Ephemeral','42','is-ephemeral'),
+    post(13,'<span class="spoiler-text">Concealed</span>','42'),
+    post(14,'Masked forward','42').replace('class="name" data-peer-id="42"', 'class="name"'),
+  ].join('')})
+  const expected = { ...card, channel:'@News_Design',channelBio:'Design news',channelPosts:[
+    {text:'My\nwork', date:date(4), authored:true}, {text:'Anonymous', date:date(3), authored:false},
+    {text:'Guest', date:date(2), authored:false},
+  ] }
+  assert.deepEqual(await read(), expected)
+  assert.deepEqual(await page.evaluate(() => window.opens), ['42','-10'])
+  assert.deepEqual(await read('-10'), expected)
+  assert.deepEqual(await read('@news_design'), expected)
+  assert.deepEqual(await read('@wrong'), card)
+  await setup({feedClass:'is-chat', messages:post(1,'Not a channel')})
+  assert.deepEqual(await read(), {...card,channelState:'unknown'})
+  await setup({atEnd:false, messages:post(1,'Old history')})
+  assert.deepEqual(await read(), {...expected,channelPosts:[]})
+  await setup({messages:post(2,'💬'.repeat(510),'42')})
+  assert.deepEqual((await read()).channelPosts, [{text:'💬'.repeat(500),date:date(2),authored:false}])
+
+  for (const [action, status] of Object.entries({
+    locked:'login', flood:'limited', cancel:'cancelled', changed:'unavailable', switch:'unavailable',
+  })) {
+    await setup()
+    await page.evaluate(action => {
+      setTimeout(() => {
+        if (action === 'locked') document.body.classList.add('deactivated')
+        if (action === 'cancel') window.abortScan = true
+        if (action === 'changed') document.querySelector('.profile-name .peer-title').dataset.peerId = '43'
+        if (action === 'switch') document.querySelector('.topbar .peer-title').dataset.peerId = '43'
+        if (action === 'flood') document.body.insertAdjacentHTML('beforeend',
+          '<div class="toasts-container"><div class="toast is-visible">Too many attempts.</div></div>')
+      }, 510)
+    }, action)
+    assert.deepEqual(await read(), { status })
+    assert.deepEqual(await page.evaluate(() => window.opens), ['42'])
+  }
+  assert.deepEqual(requests, [])
+  console.log('OK: Web K profile identity, channel scope, visible posts, limits, cancellation and no network')
+} finally {
+  await browser.close()
+}

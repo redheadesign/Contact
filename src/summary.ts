@@ -10,6 +10,7 @@ export const labels = {
   checked: 'Разобрано в Codex', review: 'Нужно проверить', archived: 'В архиве',
   direct: 'По твоей цели', related: 'Могут помочь', pending: 'Ждут ответа Codex',
   local: 'Только на устройстве',
+  unavailable: 'Профиль недоступен',
   changed: 'Изменились', all: 'Весь разбор', empty: 'Без данных для Codex',
 }
 export type Scope = keyof typeof labels
@@ -17,9 +18,10 @@ export function summarizeRun(data: Data) {
   if (!data.analysis) return
   const byId = new Map(data.contacts.map(c => [c.id, c]))
   const groups: Record<Scope, Contact[]> = {
-    checked: [], review: [], archived: [], direct: [], related: [], pending: [], changed: [], all: [], empty: [], local: [],
+    checked: [], review: [], archived: [], direct: [], related: [], pending: [], changed: [], all: [], empty: [], local: [], unavailable: [],
   }
   const counts = { codex: 0, local: 0, empty: 0, reused: 0, missing: 0 }
+  const unavailable = new Set(data.analysis.profiles?.unavailable)
   for (const item of data.analysis.items) {
     const c = byId.get(item.id)
     if (!c) { counts.missing++; continue }
@@ -31,7 +33,8 @@ export function summarizeRun(data: Data) {
       if (item.reused) counts.reused++
       if (archived) groups.archived.push(c)
       else {
-        if (item.state === 'empty') groups.empty.push(c)
+        if (unavailable.has(c.id)) groups.unavailable.push(c)
+        else if (item.state === 'empty') groups.empty.push(c)
         else if (needsReview(c)) groups.review.push(c)
         else groups[item.state === 'local' ? 'local' : 'checked'].push(c)
         groups.all.push(c)

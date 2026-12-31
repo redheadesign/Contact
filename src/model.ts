@@ -3,6 +3,7 @@ import { normalize } from './text'
 export { identify, normalize }
 
 type Metadata = {
+  channelPeerId?: string
   channelTitle?: string
   channelBio?: string
   channelPosts?: {
@@ -39,6 +40,7 @@ export type Contact = Metadata & {
   proof?: Proof
 }
 export interface Data {
+  profileRun?: import('./profileQueue').ProfileRun
   analysis?: import('./batchTypes').Run
   analysisDraft?: { instruction: string; effort: import('./batchTypes').Effort }
   goal?: import('./batchTypes').Goal
@@ -100,7 +102,7 @@ export const empty = (): Contact => ({
 export const keyFor = (c: Contact) => (c.tgId ? 'tg:' + c.tgId : c.id)
 export const profileMissing = (c: Contact) => c.profileState === 'unavailable' ||
   c.channelState === 'unknown' || c.channelSource === 'Не проверен' ||
-  (c.source === 'Telegram Web' && !c.bio.trim() && !c.channel.trim() && !c.channelSource)
+  (c.source === 'Telegram Web' && c.profileState !== 'checked' && !c.bio.trim() && !c.channel.trim() && !c.channelSource)
 export const clock = () => new Date().toISOString()
 export const fields = {
   name: 'Имя',
@@ -176,6 +178,7 @@ export function fromProfile(p: Profile, conference: string, existing?: Contact):
     ...channel,
     channelState: p.channelState,
     channelTitle: keepChannel ? c.channelTitle : p.channelTitle,
+    channelPeerId: keepChannel ? c.channelPeerId : p.channelPeerId,
     channelBio: keepChannel ? c.channelBio : p.channelBio ?? (same ? c.channelBio : undefined),
     channelPosts: keepChannel ? c.channelPosts : p.channelPosts ?? (same ? c.channelPosts : undefined),
     chatRefs: mergeChatRefs(c.chatRefs, p.chatRefs),
