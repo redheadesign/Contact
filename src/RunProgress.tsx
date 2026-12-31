@@ -33,7 +33,11 @@ const profilePhases = {
 export function ProfileMeter({queue, live, running, problem, pause}: {
   queue: ProfileRun; live?: ProfileProgress; running:boolean; problem:string; pause:()=>void
 }) {
-  const {done, total, loaded, unavailable, phase} = live ?? profileProgress(queue)
+  const {done, total, loaded, unavailable, phase, etaMinutes} = live ?? profileProgress(queue)
+  const eta = running && phase === 'reading' && etaMinutes
+    ? [etaMinutes >= 60 && Math.floor(etaMinutes / 60) + ' ч', etaMinutes % 60 && etaMinutes % 60 + ' мин']
+      .filter(Boolean).join(' ')
+    : ''
   const percent = total ? Math.min(done < total ? 99.9 : 100, Math.round(done * 1000 / total) / 10) : 0
   const ratio = number(done) + ' из ' + number(total)
   return <Card className="run-card" data-state={problem ? 'error' : running ? 'active' : 'paused'}>
@@ -50,7 +54,9 @@ export function ProfileMeter({queue, live, running, problem, pause}: {
       value={done} maxValue={total || 1}>
       <div className="run-amount">
         <ProgressBar.Output>{done && !percent ? '<0,1' : number(percent)}%</ProgressBar.Output>
-        <span>{ratio}</span>
+        <span className="profile-count">{ratio}
+          {eta && <small title="До завершения проверки Telegram">≈ {eta}</small>}
+        </span>
       </div>
       <ProgressBar.Track><ProgressBar.Fill /></ProgressBar.Track>
     </ProgressBar>

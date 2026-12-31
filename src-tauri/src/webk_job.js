@@ -16,7 +16,12 @@ function webkJob(action, key, page, id, profile) {
   if (action === 'poll') {
     const job = window[slot]
     if (job?.key !== key) return { status: 'unavailable' }
-    if (!job.result) return { status: 'waiting' }
+    if (!job.result) {
+      // The native poll is already awake even when a hidden webview
+      // coalesces its timers. Advance only this job's pending DOM check.
+      job.wake?.()
+      return { status: 'waiting' }
+    }
     if (job.profile && job.result.status === 'ok' && !job.currentProfile()) {
       clearTimeout(job.timer)
       delete window[slot]
@@ -50,7 +55,17 @@ function webkJob(action, key, page, id, profile) {
   const stop = () => window[slot] !== job || !here()
   async function run() {
     if (profile) {
-      const result = await webkProfile(profile.id, profile.channel, stop)
+      const wait = () => new Promise(resolve => {
+        const wake = () => {
+          if (job.wake !== wake) return
+          delete job.wake
+          clearTimeout(timer)
+          resolve()
+        }
+        const timer = setTimeout(wake, 120)
+        job.wake = wake
+      })
+      const result = await webkProfile(profile.id, profile.channel, stop, wait)
       const hash = location.hash
       job.currentProfile = () => !webkGroupsLocked() && location.hash === hash
       return result

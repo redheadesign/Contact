@@ -69,6 +69,34 @@ describe('Telegram profiles to Codex',()=>{
     expect(s.saves()).toBe(3)
   })
 
+  it('resumes a disk checkpoint after sudden termination, without waiting for a full slow block',async()=>{
+    const state = fixture(fresh(45))
+    let ms = 0
+    // At 12 completed reads the process disappears, before the next flush.
+    // Keep only the last committed snapshot, as the real store would.
+    let disk = ''
+    await collectProfiles({...state, now:()=>ms, request:async(_,item)=>{
+      if (item.tgId === '13') disk = JSON.stringify(state.read())
+      ms += 2000
+      return profile(item.tgId)
+    }})
+    state.update(JSON.parse(disk))
+    expect(state.read().profileRun?.items.filter(i=>i.state==='ready')).toHaveLength(10)
+    expect(state.read().analysis).toBeUndefined()
+    ms += 3600000
+    const reads:string[] = []
+    const estimates:number[] = []
+    await collectProfiles({...state,now:()=>ms,
+      connect:async()=>{ms+=600000},
+      request:async(_,item)=>{reads.push(item.tgId); ms+=1000; return profile(item.tgId)},
+      progress:p=>{if(p.etaMinutes) estimates.push(p.etaMinutes)},
+    })
+    expect(reads).toEqual(Array.from({length:35},(_,i)=>String(i+11)))
+    expect(estimates).toHaveLength(24)
+    expect(new Set(estimates)).toEqual(new Set([1]))
+    expect(remaining((await prepareProfiles(state.read())).analysis)).toBe(45)
+  })
+
   it('preserves changes, refuses wrong peers and never requests archived/deleted/new IDs',async()=>{
     const data = fresh(6)
     data.reviews={'tg:1':{archived:'personal'}}

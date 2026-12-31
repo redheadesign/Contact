@@ -1,7 +1,7 @@
 // One authorized profile per job. Use only Web K's rendered profile pane and,
 // when separately allowed, its own PersonalChannel row (peerProfile.tsx).
 // Opening #peer may mark that dialog read. Never inspect a user's chat body.
-async function webkProfile(id, channel, stop) {
+async function webkProfile(id, channel, stop, wait = () => new Promise(resolve => setTimeout(resolve, 120))) {
   const isHandle = value => typeof value === 'string' && /^@[a-z][a-z0-9_]{2,31}$/i.test(value)
   if (typeof id !== 'string' || !/^[1-9]\d{0,15}$/.test(id) || Number(id) >= 2 ** 52 ||
       !(channel === null || channel === 'linked' || webkGroupId(channel) || isHandle(channel)))
@@ -63,7 +63,7 @@ async function webkProfile(id, channel, stop) {
     if (!document.getElementById('column-center')) return { status: 'unsupported' }
     if (!header(peer)) location.hash = '#' + peer
     const end = Date.now() + 12000
-    let clicked, pressed, ready, pane
+    let clicked, pressed, ready, pane, previous, stableSince
     while (Date.now() < end) {
       const error = blocked()
       if (error) return { status: error }
@@ -72,17 +72,41 @@ async function webkProfile(id, channel, stop) {
       if ((pane && current !== pane) || (clicked && !title)) return { status: 'unavailable' }
       if (current) {
         pane = current
-        ready ??= Date.now()
-        // Header, full info and last post load independently. Give even
-        // profiles with no visible bio time to finish loading.
-        const delay = peer === id && !bio(pane) && !linked(pane) ? 1800 : 900
-        if (Date.now() - ready >= delay && !pane.querySelector('[aria-busy="true"].profile-name'))
-          return { pane, chat: title.closest('.chat.active') }
+        const now = Date.now()
+        ready ??= now
+        const chat = title.closest('.chat.active')
+        const about = bio(pane)
+        const link = peer === id && linked(pane)
+        // Check only the linked broadcast for rendered posts. Never use
+        // the conversation itself as a readiness signal for a person.
+        const tail = peer !== id && chat.querySelector(
+          '.bubbles.scrolled-down .bubbles-inner.is-broadcast:not(.bubbles-remover)')
+        const posts = tail && visible(tail)
+          ? tail.querySelectorAll('.bubble.channel-post[data-peer-id][data-mid][data-timestamp]') : []
+        const snapshot = JSON.stringify([about, link?.channelId, link?.channelTitle,
+          posts.length, posts[posts.length - 1]?.dataset.mid])
+        const busy = pane.querySelector('.profile-name[aria-busy="true"], .personal-channel[aria-busy="true"]')
+        if (previous !== snapshot || busy) {
+          previous = snapshot
+          stableSince = now
+        }
+        // A slow or empty pane gets the full grace period. When fields
+        // arrive separately, allow the last change to settle, too.
+        let delay = 900
+        if (peer === id) {
+          if (!link && (!about || pane.querySelector('.personal-channel'))) delay = 1800
+          else delay = about && link ? 550 : 700
+        } else if (posts.length && about && posts[posts.length - 1].querySelector('.message')) {
+          delay = 350
+        }
+        if (!busy && now - ready >= delay && now - stableSince >= 250)
+          return { pane, chat }
       } else if (title && !document.body.classList.contains('is-right-column-shown')) {
         const info = title.closest('.chat-info')
         if (!clicked) {
           clicked = Date.now()
           info.click()
+          continue
         } else if (!pressed && Date.now() - clicked > 1200) {
           // Web K's touch layout listens to mousedown on the same header.
           pressed = true
@@ -90,7 +114,7 @@ async function webkProfile(id, channel, stop) {
           info.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }))
         }
       }
-      await new Promise(resolve => setTimeout(resolve, 120))
+      await wait()
     }
     return { status: blocked() || 'unavailable' }
   }

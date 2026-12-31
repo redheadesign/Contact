@@ -148,6 +148,27 @@ try {
   await page.evaluate(() => document.body.classList.add('deactivated'))
   assert.equal(await check(), 'login')
   assert.equal((await call('poll','pending')).status,'cancelled')
+  // WebView timers may be suspended while the window is hidden. Native
+  // polls should still advance a ready profile, including late bio changes.
+  await page.evaluate(() => {
+    document.body.classList.remove('deactivated')
+    window.restoreClock = window.setTimeout
+    window.setTimeout = (fn, delay, ...args) => window.restoreClock(fn, Math.max(delay, 5000), ...args)
+  })
+  await call('start','hidden',null,null,peer)
+  await page.clock.runFor(600)
+  await page.evaluate(()=>{ document.querySelector('.row-title').textContent='Updated bio' })
+  assert.equal((await call('poll','hidden')).status,'waiting')
+  await page.clock.runFor(150)
+  assert.equal((await call('poll','hidden')).status,'waiting')
+  await page.clock.runFor(150)
+  assert.equal((await call('poll','hidden')).status,'waiting')
+  assert.deepEqual(await call('poll','hidden'),{status:'ok',id:'42',bio:'Updated bio',channelState:'none'})
+  await call('start','hidden-cancel',null,null,peer)
+  await call('clear','hidden-cancel')
+  await page.clock.runFor(5100)
+  assert.equal((await call('poll','hidden-cancel')).status,'unavailable')
+  await page.evaluate(()=>{window.setTimeout = window.restoreClock})
   await page.clock.resume()
   await page.reload()
   assert.equal((await call('start','reloaded','-42')).status,'stale')

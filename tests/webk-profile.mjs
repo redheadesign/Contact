@@ -96,6 +96,14 @@ try {
   assert.deepEqual(await read(), {status:'ok',id:'42',bio:'',channelState:'unknown'})
   assert.deepEqual(await page.evaluate(() => window.opens), ['42'])
 
+  // The bio can arrive before Web K fills the linked-channel placeholder.
+  await setup({user:info(card.bio)+'<div class="personal-channel"></div>'})
+  await page.evaluate(personal => {
+    setTimeout(() => {document.querySelector('.personal-channel').outerHTML = personal}, 1100)
+  },personal)
+  assert.deepEqual(await read(), {...card,channel:'@News_Design',channelBio:'Design news',channelPosts:[]})
+  assert.deepEqual(await page.evaluate(() => window.opens), ['42','-10'])
+
   await setup({messages: [
     post(1,'Old'), post(3,'Anonymous<span style="display:none">Hidden</span>'), post(2,'Guest','58'), post(4,'My<br>work','42'),
     post(5,'Forward','42','forwarded'), post(6,'Ad','','is-sponsored'), post(7,'Protected','','no-forwards'),

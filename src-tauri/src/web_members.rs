@@ -73,11 +73,16 @@ pub fn reset(app: &AppHandle) {
     }
 }
 
-// Called after each successful vault write. The next profile read derives
-// its scope again from the persisted queue, including removals and archives.
-pub fn invalidate_profiles(app: &AppHandle) {
+// Reuse the exact document that was just committed, instead of decrypting
+// the whole address book again on the first read after every checkpoint.
+pub fn profiles_saved(app: &AppHandle, data: &Value) {
     if let Ok(mut access) = app.state::<WebAccess>().0.lock() {
-        access.profiles = None;
+        // An edit during an active read still revokes its result.
+        access.profiles = if access.active.is_some() {
+            None
+        } else {
+            profiles::Scope::committed(data)
+        };
     }
 }
 

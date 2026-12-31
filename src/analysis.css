@@ -173,6 +173,14 @@
   flex-wrap: wrap;
 }
 .run-result { color: var(--sub); font-size: 19px; }
+  .profile-count {
+    display: grid;
+    align-self: center;
+    gap: 3px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .profile-count small { font-size: 13px; font-weight: 450; color: var(--sub); }
 .run-amount [data-slot="progress-bar-output"],
 .run-result strong {
   font-size: clamp(36px, 10cqi, 54px);

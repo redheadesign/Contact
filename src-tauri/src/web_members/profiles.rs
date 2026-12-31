@@ -13,7 +13,15 @@ use std::{
 use tauri::{AppHandle, Manager};
 
 const PROFILE: &str = include_str!("../webk_profile.js");
-const PAUSE: Duration = Duration::from_secs(2);
+// Local pacing, not a Telegram quota. A slow read consumes its own
+// interval. Never queue another navigation while a reader is active.
+const PROFILE_INTERVAL: Duration = Duration::from_millis(850);
+const ERROR_INTERVAL: Duration = Duration::from_secs(2);
+const POLL: Duration = Duration::from_millis(85);
+
+fn next_start(start: Instant, ok: bool) -> Instant {
+    start + if ok { PROFILE_INTERVAL } else { ERROR_INTERVAL }
+}
 const OUT_OF_SCOPE: &str = "Контакт или канал не входит в текущую очередь.";
 
 fn handle(s: &str) -> bool {
@@ -34,8 +42,12 @@ pub(super) struct Scope {
 }
 
 impl Scope {
-    // Cache IDs only. Lock, cancellation, navigation and every successful
-    // vault write invalidate this cache. Consume each grant on first use.
+    // Cache IDs only. A successful checkpoint replaces the scope from the
+    // committed document. Lock, cancellation and navigation revoke it.
+    pub(super) fn committed(data: &Value) -> Option<Self> {
+        Self::new(data, data["profileRun"]["id"].as_str()?).ok()
+    }
+
     fn new(data: &Value, run_id: &str) -> Reply<Self> {
         let run = &data["profileRun"];
         if run_id.is_empty() || run_id.len() > 64 || run["id"] != run_id {
@@ -230,7 +242,7 @@ fn begin(app: &AppHandle, run_id: &str, id: &str, channel: Option<&str>) -> Repl
     let (key, _) = access.begin(None)?;
     let now = Instant::now();
     let start = access.next_profile.unwrap_or(now).max(now);
-    access.next_profile = Some(start + PAUSE);
+    access.next_profile = Some(next_start(start, false));
     Ok((key, start))
 }
 
@@ -257,8 +269,8 @@ pub(super) fn read(app: &AppHandle, run_id: &str, id: &str, channel: Option<&str
                     return Err(CANCELLED.into());
                 }
             }
-            if Instant::now() < start {
-                std::thread::sleep(Duration::from_millis(100));
+            if let Some(wait) = start.checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait.min(POLL));
                 continue;
             }
             if start.elapsed() > Duration::from_secs(90) {
@@ -278,7 +290,11 @@ pub(super) fn read(app: &AppHandle, run_id: &str, id: &str, channel: Option<&str
             if page.status != "waiting" {
                 return checked(page, id, channel);
             }
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(if start.elapsed() < Duration::from_secs(3) {
+                POLL
+            } else {
+                Duration::from_millis(200)
+            });
         }
     })();
     let _ = window.eval(script("clear", key, id, channel));
@@ -291,7 +307,9 @@ pub(super) fn read(app: &AppHandle, run_id: &str, id: &str, channel: Option<&str
     }
     // Login, a limit or a failed navigation pauses this run. Re-check the
     // encrypted checkpoint if the user later chooses to resume that item.
-    if result.as_ref().ok().and_then(|v| v["status"].as_str()) != Some("ok") {
+    if result.as_ref().ok().and_then(|v| v["status"].as_str()) == Some("ok") {
+        access.next_profile = Some(next_start(start, true));
+    } else {
         access.profiles = None;
     }
     result
@@ -308,6 +326,27 @@ mod tests {
                 "id":"local","tgId":"42","updatedAt":"stamp","state":"queued","channel":"linked"
             }]}
         })
+    }
+
+    #[test]
+    fn only_a_success_shortens_the_interval_and_it_never_accumulates() {
+        let start = Instant::now();
+        let fast = next_start(start, true);
+        assert!(fast > start && fast < start + Duration::from_secs(1));
+        assert_eq!(next_start(start, false), start + Duration::from_secs(2));
+        let slow = start + Duration::from_secs(5);
+        assert_eq!(fast.max(slow), slow);
+    }
+
+    #[test]
+    fn checkpoints_rebuild_only_the_remaining_profile_grants() {
+        let mut data = example();
+        let mut scope = Scope::committed(&data).unwrap();
+        scope.consume("42", Some("linked")).unwrap();
+        data["profileRun"]["items"][0]["state"] = json!("ready");
+        assert!(Scope::committed(&data).unwrap().queued.is_empty());
+        data["profileRun"] = Value::Null;
+        assert!(Scope::committed(&data).is_none());
     }
 
     #[test]

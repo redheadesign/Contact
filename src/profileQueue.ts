@@ -39,6 +39,7 @@ export type ProfileProgress = {
   total: number
   loaded: number
   unavailable: number
+  etaMinutes?: number
 }
 
 export const hasPeer = (c: Contact) => /^[1-9]\d{0,15}$/.test(c.tgId) && Number(c.tgId) < 2 ** 52
@@ -99,6 +100,7 @@ type Runner = {
   request: (runId:string, item:ProfileItem) => Promise<ProfileReply>
   progress: (value:ProfileProgress) => void
   signal: AbortSignal
+  now?: () => number
 }
 const failures = {
   limited: 'Telegram ограничил запросы. Продолжите позже.',
@@ -109,13 +111,15 @@ const failures = {
 const matches = (item: ProfileItem, c?:Contact) =>
   c && c.id === item.id && item.tgId === c.tgId && item.updatedAt === c.updatedAt
 
-// Only one navigation at a time. Flush completed results on pause/error as
-// well as every 20 profiles, not an entire encrypted vault per network call.
-export async function collectProfiles({read,commit,connect,request,progress,signal}: Runner) {
+// One Web K navigation at a time. Never include sign-in or time spent
+// paused in the estimate. The samples live only for this invocation.
+export async function collectProfiles({read,commit,connect,request,progress,signal,
+  now = () => performance.now()}: Runner) {
   const run = read().profileRun
   if (!run) return
   const runId = run.id
   const meter = profileProgress(run)
+  const completed: number[] = []
   const live = () => read().profileRun?.id === run.id && !signal.aborted
   function report(phase: ProfileProgress['phase']) {
     if (live()) progress({...meter,phase})
@@ -152,11 +156,12 @@ export async function collectProfiles({read,commit,connect,request,progress,sign
     report('connecting')
     await connect(signal, () => report('login'))
   }
+  let savedAt = now()
   try {
+    if (live()) report('reading')
     for (const item of run.items) {
       if (!live()) return
       if (item.state !== 'queued') continue
-      report('reading')
       const data = read()
       if (previous !== data) {
         cards = new Map(data.contacts.map(c => [c.id,c]))
@@ -184,8 +189,21 @@ export async function collectProfiles({read,commit,connect,request,progress,sign
         } else throw new Error(failures[reply.status] ?? failures.unsupported)
       }
       meter.done++
+      const time = now()
+      completed.push(time)
+      if (completed.length > 41) completed.shift()
+      const elapsed = time - completed[0]
+      if (completed.length >= 11 && elapsed > 0 && meter.done < meter.total) {
+        meter.etaMinutes = Math.ceil(elapsed / (completed.length - 1) * (meter.total - meter.done) / 60000)
+      } else {
+        delete meter.etaMinutes
+      }
       report('reading')
-      if (buffer.size >= 20) await flush()
+      // Checkpoint slow runs as well, even if a full block hasn't arrived.
+      if (buffer.size >= 20 || time - savedAt >= 20000) {
+        await flush()
+        savedAt = now()
+      }
     }
   } finally {
     await flush()

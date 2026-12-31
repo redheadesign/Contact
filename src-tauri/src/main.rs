@@ -161,7 +161,7 @@ async fn store_save(
     }
     replace_data(&mut doc, data);
     vault::save(&doc)?;
-    web_members::invalidate_profiles(&app);
+    web_members::profiles_saved(&app, &doc["data"]);
     Ok(())
 }
 
