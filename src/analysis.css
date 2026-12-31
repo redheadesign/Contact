@@ -181,6 +181,9 @@
     font-variant-numeric: tabular-nums;
   }
   .profile-count small { font-size: 13px; font-weight: 450; color: var(--sub); }
+  .pipeline-model { margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--line); }
+  .pipeline-model > :first-child { color: var(--ink); font-weight: 550; }
+  .pipeline-progress [data-slot="progress-bar-track"] { height: 5px; }
 .run-amount [data-slot="progress-bar-output"],
 .run-result strong {
   font-size: clamp(36px, 10cqi, 54px);

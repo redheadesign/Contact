@@ -33,6 +33,7 @@ export type Run = {
     posts: number
     unavailable: string[]
     changed: string[]
+    diagnostics?: Record<'probes' | 'retries' | 'peer' | 'panel' | 'changed' | 'unknown', number>
   }
   id: string
   created: string

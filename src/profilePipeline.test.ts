@@ -1,0 +1,150 @@
+import { describe, expect, it, vi } from 'vitest'
+import type { Batch, Row } from './batchTypes'
+import { empty, keyFor, type Data } from './model'
+import { startProfiles, type ProfileItem, type ProfileReply } from './profileQueue'
+import { runProfilePipeline, stopProfiles } from './profilePipeline'
+import { remaining } from './batches'
+
+const profile = (id:string):ProfileReply=>({status:'ok',id,bio:'Product Designer в Т-Банке',channelState:'none'})
+const answers = (batch:Batch) => ({tokens:7,rows:batch.people.map(p=>[p.id,1,1,1,[1],[1]] as Row)})
+const fixture = (n:number)=>{
+  const contacts = Array.from({length:n},(_,i)=>({...empty(),tgId:String(i+1),name:'Test'}))
+  let db = startProfiles({contacts,deleted:{}},{effort:'high',model:'test',instruction:'Test jobs'})
+  let reading = false
+  let writing = false
+  const history:number[] = []
+  const controller = new AbortController()
+  return {
+    read:()=>db, update:(data:Data)=>{db=data},
+    commit:async(apply:(d:Data)=>Data)=>{
+      if(reading||writing) throw new Error('conflicting vault access')
+      writing=true
+      try {
+        const next=apply(db)
+        await Promise.resolve()
+        db=next
+      } finally { writing=false }
+    },
+    controller,signal:controller.signal,connect:vi.fn(async()=>{}),
+    progress:vi.fn(),cancelCodex:vi.fn(),history,
+    request:async(_:string,item:ProfileItem)=>{
+      if(writing||reading) throw new Error('concurrent profile readers')
+      reading=true
+      history.push(Number(item.tgId))
+      await Promise.resolve()
+      reading=false
+      return profile(item.tgId)
+    },
+    analyze:vi.fn(async(b:Batch)=>answers(b)),
+  }
+}
+
+describe('Telegram and Codex overlap',()=>{
+  it('starts on 500, keeps reading during inference and sends the tail once',async()=>{
+    const s=fixture(3180)
+    const calls:number[]=[]
+    let resume!:()=>void
+    let first=0, inflight=0, concurrent=false
+    await runProfilePipeline({...s,
+      request:async(id,item)=>{
+        if (inflight) concurrent=true
+        if (item.tgId==='900') resume?.()
+        return s.request(id,item)
+      },
+      analyze:async(b,effort,model)=>{
+        expect(inflight++).toBe(0)
+        expect([model,effort,b.instruction]).toEqual(['test','high','Test jobs'])
+        if (!calls.length) {
+          first=s.history.length
+          if (first < 900) await new Promise<void>(resolve=>{resume=resolve})
+        }
+        calls.push(b.people.length)
+        inflight--
+        return answers(b)
+      }})
+    expect(first).toBe(500)
+    expect(concurrent).toBe(true)
+    expect(calls).toEqual([500,500,500,500,500,500,180])
+    const data=s.read()
+    expect(data.profileRun).toBeUndefined()
+    expect(data.analysis?.profiles?.loaded).toBe(3180)
+    expect(data.analysis?.calls).toBe(7)
+    expect(data.analysis?.tokens).toBe(49)
+    expect(data.analysis?.items.filter(i=>i.state==='codex')).toHaveLength(3180)
+    expect(new Set(data.analysis?.items.map(i=>i.id)).size).toBe(3180)
+    expect(data.contacts.every(c=>data.reviews?.[keyFor(c)]?.codexRevision)).toBe(true)
+  },30000)
+
+  it('rechecks the session instead of aborting on 5 unavailable profiles',async()=>{
+    const s=fixture(61)
+    await runProfilePipeline({...s,request:async(_,item)=>Number(item.tgId)<=21 ?
+      {status:'unavailable',issue:'peer'} : profile(item.tgId)})
+    expect(s.connect).toHaveBeenCalledTimes(5)
+    expect(s.read().analysis?.profiles?.unavailable).toHaveLength(21)
+    expect(s.read().analysis?.profiles?.diagnostics).toMatchObject({probes:4,retries:0,peer:21})
+    expect(s.analyze.mock.calls[0][0].people).toHaveLength(40)
+    expect(s.read().contacts.slice(0,21).some(c=>s.read().reviews?.[keyFor(c)]?.analyzedAt)).toBe(false)
+  })
+
+  it('backs off slow peers once, including interrupted queues from 0.12.1',async()=>{
+    const s=fixture(6)
+    const run=s.read().profileRun!
+    delete run.prepared
+    run.items[0].state='ready'
+    run.items[1].state='unavailable'
+    const reads:string[]=[]
+    await runProfilePipeline({...s,request:async(_,i)=>{
+      reads.push(i.tgId+(i.retry?'r':''))
+      if (i.tgId==='3'||i.tgId==='4'&&!i.retry) return {status:'deferred'}
+      return profile(i.tgId)
+    }})
+    expect(reads).toEqual(['3','4','5','6','2r','3r','4r'])
+    expect(s.read().analysis?.profiles?.unavailable).toEqual([s.read().contacts[2].id])
+    expect(s.read().analysis?.profiles?.diagnostics).toMatchObject({retries:3,peer:1})
+    expect(s.read().analysis?.items).toHaveLength(6)
+  })
+
+  it('retains accepted rows across a Codex error and restarts the pending group without another Telegram read',async()=>{
+    const s=fixture(1007)
+    let n=0
+    await expect(runProfilePipeline({...s,analyze:async b=>{
+      if (++n===2) throw new Error('Codex offline')
+      return answers(b)
+    }})).rejects.toThrow('Codex offline')
+    expect(s.history).toHaveLength(1007)
+    expect(remaining(s.read().analysis)).toBe(500)
+    s.update(JSON.parse(JSON.stringify(s.read())))
+    await runProfilePipeline(s)
+    expect(s.history).toHaveLength(1007)
+    expect(s.analyze.mock.calls.map(([b])=>b.people.length)).toEqual([500,7])
+    expect(s.read().analysis?.items.filter(i=>i.state==='codex')).toHaveLength(1007)
+  },20000)
+
+  it('pauses both workers, rejects a late answer, and retries only unfinished work',async()=>{
+    const s=fixture(550)
+    let release!:()=>void
+    await runProfilePipeline({...s,request:async(id,item)=>{
+      if (item.tgId==='530') s.controller.abort()
+      return s.request(id,item)
+    },cancelCodex:()=>{s.cancelCodex(); release?.()},analyze:async b=>{
+      await new Promise<void>(resolve=>{release=resolve})
+      return answers(b)
+    }})
+    expect(s.cancelCodex).toHaveBeenCalledTimes(1)
+    expect(s.read().profileRun?.items.filter(i=>i.state==='ready')).toHaveLength(529)
+    expect(remaining(s.read().analysis)).toBe(500)
+    expect(remaining(stopProfiles(s.read()).analysis)).toBe(0)
+    s.update(structuredClone(s.read()))
+    s.history.length=0
+    await runProfilePipeline({...s,signal:new AbortController().signal})
+    expect(s.history[0]).toBe(530)
+    expect(s.analyze.mock.calls.map(([b])=>b.people.length)).toEqual([500,50])
+  },20000)
+
+  it.each(['offline','dialog','limited','login','unsupported'] as const)('does not skip or send a blocked profile on %s',async status=>{
+    const s=fixture(30)
+    await expect(runProfilePipeline({...s,request:async(_,i)=>i.tgId==='5'?{status}:profile(i.tgId)})).rejects.toThrow()
+    expect(s.read().profileRun?.items[4].state).toBe('queued')
+    expect(s.analyze).not.toHaveBeenCalled()
+  })
+})

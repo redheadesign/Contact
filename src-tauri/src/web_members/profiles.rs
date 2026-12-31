@@ -39,6 +39,7 @@ fn channel_id(s: &str) -> bool {
 pub(super) struct Scope {
     run_id: String,
     queued: HashMap<String, Option<String>>,
+    retries: HashSet<String>,
 }
 
 impl Scope {
@@ -66,6 +67,7 @@ impl Scope {
             })
             .collect();
         let mut queued = HashMap::new();
+        let mut retries = HashSet::new();
         for item in run["items"].as_array().ok_or(OUT_OF_SCOPE)? {
             if item["state"] != "queued" {
                 continue;
@@ -92,19 +94,23 @@ impl Scope {
             if queued.insert(id.to_owned(), channel).is_some() {
                 return Err(OUT_OF_SCOPE.into());
             }
+            if item["retry"] == true {
+                retries.insert(id.to_owned());
+            }
         }
         Ok(Self {
             run_id: run_id.to_owned(),
             queued,
+            retries,
         })
     }
 
-    fn consume(&mut self, id: &str, channel: Option<&str>) -> Reply<()> {
+    fn consume(&mut self, id: &str, channel: Option<&str>) -> Reply<bool> {
         if self.queued.get(id).map(|s| s.as_deref()) != Some(channel) {
             return Err(OUT_OF_SCOPE.into());
         }
         self.queued.remove(id);
-        Ok(())
+        Ok(self.retries.remove(id))
     }
 }
 
@@ -112,6 +118,7 @@ impl Scope {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Profile {
     status: String,
+    issue: Option<String>,
     id: Option<String>,
     bio: Option<String>,
     channel: Option<String>,
@@ -150,7 +157,14 @@ fn text(raw: &str, limit: usize) -> String {
 
 fn checked(page: Profile, id: &str, channel: Option<&str>) -> Reply<Value> {
     match page.status.as_str() {
-        "unavailable" | "limited" | "login" | "unsupported" | "cancelled" => {
+        "unavailable" => {
+            let issue = match page.issue.as_deref() {
+                Some(code @ ("peer" | "panel" | "changed")) => code,
+                _ => "unknown",
+            };
+            return Ok(json!({"status":"unavailable","issue":issue}));
+        }
+        "deferred" | "offline" | "dialog" | "limited" | "login" | "unsupported" | "cancelled" => {
             return Ok(json!({"status":page.status}));
         }
         "ok" if page.id.as_deref() == Some(id) => {}
@@ -219,7 +233,12 @@ fn checked(page: Profile, id: &str, channel: Option<&str>) -> Reply<Value> {
     Ok(result)
 }
 
-fn begin(app: &AppHandle, run_id: &str, id: &str, channel: Option<&str>) -> Reply<(u128, Instant)> {
+fn begin(
+    app: &AppHandle,
+    run_id: &str,
+    id: &str,
+    channel: Option<&str>,
+) -> Reply<(u128, Instant, bool)> {
     let session = app.state::<Session>();
     let _guard = session.guard()?;
     let state = app.state::<WebAccess>();
@@ -234,7 +253,7 @@ fn begin(app: &AppHandle, run_id: &str, id: &str, channel: Option<&str>) -> Repl
     {
         access.profiles = Some(Scope::new(&crate::vault::load()?["data"], run_id)?);
     }
-    access
+    let retry = access
         .profiles
         .as_mut()
         .ok_or(OUT_OF_SCOPE)?
@@ -243,23 +262,24 @@ fn begin(app: &AppHandle, run_id: &str, id: &str, channel: Option<&str>) -> Repl
     let now = Instant::now();
     let start = access.next_profile.unwrap_or(now).max(now);
     access.next_profile = Some(next_start(start, false));
-    Ok((key, start))
+    Ok((key, start, retry))
 }
 
-fn script(action: &str, key: u128, id: &str, channel: Option<&str>) -> String {
+fn script(action: &str, key: u128, id: &str, channel: Option<&str>, retry: bool) -> String {
     if action != "start" {
         return super::script(action, key, 0, None);
     }
-    let params = json!([action, key.to_string(), null, null, {"id":id,"channel":channel}]);
+    let params =
+        json!([action, key.to_string(), null, null, {"id":id,"channel":channel,"retry":retry}]);
     format!("(()=>{{\n{GROUPS}\n{PROFILE}\n{JOB}\nreturn webkJob(...{params});\n}})()")
 }
 
 pub(super) fn read(app: &AppHandle, run_id: &str, id: &str, channel: Option<&str>) -> Reply<Value> {
     let window = app.get_webview_window(LABEL).ok_or(REOPEN)?;
     let state = app.state::<WebAccess>();
-    let (key, start) = begin(app, run_id, id, channel)?;
+    let (key, start, retry) = begin(app, run_id, id, channel)?;
     let result = (|| {
-        let poll = script("poll", key, id, channel);
+        let poll = script("poll", key, id, channel, retry);
         let mut first = true;
         let mut budget = 64 * 1024;
         loop {
@@ -281,7 +301,7 @@ pub(super) fn read(app: &AppHandle, run_id: &str, id: &str, channel: Option<&str
                 return Err(REOPEN.into());
             }
             let code = if first {
-                script("start", key, id, channel)
+                script("start", key, id, channel, retry)
             } else {
                 poll.clone()
             };
@@ -297,7 +317,7 @@ pub(super) fn read(app: &AppHandle, run_id: &str, id: &str, channel: Option<&str
             });
         }
     })();
-    let _ = window.eval(script("clear", key, id, channel));
+    let _ = window.eval(script("clear", key, id, channel, retry));
     let session = app.state::<Session>();
     let _guard = session.guard()?;
     let mut access = state.0.lock().map_err(|_| RETRY)?;
@@ -392,6 +412,36 @@ mod tests {
     }
     fn profile(value: Value) -> Profile {
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn retry_belongs_to_the_persisted_slot_and_diagnostics_are_bounded() {
+        let mut data = example();
+        let mut first = Scope::committed(&data).unwrap();
+        assert!(!first.consume("42", Some("linked")).unwrap());
+        data["profileRun"]["items"][0]["retry"] = json!(true);
+        let mut second = Scope::committed(&data).unwrap();
+        assert!(second.consume("42", Some("linked")).unwrap());
+        assert!(second.consume("42", Some("linked")).is_err());
+        for code in ["peer", "panel", "changed", "unexpected private text"] {
+            let reply = checked(
+                profile(json!({"status":"unavailable","issue":code})),
+                "42",
+                None,
+            )
+            .unwrap();
+            let expected = if code.contains(' ') { "unknown" } else { code };
+            assert_eq!(reply, json!({"status":"unavailable","issue":expected}));
+        }
+        for status in ["deferred", "offline", "dialog", "limited"] {
+            let reply = checked(
+                profile(json!({"status":status,"bio":"ignored"})),
+                "42",
+                None,
+            )
+            .unwrap();
+            assert_eq!(reply, json!({"status":status}));
+        }
     }
 
     #[test]

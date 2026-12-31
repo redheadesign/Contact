@@ -6,7 +6,7 @@ import { batchSize, remaining } from './batches'
 import { CodexOptions } from './CodexOptions'
 import { FilterSelect } from './FilterSelect'
 import { ProfileMeter, ProgressCard } from './RunProgress'
-import type { ProfileProgress, ProfileRun } from './profileQueue'
+import { dialogMessage, type ProfileProgress, type ProfileRun } from './profileQueue'
 import { Segment } from '#contact-list'
 import { Button, CheckField } from './Kit'
 import { Disclosure, TextArea } from '@heroui/react'
@@ -206,7 +206,7 @@ function Launch({size, readiness, run, profiles, repeat}: {
       <div className="cloud-option launch-permission">
         <CheckField isSelected={cloud} onChange={grant}>Есть согласие каждого автора на разбор в OpenAI</CheckField>
         <small>
-          {deep ? <>Codex получит фрагменты профиля, канала и до трёх постов. Диалоги могут стать прочитанными. </> :
+          {deep ? <>По мере сбора в Codex уйдут фрагменты профиля, канала и до трёх постов. Диалоги могут стать прочитанными. </> :
             <>В Codex уйдут сохранённые фрагменты и даты. </>}
           <Terms/>
         </small>
@@ -223,6 +223,7 @@ function Results({ summary, choose, scope, select }: {
   summary: Summary; choose: FilterAction; scope?: Scope; select: (value: Scope) => void
 }) {
   const {groups, counts, run, index} = summary
+  const diagnostics = run.profiles?.diagnostics
   const rows = [
     ['checked', CircleCheck], ['review', CircleHelp], ['pending',Clock],
     ['local', Monitor], ['unavailable', FileQuestion], ['empty', FileQuestion], ['archived', Archive],
@@ -245,6 +246,11 @@ function Results({ summary, choose, scope, select }: {
                 <div><dt>Получено профилей</dt><dd>{number(run.profiles.loaded)}</dd></div>
                 <div><dt>Каналов</dt><dd>{number(run.profiles.channels)}</dd></div>
                 <div><dt>Публикаций</dt><dd>{number(run.profiles.posts)}</dd></div>
+                {diagnostics && ([
+                  ['Проверок подключения', diagnostics.probes], ['Повторных попыток', diagnostics.retries],
+                  ['Профиль не открылся', diagnostics.peer], ['Карточка не загрузилась', diagnostics.panel],
+                  ['Открытый профиль сменился', diagnostics.changed], ['Другие пропуски', diagnostics.unknown],
+                ] as const).map(([name,value]) => value > 0 && <div key={name}><dt>{name}</dt><dd>{number(value)}</dd></div>)}
               </>}
               {([
                 ['Новые ответы Codex', counts.codex - counts.reused], ['Сохранённые ответы', counts.reused],
@@ -303,14 +309,19 @@ export function Analysis({ index, choose, photos, total, refresh, summary, missi
     Запускай только с разрешением Telegram и отдельным согласием каждого автора на обработку профиля, связанного канала и трёх последних публикаций в OpenAI. Диалоги могут стать прочитанными.
   </small>
   if (profiles?.queue) return <div className="analysis-body">
-    <ProfileMeter queue={profiles.queue} live={profiles.live} running={running} pause={pause} problem={problem}/>
+    <ProfileMeter queue={profiles.queue} live={profiles.live} running={running} pause={pause} problem={problem}
+      summary={summary} progress={progress}/>
     {!running && <div className="analysis-run">
+      {problem === dialogMessage && <Button variant="ghost" className="link"
+        onPress={()=>void invoke('telegram_web').catch(()=>{})}>Открыть Telegram Web</Button>}
       <AnalysisConsent cloud={cloud} change={grant} resume />
       {cloud && profileNotice}
       <Button variant="primary" className="primary" isDisabled={!cloud} onPress={() => {grant(false); resume()}}>
         <Play size={16}/> Продолжить
       </Button>
-      <Button variant="ghost" className="link" onPress={() => { grant(false); profiles.cancel() }}>Остановить без отправки</Button>
+      <Button variant="ghost" className="link" onPress={() => { grant(false); profiles.cancel() }}>
+        {summary ? 'Завершить разбор' : 'Остановить без отправки'}
+      </Button>
     </div>}
   </div>
   const actions = pending ? <div className="analysis-run">

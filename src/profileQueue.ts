@@ -1,4 +1,4 @@
-import { begin, remaining } from './batches'
+import { batchSize, begin, remaining } from './batches'
 import type { Effort, Run } from './batchTypes'
 import { accepted, clock, findChannel, handle, keyFor, type Contact, type Data } from './model'
 
@@ -12,6 +12,8 @@ export type ProfileItem = {
   state: 'queued' | 'ready' | 'empty' | 'unavailable' | 'changed' | 'local'
   posts?: number
   linked?: boolean
+  retry?: boolean
+  issue?: 'peer' | 'panel' | 'changed' | 'unknown'
 }
 export type ProfileRun = {
   id: string
@@ -19,6 +21,9 @@ export type ProfileRun = {
   model?: string
   instruction: string
   effort: Effort
+  // Length of the immutable prefix already transferred to data.analysis.
+  prepared?: number
+  probes?: number
 }
 type Result = {
   status: 'ok'
@@ -32,7 +37,8 @@ type Result = {
   channelState: 'available' | 'none' | 'unknown'
   channelPosts?: Contact['channelPosts']
 }
-export type ProfileReply = Result | {status: 'unavailable' | 'login' | 'limited' | 'unsupported' | 'cancelled'}
+export type ProfileReply = Result | {status: 'unavailable'; issue?:ProfileItem['issue']} |
+  {status: 'deferred' | 'login' | 'limited' | 'unsupported' | 'cancelled' | 'offline' | 'dialog'}
 export type ProfileProgress = {
   phase: 'connecting' | 'login' | 'reading' | 'preparing' | 'pausing'
   done: number
@@ -53,7 +59,18 @@ export function startProfiles(data: Data, prefs: Pick<ProfileRun, 'effort' | 'mo
   }))
   if (!items.some(i => i.state === 'queued')) throw new Error('Нет доступных профилей Telegram.')
   return {...data, analysis:undefined, profileRun: {id:crypto.randomUUID(), items,
-    effort:prefs.effort, model:prefs.model, instruction:prefs.instruction.trim()}}
+    prepared:0, effort:prefs.effort, model:prefs.model, instruction:prefs.instruction.trim()}}
+}
+
+// 0.12.0/1 could stop in the middle of a streak. Give the earlier misses
+// one retry at the back, without revisiting any successfully read cards.
+export function resumeProfiles(data:Data):Data {
+  const run = data.profileRun
+  if (!run || run.prepared !== undefined || data.analysis) return data
+  const retry = run.items.filter(i=>i.state==='unavailable')
+    .map(i=>({...i, state:'queued' as const, retry:true}))
+  return {...data, profileRun:{...run, prepared:0,
+    items:[...run.items.filter(i=>i.state!=='unavailable'),...retry]}}
 }
 
 export function profileProgress(run: ProfileRun): ProfileProgress {
@@ -93,7 +110,7 @@ function enrich(card: Contact, result: Result): Contact {
   return accepted(next)
 }
 
-type Runner = {
+export type ProfileRunner = {
   read: () => Data
   commit: (apply:(current:Data)=>Data) => Promise<void>
   connect: (signal:AbortSignal, login:()=>void) => Promise<void>
@@ -101,12 +118,16 @@ type Runner = {
   progress: (value:ProfileProgress) => void
   signal: AbortSignal
   now?: () => number
+  checkpoint?: () => Promise<void> | void
 }
+export const dialogMessage = 'Telegram ждёт действия. Закройте диалог в Telegram Web и продолжите.'
 const failures = {
   limited: 'Telegram ограничил запросы. Продолжите позже.',
   login: 'Нужно заново войти в Telegram. Нажмите «Продолжить».',
   unsupported: 'Не удалось прочитать профиль в Telegram Web. Очередь сохранена.',
   cancelled: 'Соединение с Telegram прервано. Продолжите после подключения.',
+  offline: 'Нет подключения к Telegram. Проверьте сеть и нажмите «Продолжить».',
+  dialog: dialogMessage,
 }
 const matches = (item: ProfileItem, c?:Contact) =>
   c && c.id === item.id && item.tgId === c.tgId && item.updatedAt === c.updatedAt
@@ -114,12 +135,13 @@ const matches = (item: ProfileItem, c?:Contact) =>
 // One Web K navigation at a time. Never include sign-in or time spent
 // paused in the estimate. The samples live only for this invocation.
 export async function collectProfiles({read,commit,connect,request,progress,signal,
-  now = () => performance.now()}: Runner) {
+  checkpoint,now = () => performance.now()}: ProfileRunner) {
   const run = read().profileRun
   if (!run) return
   const runId = run.id
   const meter = profileProgress(run)
   const completed: number[] = []
+  let probes = run.probes ?? 0
   const live = () => read().profileRun?.id === run.id && !signal.aborted
   function report(phase: ProfileProgress['phase']) {
     if (live()) progress({...meter,phase})
@@ -144,9 +166,14 @@ export async function collectProfiles({read,commit,connect,request,progress,sign
       })
       const items = data.profileRun.items.map((row):ProfileItem => buffer.has(row.id)
         ? applied.get(row.id) ?? {...row,state:'changed'} : row)
-      return {...data, reviews, contacts, profileRun:{...data.profileRun,items}}
+      // Move only newly deferred rows. Leave the prepared prefix, in-flight
+      // batch order and the tail of earlier retries untouched.
+      const later = (row:ProfileItem) => row.state === 'queued' && row.retry && buffer.has(row.id)
+      return {...data, reviews, contacts, profileRun:{...data.profileRun,probes,
+        items:[...items.filter(row=>!later(row)),...items.filter(later)]}}
     })
     buffer.clear()
+    if (live()) await checkpoint?.()
   }
   let previous: Data | undefined
   let cards = new Map<string,Contact>()
@@ -159,9 +186,13 @@ export async function collectProfiles({read,commit,connect,request,progress,sign
   let savedAt = now()
   try {
     if (live()) report('reading')
-    for (const item of run.items) {
+    const pending = run.items.filter(item=>item.state==='queued')
+    let finished = run.items.length - pending.length
+    for (const item of pending) {
       if (!live()) return
-      if (item.state !== 'queued') continue
+      // Commit the first-pass decision before requesting a fresh native grant.
+      if (item.retry && buffer.has(item.id)) await flush()
+      if (!live()) return
       const data = read()
       if (previous !== data) {
         cards = new Map(data.contacts.map(c => [c.id,c]))
@@ -173,9 +204,29 @@ export async function collectProfiles({read,commit,connect,request,progress,sign
       } else {
         const reply = await request(run.id,item)
         if (!live()) return
-        if (reply.status === 'unavailable') {
-          if (++misses >= 5) throw new Error('Несколько профилей подряд недоступны. Проверьте подключение к Telegram.')
-          buffer.set(item.id,{item:{...item,state:'unavailable'}})
+        if (reply.status === 'unavailable' || reply.status === 'deferred') {
+          // A run of private or missing peers is not evidence of a lost
+          // session. Confirm Web K health independently before continuing.
+          if (++misses >= 5) {
+            probes++
+            report('connecting')
+            await connect(signal, () => report('login'))
+            if (!live()) return
+            misses = 0
+          }
+          if (reply.status === 'deferred' && !item.retry) {
+            const retry = {...item,retry:true}
+            pending.push(retry)
+            buffer.set(item.id,{item:retry})
+            if (buffer.size >= 20 || now()-savedAt >= 20000) {
+              await flush()
+              savedAt=now()
+            }
+            report('reading')
+            continue
+          }
+          buffer.set(item.id,{item:{...item,state:'unavailable',
+            issue:reply.status==='unavailable' ? reply.issue ?? 'unknown' : 'peer'}})
           meter.unavailable++
         } else if (reply.status === 'ok') {
           if (reply.id !== c.tgId) throw new Error('Telegram открыл другой профиль. Данные не сохранены.')
@@ -189,6 +240,7 @@ export async function collectProfiles({read,commit,connect,request,progress,sign
         } else throw new Error(failures[reply.status] ?? failures.unsupported)
       }
       meter.done++
+      finished++
       const time = now()
       completed.push(time)
       if (completed.length > 41) completed.shift()
@@ -200,7 +252,7 @@ export async function collectProfiles({read,commit,connect,request,progress,sign
       }
       report('reading')
       // Checkpoint slow runs as well, even if a full block hasn't arrived.
-      if (buffer.size >= 20 || time - savedAt >= 20000) {
+      if (buffer.size >= 20 || time - savedAt >= 20000 || finished % batchSize === 0) {
         await flush()
         savedAt = now()
       }
@@ -211,9 +263,9 @@ export async function collectProfiles({read,commit,connect,request,progress,sign
   if (live()) report('preparing')
 }
 
-// Final handoff is one atomic store_save. No new IDs, archived records,
-// inaccessible profiles or edited snapshots are passed to the provider.
-export async function prepareProfiles(data:Data): Promise<Data> {
+// Prepare only the supplied snapshot. Mixing the whole active directory
+// into a later batch would overwrite earlier answers and manual changes.
+export async function prepareProfiles(data:Data, allowSkipped = false): Promise<Data> {
   const run = data.profileRun
   if (!run || run.items.some(i => i.state === 'queued')) throw new Error('Проверка профилей не завершена.')
   const byId = new Map(data.contacts.map(c=>[c.id,c]))
@@ -231,7 +283,10 @@ export async function prepareProfiles(data:Data): Promise<Data> {
       profiles.posts += item.posts ?? 0
     }
   }
-  if (!keys.size) throw new Error('В очереди не осталось активных контактов.')
+  if (!keys.size) {
+    if (allowSkipped) return {...data, analysis:undefined, profileRun:undefined}
+    throw new Error('В очереди не осталось активных контактов.')
+  }
   const {effort,model,instruction} = run
   return begin({...data,profileRun:undefined}, keys, {cloud:true,profiles,effort,model,instruction})
 }

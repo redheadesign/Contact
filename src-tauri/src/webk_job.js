@@ -65,7 +65,7 @@ function webkJob(action, key, page, id, profile) {
         const timer = setTimeout(wake, 120)
         job.wake = wake
       })
-      const result = await webkProfile(profile.id, profile.channel, stop, wait)
+      const result = await webkProfile(profile.id, profile.channel, stop, wait, profile.retry)
       const hash = location.hash
       job.currentProfile = () => !webkGroupsLocked() && location.hash === hash
       return result

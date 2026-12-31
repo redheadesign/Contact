@@ -143,9 +143,21 @@ try {
           '<div class="toasts-container"><div class="toast is-visible">Too many attempts.</div></div>')
       }, 510)
     }, action)
-    assert.deepEqual(await read(), { status })
+    assert.deepEqual(await read(), status==='unavailable' ? {status,issue:'changed'} : {status})
     assert.deepEqual(await page.evaluate(() => window.opens), ['42'])
   }
+  await setup()
+  await page.evaluate(()=>{window.onhashchange=null})
+  const missing = async retry=>{
+    await page.evaluate(retry=>{window.pending=webkProfile('42','linked',()=>false,undefined,retry)},retry)
+    await page.clock.runFor(retry?13000:2700)
+    return page.evaluate(()=>window.pending)
+  }
+  assert.deepEqual(await missing(false),{status:'deferred'})
+  assert.deepEqual(await missing(true),{status:'unavailable',issue:'peer'})
+  await setup()
+  await page.evaluate(()=>document.body.insertAdjacentHTML('beforeend','<div class="popup-container">Action</div>'))
+  assert.deepEqual(await read(),{status:'dialog'})
   assert.deepEqual(requests, [])
   console.log('OK: Web K profile identity, channel scope, visible posts, limits, cancellation and no network')
 } finally {

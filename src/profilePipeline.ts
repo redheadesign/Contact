@@ -1,0 +1,166 @@
+import { batchSize, processRun, remaining, type BatchRunner } from './batches'
+import { collectProfiles, prepareProfiles, resumeProfiles, type ProfileRunner, type ProfileRun } from './profileQueue'
+import type { Data } from './model'
+
+type Options = Omit<ProfileRunner, 'checkpoint'> & {
+  analyze: BatchRunner['request']
+  onProgress?: BatchRunner['onProgress']
+  cancelCodex: () => void
+  onCodexError?: (error:unknown) => void
+}
+
+function ready(run: ProfileRun) {
+  const offset = run.prepared ?? 0
+  return offset < run.items.length &&
+    !run.items.slice(offset,offset+batchSize).some(item => item.state === 'queued')
+}
+
+// Advance the cursor and persist the waiting list in the same encrypted
+// write. The next group is admitted only after the previous answers commit.
+async function appendGroup(data:Data, run:ProfileRun):Promise<Data> {
+  const offset = run.prepared ?? 0
+  const group = run.items.slice(offset,offset+batchSize)
+  const updated = {...run,prepared:offset+group.length}
+  const next = await prepareProfiles({...data,profileRun:{...run,items:group}},true)
+  const prior = data.analysis
+  const part = next.analysis
+  if (!part) return {...data,profileRun:updated}
+  const before = prior?.profiles
+  const after = part.profiles!
+  const profiles = before ? {
+    loaded:before.loaded+after.loaded, channels:before.channels+after.channels,
+    posts:before.posts+after.posts, unavailable:[...before.unavailable,...after.unavailable],
+    changed:[...before.changed,...after.changed],
+  } : after
+  const analysis = prior ? {...prior,profiles,items:[...prior.items,...part.items]} : {...part,id:run.id}
+  return {...next,profileRun:updated,analysis}
+}
+
+export function stopProfiles(data:Data):Data {
+  const run = data.profileRun
+  if (!run) return data
+  const analysis = data.analysis
+  return {...data,profileRun:undefined,
+    analysisDraft:{instruction:run.instruction,effort:run.effort},
+    analysis:analysis && {...analysis,stopped:true,instruction:undefined,
+      items:analysis.items.map(item => item.state==='waiting' ? {...item,state:'local' as const} : item)}}
+}
+
+export async function runProfilePipeline(options:Options) {
+  const {read,commit,signal,request,analyze,onProgress,cancelCodex,onCodexError} = options
+  const initial = read().profileRun
+  if (!initial || signal.aborted) return
+  const live = () => !signal.aborted && read().profileRun?.id === initial.id
+  if (read().analysis && read().analysis?.id !== initial.id)
+    throw new Error('В картотеке другая очередь разбора.')
+  if (initial.prepared === undefined) await commit(resumeProfiles)
+  if (!live()) return
+
+  // Web K grants are invalidated by a vault write during a read. Serialize
+  // only these short sections. The Codex request itself never holds the lock.
+  let tail = Promise.resolve()
+  function exclusive<T>(action:()=>Promise<T>) {
+    const next = tail.then(action)
+    tail = next.then(()=>{},()=>{})
+    return next
+  }
+
+  const model = new AbortController()
+  let sending = false
+  let failed = false
+  let failure:unknown
+  const abortModel = () => {
+    model.abort()
+    if (sending) cancelCodex()
+  }
+  signal.addEventListener('abort',abortModel,{once:true})
+
+  async function drain(dispatched:()=>void) {
+    while (live() && !model.signal.aborted && !failed) {
+      const current = read()
+      const run = current.profileRun!
+      if (remaining(current.analysis)) {
+        await processRun({
+          read, signal:model.signal, onProgress,
+          sourceBatch:Math.max(1,Math.ceil((run.prepared ?? 0)/batchSize)),
+          commit:apply=>exclusive(()=>commit(data=>live() && !model.signal.aborted ? apply(data) : data)),
+          request: async (...args)=>{
+            if (!live() || model.signal.aborted) throw new Error('Разбор остановлен.')
+            sending = true
+            try {
+              const answer = analyze(...args)
+              dispatched()
+              return await answer
+            }
+            finally { sending = false }
+          },
+        })
+        continue
+      }
+      if (!ready(run)) return
+      await exclusive(async()=>{
+        if (!live() || model.signal.aborted) return
+        const base = read()
+        const next = await appendGroup(base,base.profileRun!)
+        // An edit may have won the race while local evidence was prepared.
+        // On conflict the loop rebuilds the group from the latest snapshot.
+        await commit(data=>data === base && live() && !model.signal.aborted ? next : data)
+      })
+    }
+  }
+
+  let worker:Promise<void> | undefined
+  const wake = () => {
+    if (worker || failed || !live() || model.signal.aborted) return
+    if (!remaining(read().analysis) && !ready(read().profileRun!)) return
+    // Let the first request finish hashing and acquire its snapshot before
+    // Telegram can replace it with a new checkpoint. Never wait for the
+    // model's response here, including when a second group is already ready.
+    let dispatched!:()=>void
+    const started = new Promise<void>(resolve=>{dispatched=resolve})
+    worker = drain(dispatched).catch(error=>{
+      if (!live() || model.signal.aborted) return
+      // Codex can be offline while Telegram still works. Finish collecting
+      // profiles and preserve the failed request for an explicit resume.
+      failed = true
+      failure = error
+      onCodexError?.(error)
+    }).finally(()=>{ worker = undefined; dispatched() })
+    return started
+  }
+  try {
+    await wake()
+    await collectProfiles({...options,
+      request:(id,item)=>exclusive(async()=>{
+        if (!live()) return {status:'cancelled' as const}
+        return request(id,item)
+      }),
+      commit:apply=>exclusive(()=>commit(apply)),
+      checkpoint:wake,
+    })
+    if (!live()) return
+    await worker
+    await wake()
+    await worker
+    if (!live()) return
+    if (failed) throw failure
+    await commit(data=>{
+      if (!live()) return data
+      const run = data.profileRun!
+      if (run.prepared!==run.items.length || remaining(data.analysis))
+        throw new Error('В очереди остались незавершённые карточки.')
+      const {analysis} = data
+      if (!analysis?.profiles) return {...data,profileRun:undefined}
+      const diagnostics = {probes:run.probes ?? 0,retries:0,peer:0,panel:0,changed:0,unknown:0}
+      for (const item of run.items) {
+        if (item.retry) diagnostics.retries++
+        if (item.state === 'unavailable') diagnostics[item.issue ?? 'unknown']++
+      }
+      return {...data,profileRun:undefined,analysis:{...analysis,profiles:{...analysis.profiles,diagnostics}}}
+    })
+  } finally {
+    signal.removeEventListener('abort',abortModel)
+    if (!model.signal.aborted) abortModel()
+    await worker
+  }
+}

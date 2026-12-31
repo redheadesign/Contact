@@ -87,12 +87,13 @@ export async function begin(data: Data, keys: Set<string>, options: Options): Pr
     analysisDraft: options.cloud ? undefined : data.analysisDraft }
 }
 
-type Runner = {
+export type BatchRunner = {
   read: () => Data
   commit: (apply: (current: Data) => Data) => Promise<void>
   request: (batch: Batch, effort: Effort, model?: string) => Promise<{rows: Row[]; tokens?: number}>
   signal: AbortSignal
   onProgress?: (progress: RunProgress) => void
+  sourceBatch?: number
 }
 const malformed = 'Часть ответов не прошла проверку. Продолжите, чтобы повторить только их.'
 function checkedRows(cards: Contact[], batch: Batch, rows: Row[]) {
@@ -114,7 +115,7 @@ function checkedRows(cards: Contact[], batch: Batch, rows: Row[]) {
 
 // Queue ownership belongs to one unlocked window. Nothing restarts a transfer
 // without a fresh gesture. Only a completed part causes a vault rewrite.
-export async function processRun({ read, commit, signal, request, onProgress }: Runner) {
+export async function processRun({ read, commit, signal, request, onProgress, sourceBatch }: BatchRunner) {
   const activeRun = read().analysis
   if (!activeRun) return
   const start: Run = activeRun
@@ -207,6 +208,13 @@ export async function processRun({ read, commit, signal, request, onProgress }: 
         await part(missing.slice(half), batchNumber, retries + 1)
       } else await part(missing, batchNumber, retries + 1)
     }
+  }
+  if (sourceBatch !== undefined) {
+    // The profile pipeline admits one group of 500 at a time. Deleted and
+    // archived cards can make the previous groups shorter than 500.
+    const waiting = start.items.filter(item => item.state === 'waiting')
+    if (waiting.length > batchSize) throw new Error('В очереди больше одной партии Codex.')
+    return part(waiting, sourceBatch)
   }
   for (let i = 0; valid() && i < start.items.length; i += batchSize) {
     await part(start.items.slice(i, i + batchSize).filter(t => t.state === 'waiting'), i / batchSize + 1)

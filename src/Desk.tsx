@@ -52,11 +52,12 @@ import { PreparingAnalysis } from './RunProgress'
 import { hasCodexEvidence } from './evidence'
 import { WebImport } from './WebImport'
 import { connectWeb } from './webConnection'
-import { collectProfiles, hasPeer, prepareProfiles, startProfiles, type ProfileProgress } from './profileQueue'
+import { hasPeer, startProfiles, type ProfileProgress } from './profileQueue'
+import { runProfilePipeline, stopProfiles } from './profilePipeline'
 import { LocalPhotos } from './parts'
 import { collectPhotos } from './photos'
 import { ArchiveList } from './Archive'
-import { begin, processRun, remaining } from './batches'
+import { begin, processRun, remaining, type BatchRunner } from './batches'
 import { labels, summarizeRun, type Scope } from './summary'
 import type { Effort, RunProgress } from './batchTypes'
 import { collections, moveCard, pruneReviews, status } from './review'
@@ -350,8 +351,7 @@ export function Desk(props: {
   function discardProfiles() {
     const run = data.profileRun
     if (!run || controller.current) return
-    void task(() => save({...data,profileRun:undefined,
-      analysisDraft:{instruction:run.instruction,effort:run.effort}}), () => setProblem(''))
+    void task(() => save(stopProfiles(data)), () => setProblem(''))
   }
   async function resumeAnalysis() {
     if (controller.current || demo || (!latest.current.profileRun && !remaining(latest.current.analysis))) return
@@ -360,48 +360,35 @@ export function Desk(props: {
     setProblem('')
     setRunning(true)
     try {
-      if (latest.current.profileRun) {
-        await collectProfiles({
-          read: () => latest.current,
-          signal:handle.signal, connect:connectWeb, progress:setProfileMeter,
-          request: (runId, item) => invoke('telegram_web_profile', {runId, id:item.tgId, channel:item.channel}),
-          commit:async apply => {
-            // Flush completed profiles when pausing, but never after lock or disposal.
-            while (working.current && controller.current === handle) await new Promise(resolve => setTimeout(resolve,50))
-            if (controller.current !== handle) return
-            const next = apply(latest.current)
-            if (next !== latest.current) await save(next,false,true)
-          },
-        })
-        while (!handle.signal.aborted && latest.current.profileRun) {
-          while (working.current && !handle.signal.aborted) await new Promise(resolve => setTimeout(resolve,50))
-          if (handle.signal.aborted) return
-          const current = latest.current
-          const next = await prepareProfiles(current)
-          if (handle.signal.aborted) return
-          if (current !== latest.current || working.current) continue
-          await save(next,false,true)
-          break
-        }
-        if (handle.signal.aborted) return
-        setProfileMeter(undefined)
+      const read = () => latest.current
+      const onProgress = (event:RunProgress) => {
+        if (handle === controller.current && !handle.signal.aborted) showProgress(event)
       }
-      await processRun({
-        signal: handle.signal,
-        read: () => latest.current,
-        request: (batch, effort, selected) => invoke('codex_analyze', { batch, effort, ...(selected && {model: selected}) }),
-        onProgress: event => {
-          if (handle === controller.current && !handle.signal.aborted) showProgress(event)
-        },
-        commit: async apply => {
-          // A manual save or lock takes priority over an arriving model response.
-          while (working.current && !handle.signal.aborted)
-            await new Promise(resolve => setTimeout(resolve, 50))
-          if (handle.signal.aborted) return
-          const next = apply(latest.current)
-          if (next !== latest.current) await save(next, false, true)
-        },
-      })
+      const analyze: BatchRunner['request'] = (batch, effort, selected) =>
+        invoke('codex_analyze', { batch, effort, ...(selected && {model:selected}) })
+      const commit: BatchRunner['commit'] = async apply => {
+        // A paused profile reader still flushes its last local results.
+        // Locking or unmounting revokes the whole coordinator instead.
+        while (working.current && controller.current === handle) await new Promise(resolve => setTimeout(resolve,50))
+        if (controller.current !== handle) return
+        const base = latest.current
+        const next = apply(base)
+        if (next !== base) await save(next,false,true)
+      }
+      if (latest.current.profileRun) {
+        await runProfilePipeline({
+          read,commit,analyze,onProgress,signal:handle.signal,connect:connectWeb,
+          progress:value=>{ if (controller.current === handle) setProfileMeter(value) },
+          request:(runId,item)=>invoke('telegram_web_profile',{runId,id:item.tgId,channel:item.channel}),
+          cancelCodex:()=>{ void invoke('codex_cancel',{kind:'analyze'}).catch(()=>{}) },
+          onCodexError:()=>{if (controller.current === handle) {
+            showProgress(undefined)
+            setProblem('Codex на паузе. Сбор профилей продолжается.')
+          }},
+        })
+      } else {
+        await processRun({read,commit,signal:handle.signal,request:analyze,onProgress})
+      }
     } catch (e) {
       if (!handle.signal.aborted) setProblem(reason(e))
     } finally {
@@ -675,7 +662,7 @@ export function Desk(props: {
               return
             }
             if (next !== 'analysis' && scope) selectScope()
-            if (next === 'analysis' && summary && !scope && !remaining(summary.run)) selectScope('all')
+            if (next === 'analysis' && summary && !data.profileRun && !scope && !remaining(summary.run)) selectScope('all')
             navigate(next)
           }}
           lock={hasPass && !demo ? () => {
@@ -792,7 +779,7 @@ export function Desk(props: {
               )}
               {screen && (
                 <Pane key={screen === 'profile' ? current.id : screen} name={screen}
-                  title={screen === 'analysis' && summary ? 'Сводка' : !page && scope ? 'Сводка' : titles[screen]}
+                  title={screen === 'analysis' && summary && !data.profileRun ? 'Сводка' : !page && scope ? 'Сводка' : titles[screen]}
                   back={page || scope ? back : undefined}>
                   {page === 'processing' && !msg && <PreparingAnalysis />}
                   {page === 'assistant' && <CodexChat contacts={active} index={index} history={dialogue}

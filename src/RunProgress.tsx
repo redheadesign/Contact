@@ -4,6 +4,7 @@ import type { RunProgress } from './batchTypes'
 import { codexProgress, type Summary } from './summary'
 import { Button } from './Kit'
 import { profileProgress, type ProfileProgress, type ProfileRun } from './profileQueue'
+import { batchSize } from './batches'
 
 const number = (value: number) => value.toLocaleString('ru-RU')
 const phaseLabels = {
@@ -26,12 +27,13 @@ const profilePhases = {
   connecting: 'Подключаем Telegram',
   login: 'Заверши вход в Telegram',
   reading: 'Проверяем профили и каналы',
-  preparing: 'Готовим данные для Codex',
+  preparing: 'Профили проверены',
   pausing: 'Сохраняем очередь',
 }
 
-export function ProfileMeter({queue, live, running, problem, pause}: {
+export function ProfileMeter({queue, live, running, problem, pause, summary, progress}: {
   queue: ProfileRun; live?: ProfileProgress; running:boolean; problem:string; pause:()=>void
+  summary?: Summary; progress?: RunProgress
 }) {
   const {done, total, loaded, unavailable, phase, etaMinutes} = live ?? profileProgress(queue)
   const eta = running && phase === 'reading' && etaMinutes
@@ -40,6 +42,15 @@ export function ProfileMeter({queue, live, running, problem, pause}: {
     : ''
   const percent = total ? Math.min(done < total ? 99.9 : 100, Math.round(done * 1000 / total) / 10) : 0
   const ratio = number(done) + ' из ' + number(total)
+  const batches = Math.ceil(queue.items.length / batchSize)
+  const answered = summary?.counts.codex ?? 0
+  const batch = Math.ceil((queue.prepared ?? 0) / batchSize)
+  const pending = summary?.groups.pending.length ?? 0
+  const stage = running && !problem && pending && progress?.runId === queue.id ? progress : undefined
+  const status = !running || problem ? 'Codex на паузе' :
+    stage ? phaseLabels[stage.phase] : pending ? 'Готовим запрос для Codex' :
+    batch === batches ? 'Codex' : 'Codex ждёт партию ' + number(batch + 1)
+  const deferred = queue.items.filter(i=>i.state==='queued' && i.retry).length
   return <Card className="run-card" data-state={problem ? 'error' : running ? 'active' : 'paused'}>
     <div className="run-heading">
       <div className="run-status" role="status">
@@ -62,8 +73,20 @@ export function ProfileMeter({queue, live, running, problem, pause}: {
     </ProgressBar>
     <div className="run-caption">
       <span>Получено {number(loaded)}</span>
-      <span>{unavailable ? 'Недоступно ' + number(unavailable) : 'Далее — Codex'}</span>
+      {!!deferred && <span>На повтор {number(deferred)}</span>}
+      {!!unavailable && <span>Недоступно {number(unavailable)}</span>}
     </div>
+    <div className="run-caption pipeline-model" role="status">
+      <span>{status}</span>
+      {stage ? <span>Партия {number(stage.batch)} из {number(batches)}</span> :
+        <span>Ответов {number(answered)}</span>}
+    </div>
+    {stage && <ProgressBar className="pipeline-progress" aria-label="Разбор в Codex"
+      aria-valuetext={number(answered)+' ответов'} isIndeterminate>
+      <ProgressBar.Track><ProgressBar.Fill /></ProgressBar.Track>
+    </ProgressBar>}
+    {stage && <div className="run-caption"><span>Ответов {number(answered)}</span>
+      <span>В запросе {number(stage.size)}</span></div>}
     {problem && <p className="error" role="alert">{problem}</p>}
   </Card>
 }

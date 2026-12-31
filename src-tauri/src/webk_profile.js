@@ -1,7 +1,7 @@
 // One authorized profile per job. Use only Web K's rendered profile pane and,
 // when separately allowed, its own PersonalChannel row (peerProfile.tsx).
 // Opening #peer may mark that dialog read. Never inspect a user's chat body.
-async function webkProfile(id, channel, stop, wait = () => new Promise(resolve => setTimeout(resolve, 120))) {
+async function webkProfile(id, channel, stop, wait = () => new Promise(resolve => setTimeout(resolve, 120)), retry = true) {
   const isHandle = value => typeof value === 'string' && /^@[a-z][a-z0-9_]{2,31}$/i.test(value)
   if (typeof id !== 'string' || !/^[1-9]\d{0,15}$/.test(id) || Number(id) >= 2 ** 52 ||
       !(channel === null || channel === 'linked' || webkGroupId(channel) || isHandle(channel)))
@@ -21,7 +21,8 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
     const alert = document.querySelector('.toasts-container .toast.is-visible, .popup-container .popup-description')
     if (visible(alert) && /flood[_\s-]*wait|too (?:many|often)|try again (?:later|in)|слишком (?:много|часто)|повторите (?:попытку )?(?:позже|через)/i.test(alert.innerText))
       return 'limited'
-    if (visible(document.querySelector('.popup-container'))) return 'unavailable'
+    if (navigator.onLine === false && location.origin === 'https://web.telegram.org') return 'offline'
+    if (visible(document.querySelector('.popup-container'))) return 'dialog'
   }
   const same = (el, peer) => visible(el) && el.dataset.peerId === peer &&
     (!el.dataset.threadId || el.dataset.threadId === '0')
@@ -62,14 +63,20 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
     if (issue) return { status: issue }
     if (!document.getElementById('column-center')) return { status: 'unsupported' }
     if (!header(peer)) location.hash = '#' + peer
-    const end = Date.now() + 12000
-    let clicked, pressed, ready, pane, previous, stableSince
+    const started = Date.now()
+    const end = started + 12000
+    let clicked, pressed, ready, pane, previous, stableSince, seen = false
     while (Date.now() < end) {
       const error = blocked()
       if (error) return { status: error }
       const title = header(peer)
+      if (title) seen = true
+      // Share the original 12s missing-header budget between both passes.
+      // A visible header or a linked channel always gets the full window.
+      if (peer === id && !seen && Date.now() - started >= (retry ? 9800 : 2200))
+        return retry ? { status: 'unavailable', issue: 'peer' } : { status: 'deferred' }
       const current = title && profile(peer)
-      if ((pane && current !== pane) || (clicked && !title)) return { status: 'unavailable' }
+      if ((pane && current !== pane) || (clicked && !title)) return { status: 'unavailable', issue: 'changed' }
       if (current) {
         pane = current
         const now = Date.now()
@@ -116,7 +123,8 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
       }
       await wait()
     }
-    return { status: blocked() || 'unavailable' }
+    const issueAtEnd = blocked()
+    return issueAtEnd ? { status: issueAtEnd } : { status: 'unavailable', issue: seen ? 'panel' : 'peer' }
   }
 
   const user = await open(id)
