@@ -4,7 +4,8 @@ import { localIntent, recommend, type Intent } from './matching'
 import { empty, type Contact } from './model'
 
 const card = (values: Partial<Contact> = {}): Contact => ({
-  ...empty(), name: 'Тест', source: 'Telegram Web', exportable: false, ...values,
+  ...empty(), name: 'Тест', source: 'Telegram Web', exportable: false,
+  manual: ['role', 'company'].filter(k => k in values), ...values,
 })
 const find = (rows: Contact[], intent: Intent) => recommend(rows, indexContacts(rows), intent)
 const job = localIntent('Я хочу устроиться продуктовым дизайнером в Т-банк')
@@ -36,18 +37,17 @@ describe('offline query parsing', () => {
 describe('local recommendations', () => {
   it('prioritizes the target role, then the team, recruiters, other connections and weak hints', () => {
     const hint = card({ telegram: '@dev_tbank' })
-    const lead = card({ name: 'Демо | Design Lead | Т-Банк' })
+    const lead = card({ bio: 'Design Lead в Т-Банке' })
     const recruiter = card({ company: 'Tinkoff', role: 'IT Recruiter' })
-    const designer = card({ company: 'Тинькофф', role: 'Senior Product Designer', manual: ['company'] })
+    const designer = card({ company: 'Тинькофф', role: 'Senior Product Designer' })
     const byName = card({ name: 'Гость Т-Банк Product Designer' })
     const other = card({ company: 'Т-Банк' })
     const rows = [hint, other, byName, recruiter, lead, designer, designer]
     const before = structuredClone(rows)
     const list = find(rows, job)
-    expect(list.map(m => m.contact)).toEqual([designer, byName, lead, recruiter, other, hint])
-    expect(list.map(m => m.tier)).toEqual(['direct', 'direct', 'related', 'related', 'related', 'review'])
-    expect(list[1].reason).toContain('Возможно')
-    expect(list[3].reason).toContain('Подбор персонала')
+    expect(list.map(m => m.contact)).toEqual([designer, lead, recruiter, other, hint, byName])
+    expect(list.map(m => m.tier)).toEqual(['direct', 'related', 'related', 'related', 'review', 'review'])
+    expect(list[2].reason).toContain('Подбор персонала')
     expect(list[5].reason).toContain('Проверить')
     expect(rows).toEqual(before)
   })
@@ -98,10 +98,10 @@ describe('local recommendations', () => {
     expect(find([market, card({ company: 'Яндекс' })], localIntent('Яндекс Маркет')).map(m => m.contact))
       .toEqual([market])
   })
-  it('ranks the same people when Codex responds in English, with only display names available', () => {
-    const lead = card({ name: 'Павел Т-Банк Design Lead' })
-    const hiring = card({ name: 'Ирина Т-Банк IT Recruiter' })
-    const product = card({ name: 'Елена Т-Банк Продуктовый дизайнер' })
+  it('ranks the same people when Codex responds in English, using explicit self-descriptions', () => {
+    const lead = card({ bio: 'Design Lead в Т-Банке' })
+    const hiring = card({ bio: 'IT Recruiter в Т-Банке' })
+    const product = card({ bio: 'Продуктовый дизайнер в Т-Банке' })
     const staff = card({ company: 'Tinkoff', role: 'Lead Product Designer' })
     const rows = [lead, staff, hiring, product]
     const ru = find(rows, job)

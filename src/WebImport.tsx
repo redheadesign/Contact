@@ -9,13 +9,15 @@ import {
 import { siTelegram } from 'simple-icons'
 import { EmptyState, ListView } from '#contact-list'
 import { ContactName, Portrait } from './parts'
-import { fromProfile, handle, normalize, type Contact, type Group } from './model'
-import { reason, type Hit, type Page } from './api'
+import { normalize, type Contact, type Group } from './model'
+import { reason, type Page } from './api'
+import { excludeDeleted, mergeMembers, webCard, type Member, type ImportOptions } from './telegramCards'
+import { ImportActions } from './ImportActions'
 import { collectPhotos, sourceChats } from './photos'
 import { ChatToolbar, SavedMark } from './Chats'
 import './web-import.css'
 
-export type WebImportProps = {
+export type WebImportProps = ImportOptions & {
   add: () => void
   contacts: Contact[]
   save: (batch: Contact[]) => void
@@ -29,32 +31,10 @@ export type WebImportProps = {
 
 type Chat = Group & { uncertain?: boolean }
 type ChatList = { state: 'login' | 'ready'; groups: Chat[]; limited?: boolean }
-type Member = Pick<Hit, 'id' | 'name' | 'username' | 'avatar'> & { chats: Set<string> }
 type Roster = { members: Member[]; notices: string[] }
 type Progress = { title: string; index: number; total: number }
 
-// Keep only the information displayed in WebK until the user picks their contacts.
-// Neither a display name nor a reusable username is an identity.
-function mergeMembers(people: Map<string, Member>, chat: Chat, page: Omit<Page, 'next'>) {
-  if (page.access === 'denied') return 'Список участников недоступен'
-  for (const { id, name, username, avatar } of page.items) {
-    let member = people.get(id)
-    if (!member) {
-      member = { id, name, username: handle(username), chats: new Set() }
-      people.set(id, member)
-    }
-    if (!member.username) member.username = handle(username)
-    if (!member.avatar && avatar) member.avatar = avatar
-    member.chats.add(chat.title)
-  }
-  if (page.access === 'hidden') return 'Telegram скрывает часть участников'
-  if (page.avatarsLimited && page.limited) return 'Получена часть списка и фотографий'
-  if (page.avatarsLimited) return 'Не все фотографии загрузились'
-  if (page.limited) return 'Получена только часть списка'
-  if (!page.items.length) return 'Нет доступных участников'
-}
-
-export function WebImport({ contacts, save, add, direct, photoMode }: WebImportProps & { direct: () => void }) {
+export function WebImport({ contacts, save, add, direct, photoMode, analyze, deleted }: WebImportProps & { direct: () => void }) {
   const [chats, setChats] = useState<ChatList>()
   const [picked, pick] = useState(new Set<string>())
   const [progress, setProgress] = useState<Progress>()
@@ -74,7 +54,9 @@ export function WebImport({ contacts, save, add, direct, photoMode }: WebImportP
   }
   useEffect(() => cancel, [])
   useEffect(() => {
-    if (!photoMode) return
+    // The + action is explicit. On a returning Web account go straight to
+    // the chat picker. Back and Cancel keep the alternative entry points.
+    if (!photoMode && !contacts.some(c => c.source === 'Telegram Web')) return
     const launch = window.setTimeout(() => void connect(), 0)
     return () => clearTimeout(launch)
   }, [])
@@ -122,7 +104,7 @@ export function WebImport({ contacts, save, add, direct, photoMode }: WebImportP
     }
   }
 
-  async function fetchPeople() {
+  async function fetchPeople(analysis?: { cloud: boolean }) {
     if (running.current || !chats) return
     const ticket = ++generation.current
     running.current = true
@@ -144,7 +126,13 @@ export function WebImport({ contacts, save, add, direct, photoMode }: WebImportP
     }
     running.current = false
     setProgress(undefined)
-    show({ members: [...people.values()], notices })
+    const members = excludeDeleted([...people.values()], deleted)
+    if (members.length < people.size) notices.push('Пропущено удалённых контактов — ' + (people.size - members.length))
+    if (analysis && analyze && members.length) {
+      analyze(members.map(webCard), analysis.cloud, notices)
+    } else {
+      show({ members, notices })
+    }
   }
 
   if (progress) return (
@@ -172,6 +160,7 @@ export function WebImport({ contacts, save, add, direct, photoMode }: WebImportP
       roster={roster}
       contacts={contacts}
       save={save}
+      analyze={analyze}
       back={() => show(undefined)}
       retry={() => { show(undefined); void fetchPeople() }}
     />
@@ -216,11 +205,20 @@ export function WebImport({ contacts, save, add, direct, photoMode }: WebImportP
             </span>
           </div>
           <Picker rows={chats.groups} selected={picked} select={pick} />
-          <Button variant="primary" className="primary chat-submit" isDisabled={!picked.size}
-            onPress={() => void fetchPeople()}>
-            <UsersRound size={17} /> {photoMode ? 'Найти фото' : 'Показать участников'}
-            {!!picked.size && <span>{picked.size}</span>}
-          </Button>
+          {analyze && !photoMode ? (
+            <ImportActions key={[...picked].join(',')} disabled={!picked.size}
+              run={cloud => void fetchPeople({ cloud })}>
+              <Button variant="ghost" className="link" isDisabled={!picked.size} onPress={() => void fetchPeople()}>
+                Показать участников {!!picked.size && <span>{picked.size}</span>}
+              </Button>
+            </ImportActions>
+          ) : (
+            <Button variant="primary" className="primary chat-submit" isDisabled={!picked.size}
+              onPress={() => void fetchPeople()}>
+              <UsersRound size={17} /> {photoMode ? 'Найти фото' : 'Показать участников'}
+              {!!picked.size && <span>{picked.size}</span>}
+            </Button>
+          )}
         </>
       ) : (
         <EmptyState className="start">
@@ -300,7 +298,7 @@ function PhotoReview({ mode, contacts, roster, back }: {
   )
 }
 
-function MemberList({ roster, contacts, save, back, retry }: Pick<WebImportProps, 'contacts' | 'save'> & {
+function MemberList({ roster, contacts, save, analyze, back, retry }: Pick<WebImportProps, 'contacts' | 'save' | 'analyze'> & {
   roster: Roster
   back: () => void
   retry: () => void
@@ -311,15 +309,13 @@ function MemberList({ roster, contacts, save, back, retry }: Pick<WebImportProps
     () => new Map(contacts.filter((c) => c.tgId).map((c) => [c.tgId, c])),
     [contacts],
   )
-  function submit() {
-    const cards = roster.members.filter((p) => selected.has(p.id)).map((p) => ({
-      ...fromProfile(p, ''),
-      avatar: p.avatar,
-      conferences: [...p.chats],
-      source: 'Telegram Web',
-    }))
-    save(cards)
-  }
+  const cards = () => roster.members.filter(p => selected.has(p.id)).map(webCard)
+  const saveOnly = (
+    <Button variant={analyze ? 'ghost' : 'primary'} className={analyze ? 'link' : 'primary chat-submit'}
+      isDisabled={!selected.size} onPress={() => save(cards())}>
+      {!analyze && <UserRoundPlus size={17} />} Сохранить выбранных {!!selected.size && <span>{selected.size}</span>}
+    </Button>
+  )
   return (
     <div className="chat-pane">
       <ChatToolbar title="Участники" label="К списку чатов" back={back} />
@@ -334,9 +330,11 @@ function MemberList({ roster, contacts, save, back, retry }: Pick<WebImportProps
       {roster.members.length ? (
         <>
           <Picker rows={roster.members} selected={selected} select={select} known={known} />
-          <Button variant="primary" className="primary chat-submit" isDisabled={!selected.size} onPress={submit}>
-            <UserRoundPlus size={17} /> Сохранить выбранных {!!selected.size && <span>{selected.size}</span>}
-          </Button>
+          {analyze ? (
+            <ImportActions count={selected.size} run={cloud => analyze(cards(), cloud, roster.notices)}>
+              {saveOnly}
+            </ImportActions>
+          ) : saveOnly}
         </>
       ) : (
         <EmptyState className="start">
@@ -372,7 +370,7 @@ function Picker({ rows, selected, select, known }: {
     const term = normalize(query)
     if (!term) return rows
     return rows.filter((row) => normalize(
-      'name' in row ? [row.name, row.username, row.id, ...row.chats].join(' ') : row.title,
+      'name' in row ? [row.name, row.username, row.id, ...row.chats.values()].join(' ') : row.title,
     ).includes(term))
   }, [rows, query])
   const offset = page * perPage
@@ -443,7 +441,7 @@ function Picker({ rows, selected, select, known }: {
                 const title = 'title' in row ? row.title : row.name
                 const saved = known?.get(row.id)
                 const detail = 'name' in row
-                  ? [row.username, ...row.chats].filter(Boolean).join(', ')
+                  ? [row.username, ...row.chats.values()].filter(Boolean).join(', ')
                   : row.uncertain ? 'Тип чата уточним при открытии' : ''
                 return (
                   <ListView.Item id={row.id} key={row.id} textValue={title}>

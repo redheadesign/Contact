@@ -6,6 +6,7 @@ import { Camera, Download, Search, SlidersHorizontal, X, Plus, UserRound } from 
 import { type Contact, type Filters } from './model'
 import { matchesIndexed, type ContactIndex } from './insights'
 import { QuickFilters } from './Analysis'
+import { companyBrand } from './companies'
 import { BatterySort, orderByBattery, type BatteryOrder } from './BatterySort'
 import { Battery, ContactName, Portrait, filterText } from './parts'
 
@@ -37,10 +38,12 @@ type Props = {
   index: ContactIndex
   fetchPhotos?: () => void
   active: boolean
+  scope?: string
+  resetScope?: () => void
 }
 export function Directory({
   directory, filters: f, setFilters: set, select, status, filter, add,
-  exportRows, inDemo, index, fetchPhotos, active,
+  exportRows, inDemo, index, fetchPhotos, active, scope, resetScope,
 }: Props) {
   const input = useRef<HTMLInputElement>(null)
   const scroll = useRef<HTMLDivElement>(null)
@@ -65,7 +68,9 @@ export function Directory({
   return (
     <section className="directory" aria-label="Контакты">
       <header className="directory-header">
-        <h1>Контакты</h1>
+        <h1 title={scope}>{scope || 'Контакты'}</h1>
+        {scope && <Button variant="ghost" className="icon" isIconOnly title="Все контакты"
+          aria-label="Все контакты" onPress={resetScope}><X size={17} /></Button>}
         {fetchPhotos && <Button variant="ghost" className="icon" isIconOnly title="Загрузить фото"
           aria-label="Загрузить фото" onPress={fetchPhotos}><Camera size={19} /></Button>}
         <Button variant="ghost" isIconOnly className="icon create-contact" title="Добавить контакт"
@@ -144,12 +149,12 @@ export function Directory({
               }}>
                 {visible.map(c => {
                   const insight = index.byId.get(c.id)!
-                  const company = insight.company || c.company
-                  const role = insight.role || c.role
+                  const {company, role} = insight
+                  const brand = company && companyBrand(company)
                   const inName = (text: string) => c.name.toLowerCase().includes(text.toLowerCase())
                   const work = [
                     role && !inName(role) && role,
-                    company && !inName(company) && (c.company ? company : company + '?'),
+                    company && !inName(company) && !(role && brand && (brand.mark || brand.icon)) && company,
                   ].filter(Boolean).join(', ')
                   return (
                     <ListView.Item id={c.id} key={c.id} textValue={c.name}>
@@ -159,7 +164,7 @@ export function Directory({
                           <ListView.Title><ContactName c={{ ...c, company }} /></ListView.Title>
                           <ListView.Description>
                             {work ||
-                              (insight.review && 'Проверить компанию') || c.telegram || c.conferences[0]}
+                              (insight.review && 'Нужно проверить') || c.telegram || c.conferences[0]}
                           </ListView.Description>
                         </div>
                       </ListView.ItemContent>
@@ -179,7 +184,7 @@ export function Directory({
           </div>
           <footer>
             <span aria-live="polite">{filtered || query ? 'Найдено' : 'Всего'} {rows.length.toLocaleString('ru-RU')}</span>
-            {!inDemo && <Button variant="ghost" className="link" aria-label="Выгрузить JSON"
+            {!inDemo && scope !== 'В архиве' && <Button variant="ghost" className="link" aria-label="Выгрузить JSON"
               onPress={() => exportRows(rows)}><Download size={15} /> JSON</Button>}
           </footer>
         </>

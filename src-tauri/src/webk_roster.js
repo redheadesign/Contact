@@ -82,8 +82,11 @@ async function webkRoster(id, cancelled) {
   const readRows = (list) => {
     for (const row of list.querySelectorAll('.chatlist-chat[data-peer-id]')) {
       const uid = row.dataset.peerId
-      if (rows.get(row)?.id === uid || !/^[1-9]\d{0,15}$/.test(uid) ||
-          Number(uid) >= 2 ** 52 || !visible(row)) continue
+      const current = rows.get(row)
+      // Some builds render the username or a labelled bio after the name.
+      if (current?.id === uid && (current.username || !row.querySelector('.dialog-subtitle .username')) &&
+          (current.bio || !row.querySelector('.dialog-subtitle .bio, .dialog-subtitle .user-bio'))) continue
+      if (!/^[1-9]\d{0,15}$/.test(uid) || Number(uid) >= 2 ** 52 || !visible(row)) continue
       const title = row.querySelector('.dialog-title .peer-title, .user-title .peer-title')
       if (!visible(title) || (title.dataset.peerId && title.dataset.peerId !== uid)) continue
       const label = title.querySelector('.peer-title-inner') || title
@@ -91,8 +94,17 @@ async function webkRoster(id, cancelled) {
         .replace(/\s+/g, ' ').trim()
       if (!name) continue
       const member = people.get(uid) || { id: uid, name: Array.from(name).slice(0, 128).join('') }
-      const sub = row.querySelector('.dialog-subtitle .username') || row.querySelector('.dialog-subtitle')
-      const handle = visible(sub) && sub.innerText.trim().match(/^@([a-z][a-z0-9_]{0,31})$/i)
+      const subtitle = row.querySelector('.dialog-subtitle')
+      const own = (node) => visible(node) && node.closest('.chatlist-chat') === row &&
+        node.closest('[data-peer-id]')?.dataset.peerId === uid
+      const bio = subtitle?.querySelector('.bio, .user-bio')
+      if (own(bio)) {
+        const text = bio.innerText.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ').trim()
+        if (text) member.bio = Array.from(text).slice(0, 256).join('')
+      }
+      const sub = subtitle?.querySelector('.username') || (!bio && subtitle)
+      const handle = sub && own(sub) && !sub.closest('.bio, .user-bio') &&
+        sub.innerText.trim().match(/^@([a-z][a-z0-9_]{2,31})$/i)
       if (handle) member.username = handle[1]
       people.set(uid, member)
       rows.set(row, member)

@@ -1,0 +1,79 @@
+import { fromProfile, handle, uniq, type Contact, type Group, type Profile } from './model'
+import type { Hit, Page } from './api'
+import { isPhoto } from './photos'
+
+export type Member = Pick<Hit, 'id' | 'name' | 'username' | 'avatar' | 'bio'> & {
+  chats: Map<string, string>
+}
+export type ImportOptions = {
+  analyze?: (batch: Contact[], cloud: boolean, notices?: string[]) => void
+  deleted?: Record<string, string>
+}
+export const isGroupId = (id: string) => /^-[1-9]\d{0,15}$/.test(id) && Number(id) > -(2 ** 52)
+
+// An ID supplied by TDLib for searching is not necessarily a Web K peer ID.
+export function withGroup(hit: Hit, group: Group & { webPeerId?: string }): Hit {
+  const { webPeerId: id, title } = group
+  return id && isGroupId(id) ? { ...hit, chatRefs: [{ id, title }] } : hit
+}
+
+// Never merge users by display name or username. Groups may have identical
+// titles too, so retain their IDs separately, even if they share a filter.
+export function mergeMembers(people: Map<string, Member>, chat: Group, page: Omit<Page, 'next'>) {
+  if (page.access === 'denied') return 'Список участников недоступен'
+  for (const { id, name, username, avatar, bio } of page.items) {
+    let member = people.get(id)
+    if (!member) {
+      member = { id, name, username: handle(username), chats: new Map() }
+      people.set(id, member)
+    }
+    if (!member.username) member.username = handle(username)
+    if (!member.avatar && avatar) member.avatar = avatar
+    if (!member.bio && bio) member.bio = bio
+    member.chats.set(chat.id, chat.title)
+  }
+  if (page.access === 'hidden') return 'Telegram скрывает часть участников'
+  if (page.avatarsLimited && page.limited) return 'Получена часть списка и фотографий'
+  if (page.avatarsLimited) return 'Не все фотографии загрузились'
+  if (page.limited) return 'Получена только часть списка'
+  if (!page.items.length) return 'Нет доступных участников'
+}
+
+export function webCard(member: Member): Contact {
+  const { chats, avatar, ...fields } = member
+  const profile: Profile = {
+    ...fields,
+    profileState: 'unavailable',
+    channelState: 'unknown',
+    chatRefs: Array.from(chats, ([id, title]) => ({ id, title })).filter(ref => isGroupId(ref.id)),
+  }
+  return {
+    ...fromProfile(profile, ''),
+    avatar,
+    conferences: uniq([...chats.values()]),
+    source: 'Telegram Web',
+  }
+}
+
+export function excludeDeleted<T extends { id: string }>(members: T[], deleted?: ImportOptions['deleted']) {
+  if (!deleted) return members
+  return members.filter(({ id }) => !Object.hasOwn(deleted, 'tg:' + id))
+}
+
+export function channelDetails(c: Contact) {
+  const title = c.channelTitle?.trim() || c.channel.trim()
+  if (!title) return
+  const profile = c.channelSource === 'Профиль' || c.channelSource === 'Профиль и описание'
+  const label = profile ? 'Канал из профиля'
+    : c.channelSource === 'Описание' ? 'Канал из описания' : 'Личный канал'
+  // An old title may look like a username. Only use an explicit handle, and
+  // never turn a title that simply happens to start with @ into a deep link.
+  const username = c.channel.startsWith('@') && c.channel !== c.channelTitle ? handle(c.channel) : ''
+  const post = profile && c.channelState !== 'unknown' && c.channelState !== 'none'
+    ? c.channelPosts?.[0] : undefined
+  const target = post?.target?.match(/^post:([1-9]\d{0,15}):([1-9]\d{0,9})$/)
+  const postTarget = target && Number(target[1]) < 2 ** 52 && Number(target[2]) <= 2147483647
+    ? target[0] : ''
+  const thumbnail = isPhoto(post?.thumbnail) ? post.thumbnail : ''
+  return { title, label, username, post: post?.text.trim() || thumbnail ? post : undefined, postTarget, thumbnail }
+}

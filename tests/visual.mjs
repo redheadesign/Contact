@@ -44,10 +44,11 @@ try {
     assert.ok(box.y >= 0 && box.y + box.height <= page.viewportSize().height)
   }
   await page.getByText('Анна Соколова').first().waitFor()
-  const [book, telegram, settings] = await Promise.all(
-    ['Картотека', 'Telegram', 'Настройки'].map(name => get(name).boundingBox()),
+  const [book, settings] = await Promise.all(
+    ['Картотека', 'Настройки'].map(name => get(name).boundingBox()),
   )
-  assert.ok(book.y < telegram.y && telegram.y < settings.y && book.x === telegram.x && book.x === settings.x)
+  assert.equal(await get('Telegram').count(), 0)
+  assert.ok(book.y < settings.y && book.x === settings.x)
   assert.equal(await page.getByRole('dialog').count(), 0)
   const detail = page.getByRole('region', {name:'Контакт',exact:true})
   await detail.getByText('Анна Соколова').waitFor()

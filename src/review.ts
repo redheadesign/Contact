@@ -19,9 +19,10 @@ export function collections(data: Data) {
 
 export function moveCard(data: Data, card: Contact, reason?: ArchiveReason): Data {
   const id = keyFor(card)
-  const { analyzedAt } = data.reviews?.[id] ?? {}
+  const { analyzedAt, codexRevision } = data.reviews?.[id] ?? {}
   // A restored record is explicitly kept, even if a future batch finds it empty again.
-  const mark = reason ? { analyzedAt, archived: reason, archivedAt: clock() } : { analyzedAt, keep: true }
+  const mark = reason ? { analyzedAt, codexRevision, archived: reason, archivedAt: clock() }
+    : { analyzedAt, codexRevision, keep: true }
   return { ...data, reviews: { ...data.reviews, [id]: mark } }
 }
 
@@ -34,7 +35,7 @@ export function pruneReviews(data: Data) {
 
 export function status(c: Contact, insight: Insight, review?: Review) {
   if (!review?.analyzedAt) return 'Не проверен'
-  if (insight.review) return 'Проверить'
+  if (insight.review) return 'Нужно проверить'
   if (insight.company || insight.role || c.channel.trim()) return 'Разобран'
   if (profileMissing(c)) return 'Неполный профиль'
   return 'Мало данных'
@@ -45,7 +46,8 @@ function automatic(c: Contact, row: Insight): ArchiveReason | undefined {
       [c.company, c.role, c.bio, c.channel].some(s => s.trim())) return
   // Only a completed profile response proves absence. A member-list row, a
   // hidden channel or an unavailable profile is not a negative result.
-  if (c.source !== 'Профиль' || profileMissing(c)) return
+  if (c.profileState !== 'checked' || c.channelState !== 'none' || profileMissing(c) ||
+      c.intro || c.channelTitle || c.channelBio || c.channelPosts?.length) return
   if (!c.telegram && /^(?:deleted account|удал[её]нный аккаунт)$/i.test(c.name.trim())) return 'deleted'
   return 'empty'
 }
@@ -60,15 +62,14 @@ export function analyzeAll(data: Data) {
     counts.processed++
     const row = analyzeContact(c)
     const next = { ...c }
-    // Never promote an employer inferred from a nickname or name to a confirmed field.
-    if (!c.company && row.company && row.confidence === 'high' && !c.manual.includes('company'))
-      next.company = row.company
-    if (!c.role && row.role && !c.manual.includes('role')) next.role = row.role
+    // Replace both old parser output and expired evidence, including stale non-empty fields.
+    if (!c.manual.includes('company')) next.company = row.company
+    if (!c.manual.includes('role')) next.role = row.role
     if (!c.channel && !c.manual.includes('channel')) {
       const match = findChannel(c.bio)
       if (match.channel) Object.assign(next, match)
     }
-    const archive = !reviews[id]?.keep && automatic(next, row)
+    const archive = !reviews[id]?.keep && automatic(c, row)
     reviews[id] = { ...reviews[id], analyzedAt: time,
       ...(archive ? { archived: archive, archivedAt: time } : {}) }
     if (archive) counts.archived++

@@ -5,7 +5,7 @@ import { analyzeContact, indexContacts, matchesIndexed } from './insights'
 import { recommend, localIntent } from './matching'
 
 function profile(id: string, patch: Partial<Contact> = {}): Contact {
-  return { ...fromProfile({id, name:'Гость ' + id, username:'', bio:''}, 'Demo'), ...patch }
+  return { ...fromProfile({id, name:'Гость ' + id, username:'', bio:'',channelState:'none'}, 'Demo'), ...patch }
 }
 const data = (...contacts: Contact[]): Data => ({contacts,deleted:{}})
 
@@ -16,7 +16,7 @@ describe('local analysis', () => {
     expect(counts).toMatchObject({companies:1,roles:1,channels:1,updated:1})
     expect(next.contacts[0]).toMatchObject({company:'Т-Банк',role:'Продуктовый дизайнер',channel:'@product_demo'})
     expect(completeness(next.contacts[0])).toBe(5)
-    expect(completeness(raw)).toBe(2)
+    expect(completeness(raw)).toBe(4)
     expect(analyzeAll(next).next.contacts[0]).toBe(next.contacts[0])
     expect(analyzeAll(next).counts.updated).toBe(0)
   })

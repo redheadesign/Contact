@@ -3,6 +3,9 @@ import { CheckField } from './Kit'
 import { createContext, useContext, useState, type ReactNode } from 'react'
 import { isPhoto } from './photos'
 import type { Insight } from './insights'
+import { evidenceDetails } from './evidence'
+import { channelDetails, isGroupId } from './telegramCards'
+import demoTransfer from './demo-transfer.svg'
 import {
   ArrowUpRight,
   Ellipsis,
@@ -16,6 +19,9 @@ import {
   Archive,
   Heart,
   ArchiveRestore,
+  Megaphone,
+  Lock,
+  X,
 } from 'lucide-react'
 import { invoke } from '@tauri-apps/api/core'
 import { FilterSelect } from './FilterSelect'
@@ -24,7 +30,7 @@ import { Illustration } from './Illustration'
 import { CompanyLogo, LogoField, type LogoChange } from './CompanyLogo'
 import './profile.css'
 import {
-  completeness,
+  accepted,
   fields,
   uniq,
   handle,
@@ -38,15 +44,16 @@ import {
   type Filters,
 } from './model'
 
-function missingFields(c: Contact) {
+function missingFields(contact: Contact) {
+  const c = accepted(contact)
   return Object.entries(fields)
     .filter(([field]) => !c[field as keyof typeof fields].trim())
     .map(([, label]) => label.toLowerCase())
 }
 
 export function Battery({ c, detail = false }: { c: Contact; detail?: boolean }) {
-  const n = completeness(c)
   const missing = missingFields(c)
+  const n = Object.keys(fields).length - missing.length
   const label =
     'Заполнено ' + n + ' из 5' + (missing.length ? '. Не хватает полей — ' + missing.join(', ') : '')
   return (
@@ -196,7 +203,7 @@ export function Editor({
   contact: Contact
   save: (c: Contact, logo?: LogoChange) => Promise<void>
 }) {
-  const [c, set] = useState(contact)
+  const [c, set] = useState(() => accepted(contact))
   const [logo, setLogo] = useState<LogoChange>()
   const [readingLogo, setReadingLogo] = useState(false)
   const [confs, setConfs] = useState(contact.conferences.join(', '))
@@ -204,6 +211,7 @@ export function Editor({
     [busy, wait] = useState(false)
   const edit = (key: keyof Contact, v: string) => {
     const next = { ...c, [key]: v, manual: uniq([...c.manual, key]) }
+    if (['name', 'telegram', 'bio', 'channel'].includes(key)) next.proof = undefined
     if (key === 'bio') {
       const found = identify(v)
       if (!c.manual.includes('role') && (!c.role || c.source === 'Описание')) {
@@ -215,7 +223,15 @@ export function Editor({
       if (!c.manual.includes('channel') && (!c.channel || c.channelSource === 'Описание'))
         Object.assign(next, findChannel(v))
     }
-    if (key === 'channel') next.channelSource = 'Вручную'
+    if (key === 'channel') {
+      next.channelSource = 'Вручную'
+      next.channelState = undefined
+    }
+    if (key === 'channel' || next.channel !== c.channel) {
+      next.channelTitle = undefined
+      next.channelBio = undefined
+      next.channelPosts = undefined
+    }
     set(next)
   }
   async function submit() {
@@ -227,6 +243,7 @@ export function Editor({
       return error('Укажите @канал или его название.')
     wait(true)
     try {
+      const conferences = confs === contact.conferences.join(', ') ? contact.conferences : uniq(confs.split(','))
       await save(
         {
           ...c,
@@ -236,8 +253,8 @@ export function Editor({
           company: c.company.trim(),
           bio: c.bio.trim(),
           channel,
-          conferences:
-            confs === contact.conferences.join(', ') ? contact.conferences : uniq(confs.split(',')),
+          conferences,
+          chatRefs: c.chatRefs?.filter(ref => conferences.includes(ref.title)),
           updatedAt: clock(),
         },
         logo,
@@ -329,6 +346,111 @@ export function Editor({
   )
 }
 
+function postDate(value: string) {
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return ''
+  const today = new Date()
+  const yesterday = new Date(today)
+  yesterday.setDate(today.getDate() - 1)
+  const time = date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
+  if (date.toDateString() === today.toDateString()) return 'Сегодня, ' + time
+  if (date.toDateString() === yesterday.toDateString()) return 'Вчера, ' + time
+  return date.toLocaleDateString('ru-RU', {
+    day: 'numeric', month: 'short',
+    year: today.getFullYear() === date.getFullYear() ? undefined : 'numeric',
+  })
+}
+
+function ChannelCard({ c, demo, fail }: { c: Contact; demo: boolean; fail: (message: string) => void }) {
+  const channel = channelDetails(c)
+  if (!channel) return null
+  const { title, username, label, post, postTarget } = channel
+  const sample = demo && c.id === 'demo-0' && title === 'Пиксель в среду'
+  const thumbnail = sample ? demoTransfer : channel.thumbnail
+  const text = post?.text || 'Публикация с медиа'
+  const date = post && postDate(post.date)
+  async function open(target: string) {
+    fail('')
+    try {
+      await invoke('link', { target })
+    } catch {
+      fail(target === postTarget ? 'Не удалось открыть публикацию в Telegram.' : 'Не удалось открыть канал в Telegram.')
+    }
+  }
+  const heading = (
+    <>
+      <span className="channel-icon" aria-hidden>
+        {sample ? (
+          <svg width="66%" height="66%" viewBox="0 0 20 20">
+            <path fill="#d0eeff" d="M3 3 11 1 17 8 9 10Z" />
+            <path fill="#84b4ff" d="M3 3 9 10 9 19 3 12Z" />
+            <path fill="#dcff7d" d="M9 10 17 8 17 16 9 19Z" />
+          </svg>
+        ) : <Megaphone size={16} />}
+      </span>
+      <span className="channel-name">
+        <strong>{title}</strong>
+        {!post && username && username !== title && <small>{username}</small>}
+      </span>
+      {date && <time dateTime={post.date}>{date}</time>}
+      {username && !demo && <ArrowUpRight size={15} />}
+    </>
+  )
+  return (
+    <section className="profile-channel" aria-label={label}>
+      <h3>{label}</h3>
+      <div className={'channel-card' + (post ? ' with-post' : '')}>
+        <div className="channel-copy">
+          {username && !demo ? (
+            <Button className="channel-heading" variant="ghost" aria-label={'Открыть канал ' + title}
+              onPress={() => void open(username)}>{heading}</Button>
+          ) : <div className="channel-heading">{heading}</div>}
+          {post && (postTarget && !demo ? (
+            <Button className="channel-post" variant="ghost" aria-label={'Открыть публикацию. ' + text}
+              onPress={() => void open(postTarget)}>
+              <span>{text}</span><ArrowUpRight size={15} />
+            </Button>
+          ) : <p className="channel-post"><span>{text}</span></p>)}
+        </div>
+        {thumbnail && post && <img className="channel-thumbnail" src={thumbnail} alt="" />}
+      </div>
+    </section>
+  )
+}
+
+function CommonChats({ c, demo, fail }: { c: Contact; demo: boolean; fail: (message: string) => void }) {
+  const chats = c.conferences.flatMap(title => {
+    const refs = c.chatRefs?.filter(ref => ref.title === title && isGroupId(ref.id))
+    return refs?.length ? refs : [{ title, id: '' }]
+  })
+  if (!chats.length) return null
+  async function open(id: string) {
+    fail('')
+    try {
+      await invoke('telegram_web_group', { id })
+    } catch {
+      fail('Не удалось открыть общий чат в Telegram Web.')
+    }
+  }
+  return (
+    <div className="profile-fact">
+      <span>{c.tgId || demo || c.chatRefs?.length ? (chats.length > 1 ? 'Общие чаты' : 'Общий чат') : 'Конференции'}</span>
+      <div className="profile-groups">
+        {chats.map(({ id, title }) => id && !demo ? (
+          <Button key={id} className="link" variant="ghost" aria-label={'Открыть чат ' + title}
+            onPress={() => void open(id)}>
+            <span>{title}</span> <ArrowUpRight size={15} />
+          </Button>
+        ) : (
+          <span key={title}>
+            {demo && <Lock size={13} aria-hidden />}{title}{demo && <ArrowUpRight size={15} aria-hidden />}
+          </span>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 export function ProfilePane({
   c,
   demo,
@@ -341,6 +463,9 @@ export function ProfilePane({
   openPost,
   insight,
   confirmCompany,
+  rejectCompany,
+  confirmRole,
+  rejectRole,
   photosOnly,
   review,
   move,
@@ -356,6 +481,9 @@ export function ProfilePane({
   openPost?: () => void
   insight?: Insight
   confirmCompany?: (name: string) => void
+  rejectCompany?: () => void
+  confirmRole?: (name: string) => void
+  rejectRole?: () => void
   photosOnly?: boolean
   save: () => void
   warning?: string
@@ -363,22 +491,27 @@ export function ProfilePane({
   const [busy, wait] = useState(false)
   const [more, expand] = useState(false)
   const [webError, setWebError] = useState('')
-  const [confirming, setConfirming] = useState(false)
-  const role = insight?.role || c.role
-  const subtitle = [role, c.company]
-    .filter((value) => value && !c.name.toLowerCase().includes(value.toLowerCase()))
-    .join(', ')
-  const suggestion = !c.company && (insight?.company || insight?.suggestion)
-  const needsReview = insight && (suggestion || insight.review)
-  const confidence = insight && {
-    manual: 'Подтверждено', high: 'Высокая уверенность', medium: 'Средняя уверенность',
-    low: 'Низкая уверенность', conflict: 'Есть противоречия', unknown: 'Мало данных',
-  }[insight.confidence]
+  type Field = 'company' | 'role'
+  const [confirming, setConfirming] = useState<Field>()
+  const [details, setDetails] = useState<Field | null>()
+  const { role, company } = insight ?? c
+  const canDecide = saved && !demo && !!insight
+  const showRole = role && (canDecide || !c.name.toLowerCase().includes(role.toLowerCase()))
+  const autoField = canDecide && insight.review
+    ? insight.roleSuggestion && !insight.suggestion ? 'role' : 'company' : null
+  const field = details === undefined ? autoField : details
+  const isRole = field === 'role'
+  const suggested = isRole ? role || insight?.roleSuggestion : company || insight?.suggestion
+  const confirm = isRole ? confirmRole : confirmCompany
+  const reject = isRole ? rejectRole : rejectCompany
+  const evidence = canDecide && field ? evidenceDetails(c, field) : undefined
+  const manual = isRole ? c.manual.includes('role') : insight?.confidence === 'manual'
+  const toggle = (choice: Field) => setDetails(field === choice ? null : choice)
   const username = !demo && handle(c.telegram)
   const webProfile = !demo && !c.telegram && c.source === 'Telegram Web' && /^[1-9]\d{0,15}$/.test(c.tgId)
   const restore = review?.archived ? move : undefined
   const canWrite = username || webProfile
-  const justConfirmed = confirming && insight?.confidence === 'manual'
+  const justConfirmed = confirming && c.manual.includes(confirming) && c[confirming]
   const missing = missingFields(c)
 
   async function message() {
@@ -396,10 +529,32 @@ export function ProfilePane({
       <div className="profile-identity">
         <div className="profile-portrait">
           <Portrait c={c} big />
-          <CompanyLogo company={insight?.company || c.company} demo={demo} />
+          {company && canDecide ? (
+            <Button className="profile-logo" isIconOnly variant="ghost"
+              aria-label={'Источник компании ' + company} aria-expanded={field === 'company'}
+              onPress={() => toggle('company')}>
+              <CompanyLogo company={company} decorative />
+            </Button>
+          ) : <CompanyLogo company={company} demo={demo} />}
         </div>
         <h2>{c.name}</h2>
-        {subtitle && <p>{subtitle}</p>}
+        {(showRole || company) && (
+          <p>
+            {showRole && (canDecide ? (
+              <Button variant="ghost" className="profile-company" aria-expanded={field === 'role'}
+                aria-label={'Почему ' + role} onPress={() => toggle('role')}>
+                {role}
+              </Button>
+            ) : role)}
+            {showRole && company && ', '}
+            {company && (canDecide ? (
+              <Button variant="ghost" className="profile-company" aria-expanded={field === 'company'}
+                aria-label={'Почему ' + company} onPress={() => toggle('company')}>
+                {company}
+              </Button>
+            ) : company)}
+          </p>
+        )}
       </div>
       <div className="profile-controls">
         {!saved ? (
@@ -471,26 +626,52 @@ export function ProfilePane({
       )}
       {warning && <p className="error">{warning}</p>}
       {webError && <p className="error" role="alert">{webError}</p>}
-      {needsReview && (
+      {evidence && insight && field && (
         <div className="profile-evidence">
           <div className="line">
-            <strong>{suggestion || c.company || 'Компания'}</strong>
-            <small data-level={insight.confidence}>{confidence}</small>
+            <strong>{suggested || (isRole ? 'Должность' : 'Компания')}</strong>
+            <small data-level={isRole ? manual ? 'manual' : role ? 'high' : 'low' : insight.confidence}>{evidence.label}</small>
           </div>
-          <small>{insight.reason}</small>
-          {suggestion && confirmCompany && (
-            <Button className="link" variant="ghost" onPress={() => {
-              setConfirming(true)
-              confirmCompany(suggestion)
-            }}>
-              <Check size={16} /> Подтвердить компанию
+          {evidence.lines.map((line, i) => <small key={i}>{line}</small>)}
+          <div className="profile-decisions">
+            {suggested && !manual && confirm && (
+              <Button className="link" variant="ghost" onPress={() => {
+                setConfirming(field)
+                setDetails(undefined)
+                confirm(suggested)
+              }}>
+                <Check size={16} /> {isRole ? 'Подтвердить должность' : 'Подтвердить компанию'}
+              </Button>
+            )}
+            <Button className="link" variant="ghost" onPress={edit}>
+              <Pencil size={14} /> Исправить
             </Button>
-          )}
+            {reject && !manual && (
+              <Button className="link danger" variant="ghost" onPress={() => {
+                setConfirming(undefined)
+                setDetails(undefined)
+                reject()
+              }}>
+                <X size={15} /> Отклонить
+              </Button>
+            )}
+            {autoField && field !== autoField && (
+              <Button className="link" variant="ghost" onPress={() => setDetails(undefined)}>
+                {autoField === 'role' ? 'Проверить должность' : 'Проверить компанию'}
+              </Button>
+            )}
+          </div>
         </div>
+      )}
+      {!evidence && autoField && (
+        <Button className="link profile-check" variant="ghost" onPress={() => setDetails(undefined)}>
+          {autoField === 'role' ? 'Проверить должность' : 'Проверить компанию'}
+        </Button>
       )}
       {justConfirmed && (
         <small role="status" className="profile-confirmed"><Check size={16} /> Подтверждено</small>
       )}
+      <ChannelCard c={c} demo={demo} fail={setWebError} />
       {c.bio && <p className="profile-bio">{c.bio}</p>}
       <div className="profile-facts">
         {c.telegram && (
@@ -507,20 +688,7 @@ export function ProfilePane({
             </Button>
           </div>
         )}
-        {c.channel && (
-          <div className="profile-fact">
-            <span>Личный канал</span>
-            <Jump demo={demo} value={c.channel} />
-          </div>
-        )}
-        {!!c.conferences.length && (
-          <div className="profile-fact">
-            <span>Конференции</span>
-            <div className="profile-groups">
-              {c.conferences.map((group) => <span key={group}>{group}</span>)}
-            </div>
-          </div>
-        )}
+        <CommonChats c={c} demo={demo} fail={setWebError} />
         {openPost && (
           <div className="profile-fact">
             <span>Источник</span>
@@ -538,14 +706,8 @@ export function ProfilePane({
           <Disclosure.Content>
             <Disclosure.Body className="profile-details">
               <p>{missing.length ? 'Не заполнены поля — ' + missing.join(', ') : 'Все пять полей заполнены.'}</p>
-              {profileMissing(c) && <p>Профиль неполный. Личный канал не проверен.</p>}
-              {insight && !needsReview && (
-                <div>
-                  <strong>{insight.company || 'Компания не определена'}</strong>
-                  {!justConfirmed && <span data-level={insight.confidence}>{confidence}</span>}
-                  <p>{insight.reason}</p>
-                </div>
-              )}
+              {profileMissing(c) && <p>Профиль загружен частично. Личный канал не проверен.</p>}
+              {insight && !evidence && <p>{insight.reason}</p>}
               {c.channel && c.channelSource && <p>Источник канала — {c.channelSource.toLowerCase()}</p>}
               {saved && (
                 <div>

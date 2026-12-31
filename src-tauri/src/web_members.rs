@@ -102,6 +102,8 @@ struct Member {
     #[serde(default)]
     username: String,
     #[serde(default)]
+    bio: Option<String>,
+    #[serde(default)]
     avatar: Option<String>,
 }
 #[derive(Deserialize)]
@@ -119,10 +121,20 @@ struct ResultPage {
 // frame dimensions before giving it to the UI. Do not retain EXIF, comments
 // or other metadata even if the remote page supplies a modified data URI.
 fn thumbnail(uri: &str) -> Option<String> {
-    if uri.len() > PHOTO_LIMIT {
+    checked_jpeg(uri.strip_prefix(PHOTO_PREFIX)?, true)
+}
+
+// TDLib embeds a small JPEG directly in photo/video messages. Validate it
+// just like a Web K avatar, allowing a non-square miniature but no large frame.
+pub(super) fn post_thumbnail(data: &str) -> Option<String> {
+    checked_jpeg(data, false)
+}
+
+fn checked_jpeg(data: &str, avatar: bool) -> Option<String> {
+    if data.len() > PHOTO_LIMIT - PHOTO_PREFIX.len() {
         return None;
     }
-    let bytes = STANDARD.decode(uri.strip_prefix(PHOTO_PREFIX)?).ok()?;
+    let bytes = STANDARD.decode(data).ok()?;
     let mut rest = bytes
         .strip_prefix(&[0xff, 0xd8])?
         .strip_suffix(&[0xff, 0xd9])?;
@@ -138,7 +150,15 @@ fn thumbnail(uri: &str) -> Option<String> {
             0xdb if body.len() >= 65 => quant = true,
             0xc4 if body.len() >= 18 => huffman = true,
             0xdd if body.len() == 2 => {}
-            0xc0 if !frame && body.len() == 15 && body.starts_with(&[8, 0, 64, 0, 64, 3]) => {
+            0xc0 if !frame && body.len() == 15 && body[0] == 8 && body[5] == 3 => {
+                let h = u16::from_be_bytes([body[1], body[2]]);
+                let w = u16::from_be_bytes([body[3], body[4]]);
+                if (avatar && (w, h) != (64, 64))
+                    || !(1..=96).contains(&w)
+                    || !(1..=96).contains(&h)
+                {
+                    return None;
+                }
                 frame = true;
             }
             0xda if frame && quant && huffman && body.len() == 10 && body[0] == 3 => {
@@ -199,6 +219,17 @@ fn checked(data: ResultPage, roster: bool) -> Reply<(Value, Option<HashSet<Strin
                 ""
             };
             let mut row = json!({"id":item.id,"name":name,"username":user});
+            if let Some(bio) = item.bio {
+                let text = bio
+                    .lines()
+                    .map(clean)
+                    .filter(|line| !line.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !text.is_empty() {
+                    row["bio"] = Value::String(text.chars().take(256).collect());
+                }
+            }
             if let Some(raw) = item.avatar {
                 if let Some(photo) = thumbnail(&raw).filter(|s| s.len() <= photo_budget) {
                     photo_budget -= photo.len();
@@ -380,6 +411,10 @@ pub fn telegram_web_cancel(access: State<'_, WebAccess>) -> Reply<()> {
     Ok(())
 }
 
+// Uniform red canvas, 64x64, encoded by Chromium at quality 0.74.
+#[cfg(test)]
+pub(super) const SAMPLE_JPEG: &str = "/9j/2wBDAAgGBgcGBQgHBwcJCQgKDBUODAsLDBkSEw8VHhsgHx4bHR0hJTApISMtJB0dKjkqLTEzNjY2ICg7Pzo0PjA1NjP/2wBDAQkJCQwLDBgODhgzIh0iMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzP/wAARCABAAEADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAYH/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AiwEy3EAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB/9k=";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,9 +424,11 @@ mod tests {
 
     #[test]
     fn photos_are_small_local_jpegs_without_metadata() {
-        // Uniform red canvas, 64x64, encoded by Chromium at quality 0.74.
-        let red = "/9j/2wBDAAgGBgcGBQgHBwcJCQgKDBUODAsLDBkSEw8VHhsgHx4bHR0hJTApISMtJB0dKjkqLTEzNjY2ICg7Pzo0PjA1NjP/2wBDAQkJCQwLDBgODhgzIh0iMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzP/wAARCABAAEADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAYH/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AiwEy3EAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB/9k=";
+        let red = SAMPLE_JPEG;
         let uri = format!("{PHOTO_PREFIX}{red}");
+        assert_eq!(post_thumbnail(red).as_deref(), Some(uri.as_str()));
+        assert_eq!(post_thumbnail(&uri), None);
+        assert_eq!(post_thumbnail("https://example.invalid/demo.jpg"), None);
         assert_eq!(thumbnail(&uri).as_deref(), Some(uri.as_str()));
         let encode = |bytes| format!("{PHOTO_PREFIX}{}", STANDARD.encode(bytes));
         let mut bytes = STANDARD.decode(red).unwrap();
@@ -402,7 +439,11 @@ mod tests {
             .windows(2)
             .position(|pair| pair == [0xff, 0xc0])
             .unwrap();
-        bytes[frame + 5] = 128; // Incorrect encoded height.
+        bytes[frame + 6] = 32;
+        assert!(post_thumbnail(&STANDARD.encode(&bytes)).is_some());
+        assert_eq!(thumbnail(&encode(bytes.clone())), None);
+        bytes[frame + 6] = 128; // Incorrect encoded height.
+        assert_eq!(post_thumbnail(&STANDARD.encode(&bytes)), None);
         assert_eq!(thumbnail(&encode(bytes)), None);
         assert_eq!(thumbnail(&uri.replace("jpeg", "png")), None);
         assert_eq!(thumbnail("https://example.invalid/avatar.jpg"), None);
@@ -509,7 +550,8 @@ mod tests {
     fn only_bounded_member_fields_cross_the_webview_boundary() {
         let (answer, _) = checked(
             page(json!({"status":"partial","members":[
-                {"id":"10","name":"A","username":"@first_person","phone":"ignored","snippet":"no"},
+                {"id":"10","name":"A","username":"@first_person","phone":"ignored","snippet":"no",
+                    "bio":"  Дизайнер  \n Мой канал — @demo ","channel":"not_a_profile"},
                 {"id":"10","name":"duplicate"},{"id":"-10","name":"group"},
                 {"id":"13","name":"    "},{"id":"14","name":"C","username":"https://example.org"},
                 {"id":"19","name":"Я".repeat(256)}
@@ -520,7 +562,7 @@ mod tests {
         assert_eq!(
             answer,
             json!({"items":[
-           {"id":"10","name":"A","username":"first_person"},
+           {"id":"10","name":"A","username":"first_person","bio":"Дизайнер\nМой канал — @demo"},
            {"id":"14","name":"C","username":""},
            {"id":"19","name":"Я".repeat(128),"username":""}
         ],"limited":true})

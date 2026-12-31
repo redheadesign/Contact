@@ -14,6 +14,11 @@ const cardKeys = [
   'exportable',
 ]
 const idPattern = /^(?:[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}|demo-(?:0|[1-9]\d{0,8}))$/i
+// Only project trusted, local cards. Incoming files always go directly to
+// validateTransfer, where extra fields are rejected, including local metadata.
+export function portable(c: Contact) {
+  return Object.fromEntries(cardKeys.map(k => [k, c[k as keyof Contact]]))
+}
 const datePattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/
 const maxContacts = 100_000
 const maxConferences = 512

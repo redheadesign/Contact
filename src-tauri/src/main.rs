@@ -199,7 +199,9 @@ async fn transfer(session: State<'_, Session>, password: String, import: bool) -
             let _guard = session.guard()?;
             vault::load()?
         };
-        let list = active_contacts(&doc["data"])?.cloned().collect::<Vec<_>>();
+        let list = active_contacts(&doc["data"])?
+            .map(portable_card)
+            .collect::<Vec<_>>();
         drop(doc);
         tauri::async_runtime::spawn_blocking(move || {
             let data = vault::pack(&json!({"version":1,"contacts":list}), &password)?;
@@ -310,6 +312,42 @@ async fn approve_analysis(app: tauri::AppHandle, id: String, report: Value) -> R
     .map_err(|_| "Не удалось передать сводку.")?
 }
 
+// The v1 transfer format is shared with older clients. Keep the queue, proof,
+// source previews, private chat identifiers and local photos on this device.
+fn portable_card(c: &Value) -> Value {
+    let mut row = json!({});
+    for key in [
+        "id",
+        "tgId",
+        "name",
+        "telegram",
+        "role",
+        "company",
+        "bio",
+        "channel",
+        "channelSource",
+        "conferences",
+        "updatedAt",
+        "manual",
+        "source",
+        "exportable",
+    ] {
+        row[key] = c[key].clone();
+    }
+    row
+}
+
+#[test]
+fn transfer_excludes_local_proof_and_previews() {
+    let c = json!({"id":"1","name":"Demo","proof":true,"channelPosts":[1],"chatRefs":[1],"intro":"secret"});
+    let row = portable_card(&c);
+    assert_eq!(row["name"], "Demo");
+    assert_eq!(row.as_object().unwrap().len(), 14);
+    assert!(["proof", "channelPosts", "chatRefs", "intro"]
+        .iter()
+        .all(|key| row.get(*key).is_none()));
+}
+
 fn nullable(value: &Value) -> Value {
     if let Some(text) = value.as_str().filter(|s| !s.trim().is_empty()) {
         json!(text)
@@ -338,7 +376,9 @@ fn project(data: &Value, ids: &[String]) -> Reply<Value> {
         .collect::<std::collections::HashMap<_, _>>();
     let mut records = Vec::new();
     for id in ids {
-        let c = available.remove(id.as_str()).ok_or("Подборка изменилась. Повторите поиск.")?;
+        let c = available
+            .remove(id.as_str())
+            .ok_or("Подборка изменилась. Повторите поиск.")?;
         let mut row = json!({});
         for k in [
             "id",
@@ -432,6 +472,7 @@ fn main() {
         queue_cancel,
         approve_analysis,
         assistant::codex_ask,
+        assistant::codex_analyze,
         assistant::codex_cancel,
         assistant::codex_status,
         export_json,
@@ -439,6 +480,7 @@ fn main() {
         tg_app::telegram_forget,
         web_login::telegram_web,
         web_login::telegram_web_person,
+        web_login::telegram_web_group,
         web_members::telegram_web_groups,
         web_members::telegram_web_members,
         web_members::telegram_web_cancel,
@@ -486,7 +528,11 @@ mod tests {
         assert_eq!(out["contacts"][0]["completeness"], 4);
         assert!(!out.to_string().contains("hidden"));
         assert_eq!(out["contacts"][0]["channel"], Value::Null);
-        assert!(project(&json!({"contacts":[{"id":"1","exportable":false}]}), &["1".into()]).is_err());
+        assert!(project(
+            &json!({"contacts":[{"id":"1","exportable":false}]}),
+            &["1".into()]
+        )
+        .is_err());
     }
 
     #[test]

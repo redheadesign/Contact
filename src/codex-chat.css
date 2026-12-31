@@ -164,6 +164,11 @@
 .codex-composer .icon { width: 36px; min-width: 36px; height: 36px; }
 .codex-composer .icon:disabled { background: var(--soft); color: var(--sub); opacity: 1; }
 .codex-composer .link { padding-inline: 4px; }
+.codex-effort { align-self: flex-end; width: min(100%, 270px); }
+.codex-effort .filter-select { display: flex; align-items: center; justify-content: flex-end; flex-direction: row; gap: 8px; }
+.codex-effort .filter-select [data-slot="select-trigger"] { min-height: 30px; height: 30px; width: auto; font-size: 13px; }
+.codex-effort .filter-select label { font-size: 13px; color: var(--sub); }
+.codex-toolbar [aria-pressed=true] { color: var(--accent); background: var(--picked); }
 #codex-privacy {
   margin-inline: auto;
   max-width: 52ch;

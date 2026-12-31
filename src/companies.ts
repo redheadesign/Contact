@@ -1,5 +1,5 @@
 import { logos } from './brandIcons'
-import { normalize } from './model'
+import { normalize } from './text'
 
 // Keep the storage key compatible with logos uploaded in earlier versions.
 export function companyKey(name: string) {
@@ -83,6 +83,13 @@ export function canonicalCompany(name: string) {
 export function companySearchTerms(name: string) {
   return lookup(companyKey(name))?.keys.join(' ') ?? ''
 }
+
+// Exact, public organization names for masked evidence. Make the dictionary
+// once instead of performing multiple logo searches for every token.
+export const knownCompanies = new Map([
+  ...logos.filter(icon => icon.title.length >= 3).map(icon => [companyKey(icon.title), icon.title] as const),
+  ...Array.from(employers, ([key, entry]) => [key, entry.name] as const),
+])
 
 // Preserve existing custom badges when a quick filter uses the canonical
 // spelling. An exact override always wins if multiple aliases were customized.

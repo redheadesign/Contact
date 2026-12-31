@@ -46,7 +46,6 @@ function findCompany(text: string) {
         return canonicalCompany(source)
     }
   }
-  if (/(?:^| )(?:в|из|для) альф[уые](?= |$)/u.test(words(text))) return 'Альфа-Банк'
   const named = text.match(/(?:^|\s)(?:в компании|из компании|из|в|at|from)\s+[«"]?([\p{Lu}\d][\p{L}\d&+.-]*(?: [\p{Lu}][\p{L}\d&+.-]*){0,2})/u)
   return named ? named[1].replace(/\.$/, '') : ''
 }
@@ -71,24 +70,6 @@ export function localIntent(text: string, previous?: Intent): Intent {
   const terms = username ? [username] : company || role || group ? [] : query.split(' ').filter(token =>
     token.length > 1 && !/^(?:хочу|найти|найди|покажи|пожалуйста|мне|подбери|нужны?|все[х]?|людей|из|по|контакт[а-я]*|кто|есть|только)$/.test(token))
   return { company, role, group, goal, terms, advice: '' }
-}
-
-// Telegram Web sometimes only supplies a name with a title after a separator.
-// Never infer a title from a group, or revive a manually cleared field.
-function title(contact: Contact, insight: Insight) {
-  if (insight.role || contact.manual.includes('role')) return insight.role
-  const labels = contact.name.split(/[|·,;]|\s+[—–/-]\s+/).slice(1)
-  // The index already recognizes unseparated bank names. Limit this extra
-  // title check to those same current-employer labels.
-  const bank = contact.name.match(/\s((?:альфа|alfa|[тt])[- ‑–]?(?:банк|bank))\s+(.+)$/i)
-  if (bank && companyId(bank[1]) === companyId(insight.company)) labels.push(bank[2])
-  const bio = contact.bio.split(/[|·,;\n]/)[0].split(/\s+(?:в|at|@)\s+/i)[0]
-  for (const label of [...labels, bio]) {
-    const text = words(label)
-    if (/^(?:(?:senior|junior|lead|it|product|ux|ui|продуктовый|старший) )?(?:дизайнер|designer|design lead|дизайн лид|лид дизайна|head of (?:product )?design|рекрутер|recruiter|hr|hrbp|talent acquisition(?: manager)?)$/.test(text))
-      return label.trim()
-  }
-  return ''
 }
 
 const confidence = { manual: 4, high: 3, medium: 2, low: 1, conflict: 0, unknown: 0 }
@@ -116,7 +97,7 @@ export function recommend(contacts: readonly Contact[], index: ContactIndex, int
     if (group && !chat) continue
     if (usernames.length && !usernames.includes(normalize(handle(contact.telegram)))) continue
 
-    const label = title(contact, insight)
+    const label = insight.role
     const position = words(label)
     const kind = roleOf(position)
     const direct = !!role && ((wanted ? kind === wanted : contains(position, role)) ||

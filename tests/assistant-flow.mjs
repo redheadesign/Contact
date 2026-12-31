@@ -6,19 +6,21 @@ export async function exerciseAssistant(page, snapshot) {
   const card = name => page.locator('.roster .list-view__item').filter({ hasText:name })
   const close = () => button('Назад').click()
   const chat = panel('Спросить Codex')
+  const summary = panel('Сводка')
+  const consent = page.getByRole('checkbox', {name:'Разрешаю разбор в Codex через OpenAI'})
   const ask = () => button('Спросить Codex').click()
   const question = 'Хочу устроиться продуктовым дизайнером в Т-Банк'
   const field = page.getByLabel('Вопрос для Codex')
   await page.evaluate(() => {
     const contacts = [
       {name:'Анна Демо',bio:'Продуктовый дизайнер в Т-Банке. Мой канал — @design_demo'},
-      {name:'Константин Демо',company:'Тинькофф',role:'Head of Design'},
-      {name:'Вера Демо',company:'Т-Банк',role:'Рекрутер'},
-      {name:'Олег Демо',company:'Т-Банк',role:'Аналитик'},
-      {name:'Личный Демо',company:'Т-Банк',role:'Дизайнер'},
+      {name:'Константин Демо',bio:'Head of Design в Тинькофф'},
+      {name:'Вера Демо',bio:'Рекрутер в Т-Банке'},
+      {name:'Олег Демо',bio:'Аналитик в Т-Банке'},
+      {name:'Личный Демо',bio:'Дизайнер в Т-Банке'},
       {name:'Нет профиля',source:'Telegram Web',channelSource:'Не проверен'},
-      {name:'Пустой Демо'},
-      {name:'Светлана Демо',company:'Альфа-Банк',role:'Product Designer'},
+      {name:'Пустой Демо',profileState:'checked',channelState:'none'},
+      {name:'Светлана Демо',bio:'Product Designer в Альфа-Банке'},
     ].map((details, i) => ({
       id:crypto.randomUUID(), tgId:String(i+51), telegram:'', company:'', role:'', channel:'',
       channelSource:'', bio:'', updatedAt:'2026-02-01T10:00:00.000Z',
@@ -33,9 +35,17 @@ export async function exerciseAssistant(page, snapshot) {
   await button('Личное в архив').click()
   await card('Личный Демо').waitFor({state:'hidden'})
   await button('Разбор контактов').click()
-  await button('Проанализировать всё').click()
-  await panel('Разбор контактов').getByText(/Проверено 7/).waitFor()
+  assert.equal(await consent.isChecked(),false)
+  await button('Разобрать все').click()
+  await summary.getByText('Проверено 7 из 7').waitFor()
   await snapshot(page,'analysis-all')
+  await summary.getByRole('button',{name:/В архиве\s*1/}).click()
+  await page.getByRole('heading',{name:'В архиве',exact:true}).waitFor()
+  assert.equal(await page.locator('.roster .list-view__item').count(),1)
+  await card('Пустой Демо').click()
+  await page.locator('.pane-profile').getByText('Пустой Демо',{exact:true}).waitFor()
+  await close()
+  await summary.getByText('Проверено 7 из 7').waitFor()
   await close()
   assert.equal(await page.locator('.roster .list-view__item').count(),6)
   assert.equal(await card('Нет профиля').count(),1)
@@ -47,6 +57,7 @@ export async function exerciseAssistant(page, snapshot) {
   assert.equal(state.data.reviews['tg:57'].archived,'empty')
   assert.equal(state.webOpens,0)
   assert.deepEqual(state.questions,[])
+  assert.deepEqual(state.batches,[])
   await snapshot(page,'after-analysis')
   await button('Архив').click()
   await button('Вернуть Пустой Демо').waitFor()
@@ -57,8 +68,8 @@ export async function exerciseAssistant(page, snapshot) {
   await button('Вернуть Пустой Демо').waitFor({state:'hidden'})
   await close()
   await button('Разбор контактов').click()
-  await button('Проанализировать всё').click()
-  await panel('Разбор контактов').waitFor()
+  await button('Разобрать все').click()
+  await summary.getByText('Проверено 7 из 7').waitFor()
   await close()
   await card('Пустой Демо').waitFor()
   await ask()
@@ -71,8 +82,11 @@ export async function exerciseAssistant(page, snapshot) {
   assert.equal(await button('Открыть Личный Демо').count(),0)
   assert.equal(await button('Открыть Светлана Демо').count(),0)
   assert.match(await chat.locator('.codex-result').first().textContent(),/Анна Демо/)
+  await button('Закрепить цель').click()
+  await button('Открепить цель').waitFor()
+  assert.equal(await page.evaluate(()=>window.fixture.data.goal.question),question)
   await button('Открыть Анна Демо').click()
-  await panel('Контакт').getByRole('button', {name:'@design_demo',exact:true}).waitFor()
+  await panel('Контакт').getByRole('button', {name:'Открыть канал @design_demo',exact:true}).waitFor()
   await close()
   await chat.getByText('Найдено 4').waitFor()
   await field.fill('Только рекрутеры')
@@ -80,22 +94,29 @@ export async function exerciseAssistant(page, snapshot) {
   await chat.getByText('Найдено 1').waitFor()
   assert.equal(await button('Открыть Вера Демо').count(),1)
   assert.deepEqual(await page.evaluate(()=>window.fixture.questions),[
-    {question,previous:null}, {question:'Только рекрутеры',previous:question},
+    {question,previous:null,effort:'auto'}, {question:'Только рекрутеры',previous:question,effort:'auto'},
   ])
   await page.evaluate(()=> {window.fixture.stall = true})
   await field.fill('Другая компания')
   await button('Отправить').click()
   await button('Отмена').click()
   await chat.getByText('Найдено 1').waitFor()
+  assert.deepEqual(await page.evaluate(()=>window.fixture.stopped),['ask'])
   await button('Очистить историю').click()
   await close()
   await page.evaluate(()=> {window.fixture.missingCodex=true})
   await ask()
   await chat.getByText('Codex не найден. Доступен локальный поиск.').waitFor()
-  await button(question).click()
+  await field.fill(question)
   await button('Отправить').click()
   await chat.getByText('Найдено 4').waitFor()
+  await chat.getByText('Codex не найден. Поиск на устройстве.').waitFor()
+  assert.deepEqual(await page.evaluate(()=>window.fixture.questions),[
+    {question,previous:null,effort:'auto'}, {question:'Только рекрутеры',previous:question,effort:'auto'},
+    {question:'Другая компания',previous:'Только рекрутеры',effort:'auto'},
+  ])
   await close()
+  await exerciseBatch(page, snapshot)
   await page.evaluate(()=>{window.fixture.pending={id:'fixture-insight',tool:'analyze_contacts',filters:{}}})
   await panel('Сводка для ассистента').waitFor()
   await button('Передать сводку').click()
@@ -103,4 +124,59 @@ export async function exerciseAssistant(page, snapshot) {
   assert.equal(await page.evaluate(()=>window.fixture.summary.report.total),7)
   assert.deepEqual(await page.evaluate(()=>window.fixture.failures),[])
   console.log('OK: локальный анализ, архив, восстановление, чат, уточнения, отмена, автономный поиск, изоляция от MCP')
+}
+
+async function exerciseBatch(page, snapshot) {
+  const button = name => page.getByRole('button',{name,exact:true})
+  const panel = page.getByRole('region',{name:'Сводка',exact:true})
+  const toggle = panel.getByText('Разрешаю разбор в Codex через OpenAI')
+  const instruction = 'Отдельно проверь текущую должность'
+  await page.evaluate(() => {
+    window.fixture.missingCodex = false
+    window.fixture.pauseBatch = true
+  })
+  await button('Разбор контактов').click()
+  assert.equal(await panel.getByRole('checkbox').isChecked(),false)
+  assert.deepEqual(await page.evaluate(()=>window.fixture.batches),[])
+  await toggle.click()
+  await button('Настроить разбор').click()
+  await panel.getByRole('button',{name:/Рассуждения/}).click()
+  await page.getByRole('option',{name:'Высокие',exact:true}).click()
+  await page.getByLabel('Инструкция для Codex').fill(instruction)
+  await page.evaluate(() => { window.fixture.consent = true })
+  await button('Разобрать все').click()
+  await page.waitForFunction(()=>!!window.fixture.resumeBatch)
+  const request = await page.evaluate(()=>window.fixture.batches[0])
+  assert.equal(request.effort,'high')
+  assert.equal(request.batch.instruction,instruction)
+  assert.deepEqual(request.batch.people.map(p=>p.id),[1,2,3,4,5])
+  assert.doesNotMatch(JSON.stringify(request),/Демо|Анна|Тестовый чат|tgId|telegram|design_demo|[a-f0-9]{8}-/i)
+  await button('Пауза').click()
+  await panel.getByText(/На паузе/).waitFor()
+  assert.deepEqual(await page.evaluate(()=>window.fixture.stopped),['ask','analyze'])
+  assert.ok(await button('Продолжить').isDisabled())
+  assert.equal(await page.evaluate(()=>window.fixture.data.contacts.some(c=>c.proof)),false)
+  await toggle.click()
+  await button('Продолжить').click()
+  await panel.getByText('Проверено 7 из 7').waitFor()
+  const result = await page.evaluate(()=>({
+    batches: window.fixture.batches, analysis: window.fixture.data.analysis,
+    proof: window.fixture.data.contacts[0].proof,
+  }))
+  assert.deepEqual(result.batches,[request,request])
+  assert.equal(result.analysis.items.filter(item=>item.state==='codex').length,5)
+  assert.equal(result.proof.company.value,'Т-Банк')
+  assert.equal(result.proof.role.value,'Продуктовый дизайнер')
+  await panel.getByRole('button',{name:/По твоей цели\s*1/}).click()
+  await page.getByRole('heading',{name:'По твоей цели',exact:true}).waitFor()
+  assert.deepEqual(await page.locator('.roster .contact-name__text').allTextContents(),['Анна Демо'])
+  await snapshot(page,'analysis-goal')
+  await page.locator('.roster .list-view__item').click()
+  await button('Открыть канал @design_demo').waitFor()
+  await button('Назад').click()
+  await panel.getByRole('button',{name:/Могут помочь\s*3/}).click()
+  assert.equal(await page.locator('.roster .list-view__item').count(),3)
+  await button('Назад').click()
+  assert.equal(await page.locator('.roster .list-view__item').count(),7)
+  console.log('OK: согласие на Codex, пауза, продолжение, защита данных, цель и возврат к сводке')
 }

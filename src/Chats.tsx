@@ -20,10 +20,13 @@ import { EmptyState, ListView, Segment } from '#contact-list'
 import { ContactName, Portrait } from './parts'
 import { fromProfile, normalize, type Contact, type Group } from './model'
 import { tg, reason, type Hit, type Page } from './api'
+import { excludeDeleted, withGroup, type ImportOptions } from './telegramCards'
+import { ImportActions } from './ImportActions'
 import './chats.css'
 
-type ChatProps = {
+type ChatProps = ImportOptions & {
   contacts: Contact[]
+  add: () => void
   open: (p: Hit, group: Group) => void
   save: (batch: Contact[]) => void
   logout: () => void
@@ -120,6 +123,10 @@ export function Chats(props: ChatProps) {
             </Button>
           )}
         </div>
+        <Button variant="ghost" className="icon" isIconOnly aria-label="Создать вручную"
+          title="Создать вручную" onPress={props.add}>
+          <UserRoundPlus size={18} />
+        </Button>
         <Button variant="ghost" className="icon" isIconOnly aria-label="Отключить"
           title="Отключить Telegram" onPress={props.logout}>
           <Unplug size={18} />
@@ -182,6 +189,8 @@ function ChatResults({
   contacts,
   open,
   save,
+  analyze,
+  deleted,
   back,
 }: ChatProps & { group: Group; back: () => void }) {
   const [mode, setMode] = useState<Mode>('members')
@@ -189,6 +198,7 @@ function ChatResults({
   const [page, show] = useState<ResultPage>()
   const [error, fail] = useState('')
   const [busy, wait] = useState(false)
+  const [collected, setCollected] = useState<number>()
   const [selected, select] = useState<Set<string>>()
   // The Pro beta's implicit selection checkbox can drift from the row.
   // Use one controlled HeroUI checkbox whose state is also read by the row.
@@ -213,6 +223,7 @@ function ChatResults({
     select(undefined)
     fail('')
     wait(false)
+    setCollected(undefined)
   }
   async function search(where: Mode, text: string, previous?: ResultPage) {
     if (!previous) clear()
@@ -233,7 +244,8 @@ function ChatResults({
       if (!retain) select(undefined)
       const { items, ...info } = result
       const unique = new Map((retain ? previous.rows : []).map((row) => [row.hit.id, row]))
-      for (const hit of items) {
+      for (const item of items) {
+        const hit = withGroup(item, group)
         if (!unique.has(hit.id)) unique.set(hit.id, { hit, card: fromProfile(hit, group.title) })
       }
       show({
@@ -270,6 +282,77 @@ function ChatResults({
   const denied = page?.access === 'denied'
   const hidden = page?.access === 'hidden'
   const selectable = !!rows.length && !denied
+  const eligible = rows.filter(({ hit }) => !deleted || !Object.hasOwn(deleted, 'tg:' + hit.id))
+  const chosen = selected ? eligible.filter(({ hit }) => selected.has(hit.id)) : eligible
+  const collectAll = !selected && members && !query.trim() && !!page?.next
+  // Only an explicit all-members action may advance the cursor automatically.
+  // Stop on cancellation, changed access, a repeated cursor or the Web K cap.
+  async function submit(cloud: boolean) {
+    if (!analyze || !page || busy || denied) return
+    const ticket = ++request.current
+    const cards = new Map(chosen.map(({ card }) => [card.tgId, card]))
+    let skipped = rows.length - eligible.length
+    let limited = page.limited
+    let cursor = page.next
+    const seen = new Set<string>()
+    wait(true)
+    fail('')
+    try {
+      while (collectAll && cursor && !seen.has(cursor) && seen.size < 249 && cards.size < 10000) {
+        setCollected(cards.size)
+        seen.add(cursor)
+        const result = await tg<Page>('search', { chatId: group.id, query: '', mode: 'members', cursor })
+        if (ticket !== request.current) return
+        if (result.access !== page.access || result.access === 'denied') {
+          clear()
+          fail('Изменился доступ к списку. Обновите участников.')
+          return
+        }
+        const available = excludeDeleted(result.items, deleted)
+        skipped += result.items.length - available.length
+        for (const hit of available) {
+          if (!cards.has(hit.id) && cards.size < 10000)
+            cards.set(hit.id, fromProfile(withGroup(hit, group), group.title))
+        }
+        limited = result.limited
+        cursor = result.next
+      }
+      const notices: string[] = []
+      if (hidden) notices.push('Telegram скрывает часть участников')
+      else if (limited || cursor) notices.push('Получена только часть списка')
+      if (skipped) notices.push('Пропущено удалённых контактов — ' + skipped)
+      if (!cards.size) {
+        fail('Нет доступных контактов для сохранения.')
+        return
+      }
+      analyze([...cards.values()], cloud, notices)
+    } catch (e) {
+      if (ticket === request.current) fail(reason(e))
+    } finally {
+      if (ticket === request.current) {
+        setCollected(undefined)
+        wait(false)
+      }
+    }
+  }
+  if (collected !== undefined) return (
+    <div className="chat-pane">
+      <div role="status" className="chat-loading muted">
+        <Spinner size="sm" /> Загружено участников — {collected}
+      </div>
+      <Button variant="ghost" className="link" onPress={() => {
+        ++request.current
+        wait(false)
+        setCollected(undefined)
+      }}>Отменить</Button>
+    </div>
+  )
+  const saveOnly = selected && (
+    <Button variant={analyze ? 'ghost' : 'primary'} className={analyze ? 'link' : 'primary chat-submit'}
+      isDisabled={busy || !chosen.length} onPress={() => save(chosen.map(({ card }) => card))}>
+      {!analyze && <UserRoundPlus size={17} />} Сохранить выбранных {!!chosen.length && <span>{chosen.length}</span>}
+    </Button>
+  )
   return (
     <div className="chat-pane">
       <ChatToolbar title={group.title} back={back} label="К списку групп">
@@ -458,19 +541,14 @@ function ChatResults({
               {error ? 'Повторить' : members ? 'Ещё участники' : 'Ещё сообщения'}
             </Button>
           )}
-          {selected && (
-            <Button
-              variant="primary"
-              className="primary chat-submit"
-              isDisabled={!selected.size}
-              onPress={() =>
-                save(rows.filter(({ hit }) => selected.has(hit.id)).map(({ card }) => card))
-              }
-            >
-              <UserRoundPlus size={17} />
-              Сохранить выбранных <span>{selected.size}</span>
-            </Button>
-          )}
+          {analyze && (selectable || collectAll) ? (
+            <ImportActions key={selected ? 'selection' : 'all'} count={collectAll ? undefined : chosen.length}
+              disabled={busy} run={cloud => void submit(cloud)}>
+              {collectAll && <small>Загрузим всех доступных участников чата.</small>}
+              {!!(rows.length - eligible.length) && <small>Ранее удалённые контакты пропустим.</small>}
+              {saveOnly}
+            </ImportActions>
+          ) : saveOnly}
         </>
       )}
     </div>

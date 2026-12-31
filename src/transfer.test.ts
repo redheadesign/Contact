@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { examples, keyFor, type Contact } from './model'
-import { combine, validateTransfer } from './transfer'
+import { combine, portable, validateTransfer } from './transfer'
 
 const date = '2026-03-19T13:00:00.000Z'
 const uuid = '726e49e1-01f3-4f4a-9bd3-c733b4235cb7'
@@ -28,7 +28,7 @@ function card(n: number, patch: Partial<Contact> = {}): Contact {
 describe('Формат зашифрованного переноса', () => {
   it('принимает ручные карточки, кириллицу, закрытые каналы и демонстрацию без аватарок', () => {
     const contacts = [
-      ...examples().map(({ avatar, ...clean }) => clean),
+      ...examples().map(portable),
       card(10, { id: uuid, tgId: '', telegram: '', channel: 'О продукте', bio: 'Анна\n🎙 Спикер' }),
     ]
     const parsed = validateTransfer({ version: 1, contacts })

@@ -1,8 +1,10 @@
 import { Button } from './Kit'
 import { Form, TextArea } from '@heroui/react'
 import { invoke } from '@tauri-apps/api/core'
-import { ArrowUp, ArrowUpLeft, ChevronRight, History, LockKeyhole, RotateCcw, Sparkles, Trash2 } from 'lucide-react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ArrowUp, ArrowUpLeft, ChevronRight, History, LockKeyhole, Pin, PinOff, RotateCcw, Sparkles, Trash2 } from 'lucide-react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { EffortSelect, Preferences } from './Analysis'
+import type { Goal } from './batchTypes'
 import type { ContactIndex } from './insights'
 import { localIntent, recommend, type Intent } from './matching'
 import type { Contact } from './model'
@@ -16,6 +18,8 @@ type Props = {
   history: Conversation
   change: (v: Conversation) => void
   select: (c: Contact) => void
+  goal?: Goal
+  pin: (goal?: Goal) => void
 }
 
 const example = 'Хочу устроиться продуктовым дизайнером в Т-Банк'
@@ -28,7 +32,8 @@ const page = 12
 // matching scroll position, page and draft for as long as that history exists.
 const positions = new WeakMap<Conversation, { top: number; size: number; draft: string; expanded: boolean }>()
 
-export function CodexChat({ contacts, index, history, change, select }: Props) {
+export function CodexChat({ contacts, index, history, change, select, goal, pin }: Props) {
+  const effort = useContext(Preferences)?.effort ?? 'auto'
   const [draft, setDraft] = useState(() => positions.get(history)?.draft || '')
   const [size, setSize] = useState(() => positions.get(history)?.size || page)
   const [pending, setPending] = useState(false)
@@ -38,6 +43,8 @@ export function CodexChat({ contacts, index, history, change, select }: Props) {
   const scroll = useRef<HTMLDivElement>(null)
   const active = useRef<symbol | null>(null)
   const latest = history.at(-1)
+  const pinned = !!latest && goal?.question === latest.question
+  const criteria = latest && (latest.intent.company || latest.intent.role || latest.intent.group || latest.intent.terms.length)
   const intentLabel = latest && [latest.intent.company, latest.intent.role, latest.intent.group].filter(Boolean).join(', ')
   const rows = useMemo(() => latest ? recommend(contacts, index, latest.intent) : [],
     [contacts, index, latest])
@@ -45,7 +52,7 @@ export function CodexChat({ contacts, index, history, change, select }: Props) {
   function stop() {
     if (!active.current) return
     active.current = null
-    void invoke('codex_cancel').catch(() => {})
+    void invoke('codex_cancel',{kind:'ask'}).catch(() => {})
   }
   useEffect(() => {
     let mounted = true
@@ -80,7 +87,7 @@ export function CodexChat({ contacts, index, history, change, select }: Props) {
     try {
       if (found === false && !retry) throw new Error()
       // The local contact index, previous answers and search results never leave this view.
-      intent = await invoke<Intent>('codex_ask', { question, previous })
+      intent = await invoke<Intent>('codex_ask', { question, previous, effort })
     } catch {
       if (ticket !== active.current) return
       offline = found === false ? 'Codex не найден. Поиск на устройстве.' :
@@ -103,6 +110,12 @@ export function CodexChat({ contacts, index, history, change, select }: Props) {
       {latest && (
         <div className="codex-toolbar">
           <small className="codex-intent" title={intentLabel}>{intentLabel}</small>
+          {!!criteria && <Button className="icon" variant="ghost" isIconOnly aria-pressed={pinned}
+            title={pinned ? 'Открепить цель' : 'Закрепить цель для новых разборов'}
+            aria-label={pinned ? 'Открепить цель' : 'Закрепить цель'}
+            onPress={() => pin(pinned ? undefined : { question: latest.question, intent: latest.intent })}>
+            {pinned ? <PinOff size={16}/> : <Pin size={16}/>}
+          </Button>}
           {history.length > 1 && (
             <Button className="icon" variant="ghost" isIconOnly aria-expanded={expanded}
               aria-label="История запросов" title="История запросов"
@@ -130,6 +143,9 @@ export function CodexChat({ contacts, index, history, change, select }: Props) {
           <div className="codex-intro">
             <Sparkles size={32} aria-hidden />
             <h2>Кого найти?</h2>
+            {goal && <Button variant="ghost" className="codex-example" onPress={() => change([goal])}>
+              <Pin size={16}/><span>{goal.question}</span>
+            </Button>}
             <Button variant="ghost" className="codex-example" isDisabled={pending}
               onPress={() => { setDraft(example); input.current?.focus() }}>
               <span>{example}</span><ArrowUpLeft size={17} />
@@ -156,7 +172,7 @@ export function CodexChat({ contacts, index, history, change, select }: Props) {
               </div>
             )}
             <div className="codex-count" role="status">
-              {rows.length ? 'Найдено ' + rows.length.toLocaleString('ru-RU') : 'Никого не нашли'}
+              {rows.length ? 'Найдено ' + rows.length.toLocaleString('ru-RU') : criteria ? 'Никого не нашли' : 'Уточни, кого искать'}
             </div>
             {!rows.length && <small>Попробуйте указать только компанию или должность.</small>}
             {rows.slice(0, size).map(({ contact, reason, tier }, i) => (
@@ -183,6 +199,7 @@ export function CodexChat({ contacts, index, history, change, select }: Props) {
         )}
       </div>
       {pending && <small role="status">Codex разбирает запрос…</small>}
+      <div className="codex-effort"><EffortSelect /></div>
       <Form className="codex-composer" onSubmit={event => {
         event.preventDefault()
         void send()
@@ -197,11 +214,11 @@ export function CodexChat({ contacts, index, history, change, select }: Props) {
             }
           }} />
         {pending ? (
-          <Button variant="ghost" className="link" onPress={() => { stop(); setPending(false) }}>
+          <Button key="cancel" type="button" variant="ghost" className="link" onPress={() => { stop(); setPending(false) }}>
             Отмена
           </Button>
         ) : (
-          <Button type="submit" variant="primary" isIconOnly className="icon active"
+          <Button key="submit" type="submit" variant="primary" isIconOnly className="icon active"
             isDisabled={!draft.trim()} aria-label="Отправить">
             <ArrowUp size={19} />
           </Button>
@@ -209,7 +226,7 @@ export function CodexChat({ contacts, index, history, change, select }: Props) {
       </Form>
       <small id="codex-privacy">
         <LockKeyhole size={13} /> {found === false ? 'Codex не найден. Доступен локальный поиск.'
-          : 'Codex видит два последних вопроса. Карточки остаются на устройстве.'}
+          : 'Для поиска Codex получает только два последних вопроса.'}
       </small>
     </div>
   )

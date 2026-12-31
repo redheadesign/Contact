@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 
-// Called after the first fixture contact has gained a second filled field.
+// Four profiles have current job evidence. Names alone do not add fields.
 export async function exerciseBattery(page) {
   const button = name => page.getByRole('button', { name, exact: true })
   const sort = button('Сортировка по заполненности')
@@ -18,9 +18,10 @@ export async function exerciseBattery(page) {
   await page.keyboard.press('End')
   await page.keyboard.press('Enter')
   await item('Сначала пустые').waitFor({ state: 'hidden' })
-  // The old first card belongs after all 3179 less complete matches,
-  // so the first page must now include the previously unseen 101st card.
-  assert.deepEqual(await names.allTextContents(), [...initial.slice(1), 'Гость 101'])
+  // The four filled cards move behind all 3176 less complete matches.
+  assert.deepEqual(await names.allTextContents(), [
+    ...initial.slice(4), 'Гость 101', 'Гость 102', 'Гость 103', 'Гость 104',
+  ])
 
   await button('Т-Банк 2').click()
   assert.deepEqual(await names.allTextContents(), [initial[1], initial[0]])

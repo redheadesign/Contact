@@ -37,6 +37,8 @@ function installBridge(releaseVersion) {
     failures: [],
     pending: null,
     questions: [],
+    batches: [],
+    stopped: [],
     connected: false,
     configured: false,
     setups: 0,
@@ -130,9 +132,29 @@ function installBridge(releaseVersion) {
           if (state.stall) return new Promise(resolve => { state.resume = resolve })
           return {company:'Т-Банк',role:args.previous ? 'Рекрутер' : 'Продуктовый дизайнер',
             goal:args.previous ? 'people' : 'job', group:'', terms:[], advice:'Уточните, какая команда сейчас нанимает дизайнеров.'}
+        case 'codex_analyze': {
+          if (!state.consent) return invalid('analysis without consent')
+          state.batches.push(args)
+          const {companies, roles, people} = args.batch
+          const rows = people.map(({id, fragments}) => {
+            const fragment = fragments.find(item => item.source === 'bio')
+            const company = companies.findIndex(s => fragment?.text.includes(s)) + 1
+            const role = roles.findIndex(s => fragment?.text.includes(s)) + 1
+            return [id, company ? 1 : 0, company, role,
+              company ? [fragment.id] : [], role ? [fragment.id] : []]
+          })
+          if (state.pauseBatch) await new Promise(resolve => { state.resumeBatch = resolve })
+          return {rows}
+        }
         case 'codex_cancel':
-          state.resume?.(null)
-          state.stall = false
+          state.stopped.push(args.kind)
+          if (args.kind === 'ask') {
+            state.resume?.(null)
+            state.stall = false
+          } else if (args.kind === 'analyze') {
+            state.pauseBatch = false
+            state.resumeBatch?.()
+          } else return invalid('unscoped cancellation')
           return
         case 'store_lock':
           return null
@@ -201,13 +223,16 @@ function installBridge(releaseVersion) {
             ], limited: false }
             case '-73': return { items: [
               { id: '36', name: 'Ирина Демо', username: 'test_ira' },
-              { id: '49', name: 'Лиза Пример', username: 'test_liza' },
+              { id: '49', name: 'Лиза Пример', username: 'test_liza', bio: 'Аналитик в Т-Банке' },
             ], limited: true }
             case '-89': return { items: [], access: 'hidden', limited: true }
             default: return invalid('unselected Web group')
           }
         case 'telegram_web_person':
           state.opened.push('web:' + args.id)
+          return null
+        case 'telegram_web_group':
+          state.opened.push('group:' + args.id)
           return null
         case 'telegram_web_cancel':
           state.webCancel++
@@ -359,7 +384,51 @@ async function exerciseWebGroups(page) {
   await page.locator('.directory .roster .list-view__item').filter({ hasText: 'Егор Тестов' }).click()
   await button('Открыть в Telegram Web').click()
   assert.deepEqual(await page.evaluate(() => window.fixture.opened), ['web:48'])
+  await button('Открыть чат Закрытый форум').click()
+  assert.deepEqual(await page.evaluate(() => window.fixture.opened), ['web:48', 'group:-71'])
   console.log('OK: вход WebK, выбор групп, отмена, скрытые и частичные списки, дубли, сохранение, ID без ника')
+
+  // Repeat with one existing and one new person. Changing selected groups
+  // invalidates consent and the resulting list is scoped to this import.
+  await button('Добавить контакт').click()
+  await page.getByRole('heading', { name: 'Выберите чаты' }).waitFor()
+  assert.equal(await page.evaluate(() => window.fixture.webOpens), 2)
+  await row('Дизайн').getByText('Дизайн').click()
+  const consent = page.getByRole('checkbox', { name: 'Разрешаю разбор в Codex через OpenAI' })
+  await page.getByText('Разрешаю разбор в Codex через OpenAI').click()
+  assert.ok(await consent.isChecked())
+  await row('Скрытый состав').getByText('Скрытый состав').click()
+  assert.ok(!(await consent.isChecked()))
+  await button('Сохранить и разобрать').click()
+  const summary = page.getByRole('region', {name:'Сводка', exact:true})
+  await summary.getByText('Проверено 2 из 2').waitFor()
+  await summary.getByText(/Скрытый состав.*скрывает/).waitFor()
+  await summary.getByText(/Дизайн.*часть списка/).waitFor()
+  await page.getByRole('heading', {name:'Контакты', exact:true}).waitFor()
+  await button('Все контакты').waitFor()
+  const names = page.locator('.directory .roster .contact-name__text')
+  assert.deepEqual(await names.allTextContents(), ['Ирина Демо','Лиза Пример'])
+  const saved = await page.evaluate(() => window.fixture)
+  assert.deepEqual(saved.webPages.slice(-2), ['-73','-89'])
+  assert.deepEqual(saved.data.contacts.map(c=>c.tgId).sort(), ['36','48','49'])
+  assert.ok(saved.data.contacts.every(c=>!c.exportable))
+  assert.deepEqual(saved.batches, [])
+  assert.deepEqual(saved.exports, [])
+  assert.deepEqual(saved.failures, [])
+  await summary.getByRole('button',{name:/Т-Банк\s*1/}).click()
+  assert.deepEqual(await names.allTextContents(), ['Лиза Пример'])
+  await names.click()
+  await button('Почему Аналитик').click()
+  await button('Подтвердить должность').click()
+  await page.locator('.profile-confirmed').waitFor()
+  const lisa = await page.evaluate(() => window.fixture.data.contacts.find(c=>c.tgId==='49'))
+  assert.deepEqual(lisa.manual,['role'])
+  assert.equal(lisa.company,'Т-Банк')
+  await button('Назад').click()
+  await summary.getByText('Проверено 2 из 2').waitFor()
+  await button('Все контакты').click()
+  assert.equal(await names.count(),3)
+  console.log('OK: импорт и разбор WebK, повторный выбор, границы выборки и подтверждение должности')
 }
 
 async function exerciseInsights(page) {
@@ -373,13 +442,18 @@ async function exerciseInsights(page) {
       updatedAt:'2026-02-01T10:00:00.000Z', conferences:['Закрытый форум'],
       manual:[], source:'Telegram Web', exportable:false,
     }))
-    cards[0].name='Анна Т-Банк Product Designer'
+    cards[0].name='Анна'
+    cards[0].bio='Продуктовый дизайнер в Т-Банке'
     cards[1].name='Михаил / Тинькофф'
+    cards[1].bio='Работаю в Тинькофф'
     cards[2].name='Сергей Альфа-Банк'
+    cards[2].bio='Работаю в Альфа-Банке'
     cards[3].name='Екатерина Alfa Bank'
+    cards[3].bio='Работаю в Alfa Bank'
     cards[4].telegram='@test_alfa_bank'
     cards[5].conferences=['Закрытый форум','Т-Банк']
     cards[6].name='Только имя'
+    cards[7].name='Ирина | Т-Банк Product Designer'
     window.fixture.data={contacts:cards,deleted:{},mcp:true}
     window.fixture.webLogin=true
     const canvas=document.createElement('canvas')
@@ -409,8 +483,10 @@ async function exerciseInsights(page) {
   assert.equal(await list.evaluate(node => node.scrollTop), top)
   await button('Т-Банк 2').click()
   assert.equal(await page.locator('.roster .list-view__item').count(),2)
+  assert.equal(await row('Ирина').count(),0)
   await row('Анна').click()
-  await dialog('Контакт').getByText('Средняя уверенность').waitFor()
+  await button('Почему Т-Банк').click()
+  await dialog('Контакт').getByText('Указано в профиле').waitFor()
   await snapshot(page,'evidence')
   await button('Подтвердить компанию').click()
   await dialog('Контакт').getByText('Подтверждено').waitFor()
@@ -421,8 +497,11 @@ async function exerciseInsights(page) {
   await button('Разбор контактов').click()
   await dialog('Разбор контактов').getByText('Компании',{exact:true}).waitFor()
   await snapshot(page,'summary')
-  await dialog('Разбор контактов').getByRole('button',{name:/Проверить компанию/}).click()
-  assert.equal(await page.locator('.roster .list-view__item').count(),1)
+  await dialog('Разбор контактов').getByRole('button',{name:/Нужно проверить/}).click()
+  assert.equal(await page.locator('.roster .list-view__item').count(),2)
+  await row('Ирина').getByText('Нужно проверить').waitFor()
+  assert.equal(await row('Ирина').locator('[data-brand="tbank"]').count(),0)
+  await row('Гость 5').waitFor()
   await button('Сбросить фильтры').click()
   await button('Загрузить фото').click()
   await button('Найти фото 1').click()
@@ -718,7 +797,7 @@ async function exercise(page) {
   await click('Отключить Telegram')
   await click('Отключить')
   await closed()
-  await button('Telegram').click()
+  await button('Добавить контакт').click()
   await page.locator('svg').filter({ hasText: 'QR-код для входа в Telegram' }).waitFor()
   assert.equal(await page.getByLabel('API ID').count(), 0)
   assert.deepEqual(

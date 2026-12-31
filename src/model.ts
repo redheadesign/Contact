@@ -1,4 +1,24 @@
-export type Contact = {
+import { analyzeContact, identify, introduction, type Proof } from './evidence'
+import { normalize } from './text'
+export { identify, normalize }
+
+type Metadata = {
+  channelTitle?: string
+  channelBio?: string
+  channelPosts?: {
+    text: string
+    date: string
+    forwarded?: boolean
+    target?: string
+    authored?: boolean
+    thumbnail?: string
+  }[]
+  channelState?: 'available' | 'none' | 'unknown'
+  profileState?: 'checked' | 'unavailable'
+  chatRefs?: {title: string; id: string}[]
+}
+
+export type Contact = Metadata & {
   id: string
   tgId: string
   name: string
@@ -14,8 +34,13 @@ export type Contact = {
   source: string
   exportable: boolean
   avatar?: string
+  intro?: string
+  introDate?: string
+  proof?: Proof
 }
 export interface Data {
+  analysis?: import('./batchTypes').Run
+  goal?: import('./batchTypes').Goal
   contacts: Contact[]
   deleted: Record<string, string>
   reviews?: Record<string, Review>
@@ -29,6 +54,7 @@ export interface Data {
 export type ArchiveReason = 'manual' | 'personal' | 'empty' | 'deleted'
 export type Review = {
   analyzedAt?: string
+  codexRevision?: string
   archived?: ArchiveReason
   archivedAt?: string
   keep?: boolean
@@ -42,15 +68,15 @@ export type Filters = {
   hasChannel?: boolean
   minCompleteness?: number
 }
-export type Profile = {
+export type Profile = Metadata & {
   id: string
   name: string
   username: string
   bio?: string
   channel?: string
-  channelTitle?: string
   snippet?: string
   messageId?: string
+  messageDate?: string
   forwarded?: boolean
 }
 export type Group = { id: string; title: string }
@@ -71,7 +97,8 @@ export const empty = (): Contact => ({
   exportable: true,
 })
 export const keyFor = (c: Contact) => (c.tgId ? 'tg:' + c.tgId : c.id)
-export const profileMissing = (c: Contact) => c.channelSource === 'Не проверен' ||
+export const profileMissing = (c: Contact) => c.profileState === 'unavailable' ||
+  c.channelState === 'unknown' || c.channelSource === 'Не проверен' ||
   (c.source === 'Telegram Web' && !c.bio.trim() && !c.channel.trim() && !c.channelSource)
 export const clock = () => new Date().toISOString()
 export const fields = {
@@ -81,23 +108,27 @@ export const fields = {
   bio: 'Описание',
   channel: 'Личный канал',
 } as const
-export const completeness = (c: Contact) =>
-  Object.keys(fields).filter((k) => String(c[k as keyof typeof fields]).trim()).length
-export const normalize = (s: string) => s.toLowerCase().replace(/ё/g, 'е').trim().replace(/\s+/g, ' ')
+// A stale auto-filled field cannot be counted or exported as independent evidence.
+export function accepted(c: Contact) {
+  const {company, role} = analyzeContact(c)
+  return {...c, company, role}
+}
+const filled = (c: Contact) => Object.keys(fields).filter(k => c[k as keyof typeof fields].trim()).length
+export const completeness = (c: Contact) => filled(accepted(c))
 const userRx = /^@?[A-Za-z][A-Za-z0-9_]{2,31}$/
 export const handle = (s?: string) =>
   s && userRx.test(s.trim()) ? '@' + s.trim().replace(/^@/, '') : ''
 export const uniq = (a: string[]) => [...new Set(a.map((x) => x.trim()).filter(Boolean))]
-export function matches(c: Contact, f: Filters) {
+export function matches(card: Contact, f: Filters, c = accepted(card)) {
   if (f.role && normalize(c.role) !== normalize(f.role)) return false
   if (f.company && normalize(c.company) !== normalize(f.company)) return false
   if (f.conference && !c.conferences.some((v) => normalize(v) === normalize(f.conference!))) return false
   if (
     f.hasChannel != null &&
-    ((!c.channel && c.channelSource === 'Не проверен') || Boolean(c.channel) !== f.hasChannel)
+    ((!c.channel && profileMissing(c)) || Boolean(c.channel) !== f.hasChannel)
   )
     return false
-  if (completeness(c) < (f.minCompleteness || 0)) return false
+  if (f.minCompleteness && filled(c) < f.minCompleteness) return false
   if (!f.query?.trim()) return true
   const blob = normalize(
     [c.name, c.telegram, c.role, c.company, c.bio, c.channel, ...c.conferences].join(' '),
@@ -105,22 +136,6 @@ export function matches(c: Contact, f: Filters) {
   return normalize(f.query)
     .split(' ')
     .every((s) => blob.includes(s))
-}
-export function identify(text: string, fromMessage = false) {
-  const prefix = fromMessage
-    ? /^(?:привет[!. ,]+)?(?:я(?: работаю)?|i am|i'm)\s*[—,:-]?\s+/i
-    : /^(?:(?:я(?: работаю)?|i am|i'm)\s*[—,:-]?\s+)?/i
-  for (const phrase of text.split(/[\n;|!?]+|[.]\s+/)) {
-    const line = phrase.trim()
-    if (!prefix.test(line)) continue
-    const parts = line
-      .replace(prefix, '')
-      .match(
-        /^(CTO|CEO|CFO|CMO|COO|CPO|CIO|CISO|CDO|HRD?|PR|co-?founder|founder|head of (?:product|design|growth|marketing|sales|engineering)|(?:senior |lead |junior )?(?:(?:product|project|engineering|growth|marketing|sales|ux|ui|ui\/ux|frontend|backend|fullstack|software|data|devops|web|ios|android) )?(?:designer|manager|developer|engineer|scientist|analyst|lead)|tech lead|технический директор|генеральный директор|директор по маркетингу|основатель|сооснователь|продуктовый дизайнер|дизайнер|разработчик|инженер|аналитик|менеджер продукта|руководитель продукта|предприниматель|продакт|рекрутер)(?:\s+(?:в компании|в|at|из|@|—|·)\s+([^,;•\n!?]{1,90}))?$/i,
-      )
-    if (parts) return { role: parts[1], company: (parts[2] || '').trim().replace(/[.]$/, '') }
-  }
-  return { role: '', company: '' }
 }
 export function findChannel(bio: string, linked = '', title = '') {
   const personal = bio.match(
@@ -140,37 +155,53 @@ export function findChannel(bio: string, linked = '', title = '') {
 }
 export function fromProfile(p: Profile, conference: string, existing?: Contact): Contact {
   const c = existing ?? empty()
-  const bio = p.bio?.trim() || ''
-  const found = identify(bio),
-    intro = identify(p.forwarded ? '' : p.snippet || '', true)
-  const role = found.role ? found : intro
+  const bio = c.manual.includes('bio') ? c.bio : p.bio?.trim() ?? c.bio
   const channel = findChannel(bio, p.channel, p.channelTitle)
-  if (!channel.channel && (p.bio === undefined || ('channelState' in p && p.channelState === 'unknown')))
-    channel.channelSource = 'Не проверен'
-  const next = {
+  const checked = p.bio !== undefined && p.profileState !== 'unavailable'
+  const channelKnown = checked && p.channelState !== 'unknown'
+  if (!channel.channel && !channelKnown) channel.channelSource = 'Не проверен'
+  // Preserve only the explicit self-introduction. Never copy a chat message to a card.
+  const own = !p.forwarded && p.snippet ? introduction(p.snippet) : undefined
+  const same = channel.channel && channel.channel === c.channel
+  const keepChannel = c.manual.includes('channel') || !channelKnown && !!c.channel
+  const next: Contact = {
     ...c,
     tgId: p.id,
     name: p.name || c.name,
     telegram: handle(p.username),
     bio,
-    ...role,
+    intro: own || (!checked ? c.intro : undefined),
+    introDate: own ? p.messageDate : !checked ? c.introDate : undefined,
     ...channel,
-    source: found.role ? 'Описание' : intro.role ? 'Сообщение' : 'Профиль',
+    channelState: p.channelState,
+    channelTitle: keepChannel ? c.channelTitle : p.channelTitle,
+    channelBio: keepChannel ? c.channelBio : p.channelBio ?? (same ? c.channelBio : undefined),
+    channelPosts: keepChannel ? c.channelPosts : p.channelPosts ?? (same ? c.channelPosts : undefined),
+    chatRefs: mergeChatRefs(c.chatRefs, p.chatRefs),
+    profileState: checked ? 'checked' : 'unavailable',
+    source: 'Профиль',
     conferences: uniq([...c.conferences, conference]),
     updatedAt: clock(),
     exportable: existing?.exportable ?? false,
   }
-  if (!found.role && !intro.role && c.source === 'Сообщение') {
-    next.role = c.role
-    next.company = c.company
-    next.source = c.source
+  if (keepChannel) {
+    next.channel = c.channel
+    next.channelSource = c.channelSource
+    if (c.manual.includes('channel')) next.channelState = c.channelState
   }
   for (const field of c.manual) {
     if (['name', 'telegram', 'role', 'company', 'bio', 'channel'].includes(field))
       Object.assign(next, { [field]: c[field as keyof Contact] })
   }
-  if (c.manual.includes('channel')) next.channelSource = c.channelSource
+  const row = analyzeContact(next)
+  if (!c.manual.includes('company')) next.company = row.company
+  if (!c.manual.includes('role')) next.role = row.role
+  if (next.company || next.role) next.source = next.intro && !bio ? 'Сообщение' : 'Описание'
   return next
+}
+function mergeChatRefs(a?: Contact['chatRefs'], b?: Contact['chatRefs']) {
+  if (!b?.length) return a
+  return Array.from(new Map([...(a ?? []), ...b].map(ref => [ref.id, ref])).values())
 }
 export function addMany(data: Data, incoming: Contact[]) {
   const contacts = new Map(data.contacts.map((c) => [keyFor(c), c]))
@@ -178,12 +209,38 @@ export function addMany(data: Data, incoming: Contact[]) {
   for (const { avatar: _local, ...c } of incoming) {
     const key = keyFor(c)
     const old = contacts.get(key)
-    contacts.set(key, old ? {
-      ...old,
-      telegram: c.source === 'Telegram Web' && !old.telegram && !old.manual.includes('telegram')
-        ? c.telegram : old.telegram,
-      conferences: uniq([...old.conferences, ...c.conferences]),
-    } : c)
+    if (!old) contacts.set(key, c)
+    else {
+      let updated = old
+      if (c.source === 'Telegram Web') {
+        const freshBio = c.bio && !old.manual.includes('bio') && (!old.bio || old.profileState !== 'checked')
+        updated = {
+          ...old,
+          telegram: !old.telegram && !old.manual.includes('telegram') ? c.telegram : old.telegram,
+        }
+        if (freshBio && c.bio !== old.bio) {
+          updated.bio = c.bio
+          if (!old.manual.includes('channel') && (!old.channel || old.channelSource === 'Описание')) {
+            Object.assign(updated, findChannel(c.bio))
+          }
+          const row = analyzeContact(updated)
+          if (!old.manual.includes('company')) updated.company = row.company
+          if (!old.manual.includes('role')) updated.role = row.role
+          updated.updatedAt = clock()
+        }
+      } else if (c.profileState === 'checked') {
+        updated = fromProfile({
+          ...c, id: c.tgId, username: c.telegram || old.telegram, name: c.name || old.name,
+          channel: c.channelSource.startsWith('Профиль') ? c.channel : undefined,
+          snippet: c.intro, messageDate: c.introDate,
+        }, '', old)
+      }
+      contacts.set(key, {
+        ...updated,
+        conferences: uniq([...old.conferences, ...c.conferences]),
+        chatRefs: mergeChatRefs(old.chatRefs, c.chatRefs),
+      })
+    }
     delete deleted[key]
   }
   return { ...data, contacts: Array.from(contacts.values()), deleted }
@@ -191,7 +248,9 @@ export function addMany(data: Data, incoming: Contact[]) {
 export function jsonRows(contacts: Contact[], filters: Filters) {
   const nullable = (s: string) => s.trim() || null
   return contacts
-    .filter((c) => c.exportable && matches(c, filters))
+    .filter((c) => c.exportable)
+    .map(accepted)
+    .filter((c) => matches(c, filters, c))
     .map((c) => ({
       id: c.id,
       name: nullable(c.name),
@@ -201,19 +260,22 @@ export function jsonRows(contacts: Contact[], filters: Filters) {
       bio: nullable(c.bio),
       channel: nullable(c.channel),
       conferences: c.conferences,
-      completeness: completeness(c),
+      completeness: filled(c),
       updatedAt: c.updatedAt,
     }))
 }
 export function examples(): Contact[] {
+  const yesterday = new Date()
+  yesterday.setDate(yesterday.getDate() - 1)
+  yesterday.setHours(18, 20, 0, 0)
   return [
     [
       'Анна Соколова',
       'CEO',
       'Forma',
-      'Создаю продукты для дизайнеров. Мой канал — @forma_demo',
-      '@forma_demo',
-      'Product Day',
+      'Создаю продукты для дизайнеров.',
+      '@pixel_sreda',
+      'Design Weekend',
     ],
     ['Илья Миронов', 'CTO', 'Flow', 'Отвечаю за разработку в Flow.', '', 'HighLoad Meetup'],
     [
@@ -234,7 +296,11 @@ export function examples(): Contact[] {
     company,
     bio,
     channel,
-    channelSource: channel ? (i ? 'Профиль' : 'Описание') : '',
+    channelSource: channel ? 'Профиль' : '',
+    ...(!i ? {
+      channelTitle: 'Пиксель в среду',
+      channelPosts: [{text: 'Как мы убрали два шага из перевода по номеру телефона', date: yesterday.toISOString()}],
+    } : {}),
     conferences: [conf],
     telegram: '@contact_demo_' + i,
     source: 'Пример',

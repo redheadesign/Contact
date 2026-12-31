@@ -387,7 +387,13 @@ impl Client {
                     None => continue,
                 };
                 allowed.insert(chat_id, group);
-                items.push(json!({"id":chat_id.to_string(),"title":chat["title"]}));
+                // Web K addresses a group by its negative MTProto peer ID.
+                // TDLib's chat_id is different for supergroups.
+                let peer = match group {
+                    Group::Basic(id) | Group::Super(id) => -id,
+                };
+                items.push(json!({"id":chat_id.to_string(),"title":chat["title"],
+                    "webPeerId":peer.to_string()}));
             }
         }
         self.state.groups = allowed;
@@ -451,6 +457,13 @@ impl Client {
                 .take(240)
                 .collect::<String>());
             item["messageId"] = json!(msg["id"].as_i64().unwrap_or_default().to_string());
+            if let Some(date) = msg["date"]
+                .as_i64()
+                .filter(|n| *n > 0)
+                .and_then(|stamp| chrono::DateTime::from_timestamp(stamp, 0))
+            {
+                item["messageDate"] = json!(date.to_rfc3339());
+            }
             items.push(item);
         }
         Ok(json!({"items":items, "limited":!next.is_empty(),"next":next}))
@@ -465,25 +478,38 @@ impl Client {
         let mut result = basic(&u)?;
         let extra = self.call(json!({"@type":"getUserFullInfo","user_id":uid}))?;
         result["bio"] = json!(string(&extra["bio"], "text"));
+        result["profileState"] = json!("checked");
         result["commonChats"] = json!(extra["group_in_common_count"].as_u64().unwrap_or_default());
         result["channel"] = json!("");
         result["channelTitle"] = json!("");
+        result["channelPosts"] = json!([]);
         result["channelState"] = json!("none");
-        if let Some(cid) = id(&extra["personal_chat_id"]) {
+        if let Some(cid) = id(&extra["personal_chat_id"]).filter(|id| *id < 0) {
             result["channelState"] = json!("unknown");
             if let Ok(chat) = self.call(json!({"@type":"getChat","chat_id":cid})) {
-                if chat["type"]["is_channel"] == true {
+                if id(&chat["id"]) == Some(cid) && chat["type"]["is_channel"] == true {
                     result["channelTitle"] = chat["title"].clone();
                     result["channelState"] = json!("available");
-                    if let Some(sid) = id(&chat["type"]["supergroup_id"]) {
+                    if let Some(sid) = id(&chat["type"]["supergroup_id"]).filter(|n| *n > 0) {
                         if let Ok(channel) =
                             self.call(json!({"@type":"getSupergroup","supergroup_id":sid}))
                         {
                             let name = username(&channel);
                             if !name.is_empty() {
-                                result["channelUrl"] = json!(format!("https://t.me/{name}"));
                                 result["channel"] = json!(name);
                             }
+                        }
+                        if let Some(mut post) =
+                            channel_post(&chat, sid, string(&result, "channel"), |request| {
+                                self.call(request)
+                            })
+                        {
+                            if user_sender(&chat["last_message"]["sender_id"]) == Some(uid)
+                                && post["forwarded"] == false
+                            {
+                                post["authored"] = json!(true);
+                            }
+                            result["channelPosts"] = json!([post]);
                         }
                     }
                 }
@@ -518,6 +544,97 @@ impl Client {
             _ => Err(INVALID.into()),
         }
     }
+}
+
+// Restrict links to a post in this exact channel. Keep just the two IDs the
+// native link command accepts. Never infer server message IDs from TDLib IDs.
+fn verified_post(link: &str, sid: i64, username: &str) -> Option<String> {
+    let (channel, post) = link.strip_prefix("https://t.me/")?.rsplit_once('/')?;
+    if sid <= 0
+        || (channel != format!("c/{sid}")
+            && (username.is_empty() || !channel.eq_ignore_ascii_case(username)))
+    {
+        return None;
+    }
+    if post.starts_with('0')
+        || !post.bytes().all(|c| c.is_ascii_digit())
+        || post.parse::<i32>().ok()? <= 0
+    {
+        return None;
+    }
+    Some(format!("post:{sid}:{post}"))
+}
+
+// Only inspect the one post already supplied with a manually opened profile.
+// No history request, media download, or access to the user's conversations.
+fn channel_post(
+    chat: &Value,
+    sid: i64,
+    username: &str,
+    mut call: impl FnMut(Value) -> Reply,
+) -> Option<Value> {
+    let msg = &chat["last_message"];
+    let chat_id = id(&chat["id"])?;
+    let message_id = id(&msg["id"])?;
+    if chat["type"]["is_channel"] != true
+        || chat["has_protected_content"] == true
+        || msg["is_channel_post"] != true
+        || id(&msg["chat_id"]) != Some(chat_id)
+        || message_id <= 0
+        || !msg["sending_state"].is_null()
+        || !msg["self_destruct_type"].is_null()
+    {
+        return None;
+    }
+    let body = &msg["content"];
+    let text = body["text"]["text"]
+        .as_str()
+        .or_else(|| body["caption"]["text"].as_str())
+        .unwrap_or_default()
+        .trim();
+    let media = match string(body, "@type") {
+        "messagePhoto" => Some(&body["photo"]),
+        "messageVideo" => Some(&body["video"]),
+        _ => None,
+    };
+    if text.is_empty() && media.is_none() {
+        return None;
+    }
+    let date = chrono::DateTime::from_timestamp(msg["date"].as_i64().filter(|n| *n > 0)?, 0)?;
+    let properties =
+        call(json!({"@type":"getMessageProperties","chat_id":chat_id,"message_id":message_id}))
+            .ok()?;
+    if properties["can_be_saved"] != true {
+        return None;
+    }
+    let thumbnail = media
+        .filter(|_| body["has_spoiler"] != true && body["is_secret"] != true)
+        .and_then(|item| item["minithumbnail"]["data"].as_str())
+        .and_then(crate::web_members::post_thumbnail);
+    if text.is_empty() && thumbnail.is_none() {
+        return None;
+    }
+    let mut post = json!({
+        "text":text.chars().take(360).collect::<String>(),
+        "date":date.to_rfc3339(),
+        "forwarded":!msg["forward_info"].is_null()
+    });
+    if let Some(image) = thumbnail {
+        post["thumbnail"] = json!(image);
+    }
+    if properties["can_get_link"] == true {
+        let link = call(
+            json!({"@type":"getMessageLink","chat_id":chat_id,"message_id":message_id,
+            "media_timestamp":0,"for_album":false,"in_message_thread":false}),
+        );
+        if let Some(target) = link
+            .ok()
+            .and_then(|v| verified_post(string(&v, "link"), sid, username))
+        {
+            post["target"] = json!(target);
+        }
+    }
+    Some(post)
 }
 
 fn user_sender(v: &Value) -> Option<i64> {
@@ -700,6 +817,87 @@ pub async fn telegram(app: tauri::AppHandle, op: String, args: Value) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn post_links_require_the_matching_channel_and_a_canonical_post_id() {
+        for link in ["https://t.me/c/56/99", "https://t.me/Test_Channel/99"] {
+            assert_eq!(
+                verified_post(link, 56, "test_channel").as_deref(),
+                Some("post:56:99")
+            );
+        }
+        for link in [
+            "https://t.me/c/55/99",
+            "https://t.me/c/56/0",
+            "https://t.me/c/56/099",
+            "https://t.me/test_channel/99?arg",
+            "https://t.me/test_channel/2147483648",
+            "https://other.invalid/test_channel/99",
+            "https://t.me/other/99",
+            "https://t.me/c/56/9/9",
+        ] {
+            assert_eq!(verified_post(link, 56, "test_channel"), None);
+        }
+    }
+
+    #[test]
+    fn preview_accepts_only_an_inline_permitted_photo_or_video_thumbnail() {
+        let jpeg = crate::web_members::SAMPLE_JPEG;
+        let mut chat = json!({"id":-111, "type":{"is_channel":true}, "last_message":{
+            "id":448822, "chat_id":-111, "is_channel_post":true, "date":1724688000
+        }});
+        for (kind, key) in [("messagePhoto", "photo"), ("messageVideo", "video")] {
+            chat["last_message"]["content"] =
+                json!({"@type": kind, key:{"minithumbnail":{"data":jpeg}}});
+            let allow = |request: Value| {
+                assert_eq!(request["@type"], "getMessageProperties");
+                Ok(json!({"can_be_saved":true}))
+            };
+            let post = channel_post(&chat, 56, "", allow).unwrap();
+            assert_eq!(post["thumbnail"], format!("data:image/jpeg;base64,{jpeg}"));
+            assert_eq!(post["text"], "");
+            assert!(channel_post(&chat, 56, "", |_| Ok(json!({"can_be_saved":false}))).is_none());
+            chat["last_message"]["content"]["has_spoiler"] = json!(true);
+            assert!(channel_post(&chat, 56, "", allow).is_none());
+            chat["last_message"]["content"]["has_spoiler"] = json!(false);
+            chat["last_message"]["content"][key]["minithumbnail"]["data"] =
+                json!("https://example.invalid/photo.jpg");
+            assert!(channel_post(&chat, 56, "", allow).is_none());
+        }
+    }
+
+    #[test]
+    fn preview_needs_a_permitted_channel_post_and_never_requests_history() {
+        let mut chat = json!({"id":-111, "type":{"is_channel":true}, "last_message":{
+            "id":448822, "chat_id":-111, "is_channel_post":true, "date":1724688000,
+            "content":{"caption":{"text":"Я".repeat(456)}}, "forward_info":{}
+        }});
+        let post = channel_post(&chat, 56, "", |req| {
+            assert_eq!(req["chat_id"], -111);
+            assert_eq!(req["message_id"], 448822);
+            match string(&req, "@type") {
+                "getMessageProperties" => Ok(json!({"can_be_saved":true,"can_get_link":true})),
+                "getMessageLink" => Ok(json!({"link":"https://t.me/c/56/99"})),
+                _ => panic!("unexpected request"),
+            }
+        })
+        .unwrap();
+        assert_eq!(post["target"], "post:56:99");
+        assert_eq!(post["forwarded"], true);
+        assert_eq!(post["text"], "Я".repeat(360));
+        assert!(channel_post(&chat, 56, "", |_| Ok(json!({"can_be_saved":false}))).is_none());
+        assert!(channel_post(&chat, 56, "", |_| Err("no permission".into())).is_none());
+        let post = channel_post(&chat, 56, "", |_| Ok(json!({"can_be_saved":true}))).unwrap();
+        assert!(post.get("target").is_none());
+        chat["type"]["is_channel"] = json!(false);
+        assert!(channel_post(&chat, 56, "", |_| panic!()).is_none());
+        chat["type"]["is_channel"] = json!(true);
+        chat["last_message"]["chat_id"] = json!(-112);
+        assert!(channel_post(&chat, 56, "", |_| panic!()).is_none());
+        chat["last_message"]["chat_id"] = json!(-111);
+        chat["has_protected_content"] = json!(true);
+        assert!(channel_post(&chat, 56, "", |_| panic!()).is_none());
+    }
+
     #[test]
     fn reset_rejects_ready_and_allows_incomplete_login() {
         let mut state = State::default();

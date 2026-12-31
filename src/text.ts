@@ -1,0 +1,39 @@
+export const normalize = (s: string) => s.toLowerCase().replace(/ё/g, 'е').trim().replace(/\s+/g, ' ')
+
+const exact = (parts: string[]) => new RegExp('^(?:' + parts.join('|') + ')$', 'iu')
+
+export const title = exact([
+  'CTO|CEO|CFO|CMO|COO|CPO|CIO|CISO|CDO|HRBP|HR BP|HRD?|PR|PO|PM|QA|co-?founder|founder',
+  'head of (?:product design|product|design|growth|marketing|sales|engineering)',
+  '(?:senior |lead |junior )?(?:(?:IT|product|project|engineering|growth|marketing|sales|ux|ui|ui/ux|frontend|backend|fullstack|software|data|devops|web|ios|android|design|tech|team) )?(?:designer|manager|developer|engineer|scientist|analyst|lead|recruiter|researcher|owner)',
+  'talent acquisition(?: manager)?|технический директор|генеральный директор',
+  'директор по маркетингу|основатель|сооснователь',
+  '(?:старший |ведущий )?(?:продуктовый |UX[ /]UI |UI[ /]UX )?дизайнер',
+  '(?:frontend|backend|ios|android|web|java|python)[ -]разработчик|разработчик|инженер',
+  'продуктовый аналитик|аналитик|менеджер продукта|руководитель продукта|предприниматель',
+  'продакт(?:-менеджер)?|рекрутер|тимлид|техлид|проджект|дизайн-лид|лид дизайна',
+  'руководитель дизайна',
+])
+
+// Only these words, recognized job titles and public organization names
+// may appear in a remote fragment. Keep denials, chronology and qualifiers.
+export const workContext = exact([
+  'я|мы|в|на|с|от|к|из|о|у|про|до|по|за|после|почти|мои|мой|моя|моей|нас|своей|наш[аиу]?',
+  'нашей|это|уже|больше|там|тут|и|но|а|ни|никогда|не|теперь|сейчас|ныне|команд[аыеу]|командой',
+  'коллеги|только|работаю|работать|компании|компания|переш[её]л|перешла|перехожу|работа',
+  'должность|продукт[аеы]?|новый|приложени[ея]|проект[аеы]?|сервис[аеы]?|релиз[аеы]?',
+  'интерфейс[аые]?|платеж[аи]|разработка|маркетинг|дизайн|сотрудник|i|am|at|as|from|work',
+  'working|for|company|no|longer|our|my|we|team|launched|built|product|now|currently|used|to',
+  'is|the|of|on|in|a|спустя|год[ау]?|лет|месяц[ае]?|сегодня|вчера|прежде|внутри|задач[иа]',
+  'аналитик[ау]|разработк[уе]|отдел[ае]?|последн[ийя]+|плат[её]ж[иай]|карты|перевод[ыа]?',
+  'банк[ае]?|кредит[ыа]?|мобильн[а-я]+|помогаю|вместе|как|вместо|продуктов[а-я]+|нашими',
+  'выпуск|запуск|pay|payments|since|until|20[012]\\d',
+  'ex|former(?:ly)?|previously|left|quit|looking|hiring|job|vacanc(?:y|ies)|internships?',
+  'customer|client|contractor|consultant|agency|partner|repost|forwarded|not|never',
+  'бывш(?:ий|ая|его|ей)|экс|уш[её]л|ушл[аи]|уволил[аи]?с[ья]|покинул[аи]?|был[аи]?',
+  'работал[аи]?|раньше|ранее|уход|ищу|ищем|нужен|нужна|требуется|ваканси[яию]|нанима(?:ю|ем)',
+  'найм[ае]?|клиент[аыу]?|подряд(?:чик[аи]?|а|у)?|аутсорс(?:инг)?|агентств[оае]|консультант',
+  'партн[её]р[аы]?|для|репост|переслано|реклам[аые]|фриланс(?:ер)?|собеседование|совместно',
+  'мечтаю|хочу|работаем|делаю|делаем|разрабатыва(?:ю|ем)|запустил[аи]?|выпустил[аи]?',
+  'развива(?:ю|ем)|отвечаю|проектиру(?:ю|ем)|внедрил[аи]?|руковожу|созда[её]м|создаю',
+])

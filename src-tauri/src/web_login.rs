@@ -43,14 +43,33 @@ pub async fn telegram_web_person(
     open(app, session, Some(id))
 }
 
-fn open(app: AppHandle, session: State<'_, Session>, person: Option<String>) -> Reply<()> {
+fn group_peer(id: &str) -> bool {
+    id.strip_prefix('-')
+        .is_some_and(crate::web_members::numeric_id)
+}
+
+// Use the original Web K peer ID even for a private group. No invite links,
+// public usernames, or guesses based on a conference name.
+#[tauri::command]
+pub async fn telegram_web_group(
+    app: AppHandle,
+    session: State<'_, Session>,
+    id: String,
+) -> Reply<()> {
+    if !group_peer(&id) {
+        return Err("Не удалось открыть общий чат.".into());
+    }
+    open(app, session, Some(id))
+}
+
+fn open(app: AppHandle, session: State<'_, Session>, peer: Option<String>) -> Reply<()> {
     drop(session.guard()?);
     let mut url = Url::parse(ADDRESS).map_err(|_| UNAVAILABLE)?;
-    url.set_fragment(person.as_deref());
+    url.set_fragment(peer.as_deref());
     // Window creation can wait for the UI thread on Windows. Never hold the
     // session mutex during a window operation.
     let window = if let Some(existing) = app.get_webview_window(LABEL) {
-        if person.is_some() {
+        if peer.is_some() {
             crate::web_members::reset(&app);
             existing.navigate(url).map_err(|_| UNAVAILABLE)?;
         }
@@ -95,6 +114,22 @@ fn open(app: AppHandle, session: State<'_, Session>, person: Option<String>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn groups_accept_only_a_negative_peer_id() {
+        assert!(group_peer("-12345678"));
+        for id in [
+            "1234",
+            "-0",
+            "-01",
+            "--1",
+            "-2?x",
+            "-4/4",
+            "-4503599627370496",
+            "https://t.me/abc",
+        ] {
+            assert!(!group_peer(id));
+        }
+    }
     #[test]
     fn only_the_official_telegram_web_client_can_navigate() {
         for s in [

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { collectPhotos, sourceChats, isPhoto } from './photos'
 import { addMany, empty, jsonRows } from './model'
-import { validateTransfer } from './transfer'
+import { portable, validateTransfer } from './transfer'
 
 const jpg = 'data:image/jpeg;base64,/9j/AAAA'
 const person = { ...empty(), tgId: '512', name: 'Пользователь', company: 'Вручную',
@@ -21,7 +21,8 @@ describe('Local photos', () => {
   it('keeps photos out of cards, portable files and JSON, protecting existing edits', () => {
     const other = { ...empty(), tgId:'514', name:'Другой', source:'Telegram Web', avatar:jpg }
     const next = addMany(db, [{ ...person, telegram:'@test_user', avatar:jpg, company:'Другое', conferences:['Новый чат'] }, other])
-    expect(validateTransfer({version:1,contacts:next.contacts})).toHaveLength(2)
+    expect(validateTransfer({version:1,contacts:next.contacts.map(portable)})).toHaveLength(2)
+    expect(JSON.stringify(next.contacts.map(portable))).not.toContain('base64')
     expect(next.contacts[0]).toMatchObject({ telegram:'', company:'Вручную', conferences:['Конференция','Новый чат'] })
     expect(JSON.stringify(jsonRows(next.contacts,{}))).not.toContain('base64')
     expect(next.contacts[1]).not.toHaveProperty('avatar')

@@ -105,6 +105,9 @@
 }
 .directory-header { padding-top: 20px; padding-bottom: 17px; }
 .directory-header h1 {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   margin-right: auto;
   font-size: clamp(22px, 6.7cqi, 27px);
   letter-spacing: -.042em;

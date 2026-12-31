@@ -85,6 +85,25 @@ try {
   })
   assert.deepEqual(await page.evaluate(() => window.touched), ['members'])
 
+  await profile({
+    count: '5 members',
+    rows: [
+      row(1, 'Visible', '<span class="username">@own_name</span><span class="user-bio">Дизайнер. Мой канал — @demo</span>'),
+      row(2, 'Status', 'CEO в Example'),
+      row(3, 'Hidden', '<span class="bio" hidden>private</span>'),
+      row(4, 'Wrong peer', '<span class="bio" data-peer-id="2">other</span>'),
+      row(5, 'Bio mention', '<span class="bio"><span class="username">@other</span></span>'),
+    ].join(''),
+  })
+  assert.deepEqual((await read()).members, [
+    { id: '1', name: 'Visible', username: 'own_name', bio: 'Дизайнер. Мой канал — @demo' },
+    { id: '2', name: 'Status' },
+    { id: '3', name: 'Hidden' },
+    { id: '4', name: 'Wrong peer' },
+    { id: '5', name: 'Bio mention', bio: '@other' },
+  ])
+  assert.deepEqual(await page.evaluate(() => window.touched), ['members'])
+
   // Only fully rendered photos from this row's own avatar. Web K often
   // renders a story ring first, followed by a low-resolution preview.
   await profile({

@@ -19,6 +19,7 @@ import {
   Eye,
 } from 'lucide-react'
 import {
+  accepted,
   addMany,
   clock,
   empty,
@@ -38,7 +39,7 @@ import { Telegram } from './Telegram'
 import { Directory, useDirectory } from './Directory'
 import { Chats } from './Chats'
 import { Option, PasswordForm, Editor, ProfilePane, FilterForm, filterText } from './parts'
-import { validateTransfer } from './transfer'
+import { portable, validateTransfer } from './transfer'
 import { Updates, useUpdates, type UpdatesInfo } from './Updates'
 import { Resizable, EmptyState } from '#contact-list'
 import { Navigation, Pane } from './Workspace'
@@ -46,12 +47,15 @@ import { Illustration } from './Illustration'
 import { CompanyLogos, type LogoChange } from './CompanyLogo'
 import { companyKey, companyLogoKey } from './companies'
 import { analyzeContact, indexContacts, matchesIndexed } from './insights'
-import { Analysis, report } from './Analysis'
+import { Analysis, Preferences, report } from './Analysis'
 import { WebImport } from './WebImport'
 import { LocalPhotos } from './parts'
 import { collectPhotos } from './photos'
 import { ArchiveList } from './Archive'
-import { analyzeAll, collections, moveCard, pruneReviews, status, type ReviewCounts } from './review'
+import { begin, processRun, remaining } from './batches'
+import { labels, summarizeRun, type Scope } from './summary'
+import type { Effort } from './batchTypes'
+import { collections, moveCard, pruneReviews, status } from './review'
 import { CodexChat, type Conversation } from './CodexChat'
 
 const titles = {
@@ -99,8 +103,18 @@ export function Desk(props: {
   const data = demo ? sample : db
   const { active, archived } = useMemo(() => collections(data), [data.contacts, data.reviews])
   const index = useMemo(() => indexContacts(active), [active])
-  const [dialogue, setDialogue] = useState<Conversation>([])
-  const [summary, setSummary] = useState<ReviewCounts>()
+  const [dialogue, setDialogue] = useState<Conversation>(() => db.goal ? [db.goal] : [])
+  const [effort, changeEffort] = useState<Effort>('auto')
+  const [instruction, setInstruction] = useState('')
+  const [running, setRunning] = useState(false)
+  const [problem, setProblem] = useState('')
+  const controller = useRef<AbortController | null>(null)
+  const latest = useRef(db)
+  const summary = useMemo(() => summarizeRun(data), [data])
+  const [scope, setScope] = useState<Scope>()
+  const subset = scope && summary ? summary.groups[scope] : active
+  const visibleIndex = useMemo(() => subset === active ? index :
+    subset === summary?.groups.all ? summary.index : indexContacts(subset), [subset, active, index, summary])
   const backTo = useRef<'assistant' | 'archive' | undefined>(undefined)
   const counts = useMemo(() => report(index), [index])
   const [pictures, setPictures] = useState<{target?: string}>()
@@ -109,7 +123,7 @@ export function Desk(props: {
   const search = (c: Contact, f: Filters) => matchesIndexed(c, f, index.byId.get(c.id)!)
   const [tab, go] = useState<'contacts' | 'tg'>('contacts'),
     [ready, online] = useState(false)
-  const [page, open] = useState<Page>(),
+  const [page, open] = useState<Page | undefined>(() => native && remaining(db.analysis) ? 'analysis' : undefined),
     [pending, view] = useState<Contact>(empty),
     [warn, warning] = useState('')
   const [batch, prepare] = useState<Contact[]>([]),
@@ -122,18 +136,20 @@ export function Desk(props: {
     [busy, wait] = useState(false)
   const [request, ask] = useState<Request>(),
     [changes, compare] = useState<Contact>()
-  const directory = useDirectory(active, filters, index)
+  const directory = useDirectory(subset, filters, visibleIndex)
   const fromSettings = useRef(false)
   const current = !page && tab === 'contacts' ? directory.focused ?? pending
     : data.contacts.find(c => c.id === pending.id) ?? pending
   const opening = useRef(0),
     working = useRef(false)
-  const save = async (next: Data, backup = false) => {
+  const save = async (next: Data, backup = false, checkpoint = false) => {
     if (demo) {
       simulateWrite(next)
       return
     }
-    validateTransfer({ version: 1, contacts: next.contacts })
+    if (!checkpoint && latest.current !== db)
+      throw new Error('Картотека обновилась. Повторите действие.')
+    validateTransfer({ version: 1, contacts: next.contacts.map(portable) })
     if (next.reviews && next.contacts !== data.contacts) next = pruneReviews(next)
     if (next.avatars && next.contacts !== data.contacts)
       next = { ...next, avatars: collectPhotos(next).avatars }
@@ -152,6 +168,7 @@ export function Desk(props: {
     if (ownsLock) { working.current = true; wait(true) }
     try {
       await invoke('store_save', { data: next, backup })
+      latest.current = next
       write(next)
     } finally {
       if (ownsLock) { working.current = false; wait(false) }
@@ -255,6 +272,7 @@ export function Desk(props: {
       notify('Подключение доступно в приложении Contact.')
       return
     }
+    setScope(undefined)
     if (t === 'tg') simulate(false)
     setPictures(undefined)
     go(t)
@@ -262,6 +280,8 @@ export function Desk(props: {
     open(undefined)
   }
   const toggleDemo = (value: boolean) => {
+    pauseAnalysis()
+    setScope(undefined)
     setPictures(undefined)
     directory.select(undefined)
     directory.sort('original')
@@ -283,17 +303,94 @@ export function Desk(props: {
       notify(reason ? 'Контакт в архиве' : 'Контакт возвращён в картотеку')
     })
   }
-  function runAnalysis() {
+  function pauseAnalysis() {
+    if (!controller.current) return
+    controller.current.abort()
+    controller.current = null
+    setRunning(false)
+    void invoke('codex_cancel', {kind:'analyze'}).catch(() => {})
+  }
+  useEffect(() => () => { controller.current?.abort() }, [])
+  async function resumeAnalysis() {
+    if (controller.current || !remaining(latest.current.analysis) || demo) return
+    const handle = new AbortController()
+    controller.current = handle
+    setProblem('')
+    setRunning(true)
+    try {
+      await processRun({
+        signal: handle.signal,
+        read: () => latest.current,
+        request: (batch, effort) => invoke('codex_analyze', { batch, effort }),
+        commit: async apply => {
+          // A manual save or lock takes priority over an arriving model response.
+          while (working.current && !handle.signal.aborted)
+            await new Promise(resolve => setTimeout(resolve, 50))
+          if (handle.signal.aborted) return
+          const next = apply(latest.current)
+          if (next !== latest.current) await save(next, false, true)
+        },
+      })
+    } catch (e) {
+      if (!handle.signal.aborted) setProblem(reason(e))
+    } finally {
+      if (handle === controller.current) { controller.current = null; setRunning(false) }
+    }
+  }
+  function finishLocal() {
+    if (!data.analysis || controller.current) return
+    const analysis = { ...data.analysis, instruction: undefined, items: data.analysis.items.map(item =>
+      item.state === 'waiting' ? {id:item.id,state:'local' as const} : item) }
+    void task(() => save({...data, analysis}), () => setProblem(''))
+  }
+  function selectScope(value?: Scope, f: Filters = {}) {
+    setScope(value)
+    filter(f)
+    directory.select(undefined)
+  }
+  function runAnalysis(cloud: boolean, incoming?: Contact[], notices: string[] = []) {
+    if (working.current || demo) return
+    if (remaining(data.analysis)) {
+      navigate('analysis')
+      notify('Сначала завершите текущий разбор.')
+      return
+    }
+    const cards = (incoming ?? active).filter(c => !data.deleted[keyFor(c)] && !data.reviews?.[keyFor(c)]?.archived)
+    if (!cards.length) { notify('Нет новых или доступных контактов'); return }
     notify('')
+    setProblem('')
     open('processing')
+    let queued = false
     void task(async () => {
-      await new Promise(resolve => setTimeout(resolve, 40))
-      const { next, counts } = analyzeAll(data)
+      const db = incoming ? addMany(data, cards.map(c => ({...c, exportable: false}))) : data
+      if (incoming) {
+        const photos = collectPhotos(db, cards.map(c => ({id:c.tgId, avatar:c.avatar})))
+        if (photos.changed) db.avatars = photos.avatars
+        if (photos.skipped) notices = [...notices, 'Пропущено фотографий ' + photos.skipped]
+      }
+      const groups = new Set(cards.flatMap(c => c.conferences))
+      const title = incoming ? groups.size === 1 ? [...groups][0] : 'Чатов ' + groups.size : undefined
+      const next = await begin(db, new Set(cards.map(keyFor)), { cloud, effort, instruction, title, notices })
+      queued = !!remaining(next.analysis)
       await save(next)
-      setSummary(counts)
     }, () => {
+      setPictures(undefined)
+      go('contacts')
+      prepare([])
+      selectScope('all')
       open('analysis')
+      if (queued) void resumeAnalysis()
     })
+  }
+  function analyzeSelection(cards: Contact[], cloud: boolean, notices?: string[]) {
+    runAnalysis(cloud, cards, notices)
+  }
+  function decide(field: 'company' | 'role', value: string) {
+    const confirmed = { ...current, [field]: value, updatedAt:clock(),
+      manual: [...new Set([...current.manual, field])] }
+    void task(() => save({...data, contacts: data.contacts.map(c=>c.id === current.id ? confirmed : c)}),
+      () => { view(confirmed); notify((field === 'company' ? 'Компания' : 'Должность') +
+        (value ? ' подтверждена' : ' отклонена')) })
   }
   async function edit(c: Contact, logo?: LogoChange) {
     const contacts = data.contacts.some((x) => x.id === c.id)
@@ -308,7 +405,8 @@ export function Desk(props: {
     }
     await save(next)
     if (page === 'add') {
-      filter({})
+      go('contacts')
+      selectScope()
       directory.select(c.id)
       directory.sort('original')
     }
@@ -324,6 +422,10 @@ export function Desk(props: {
       existing++
       if (card.conferences.some((name) => !local.conferences.includes(name))) linked++
       if ((card.avatar && card.avatar !== data.avatars?.[local.tgId]) ||
+          card.chatRefs?.some(r => !local.chatRefs?.some(old => r.id === old.id && r.title === old.title)) ||
+          (card.bio && card.bio !== local.bio && !local.manual.includes('bio')) ||
+          (card.channelPosts && JSON.stringify(card.channelPosts) !== JSON.stringify(local.channelPosts)) ||
+          (card.profileState === 'checked' && local.profileState !== 'checked') ||
           (card.source === 'Telegram Web' && card.telegram && !local.telegram && !local.manual.includes('telegram'))) refreshed++
     }
     if (existing === cards.length && !linked && !refreshed) {
@@ -390,8 +492,9 @@ export function Desk(props: {
         after.channelSource = current.channelSource
       }
       if (
-        !['name', 'telegram', 'role', 'company', 'bio', 'channel'].some(
-          (k) => current[k as keyof Contact] !== after[k as keyof Contact],
+        !['name', 'telegram', 'role', 'company', 'bio', 'channel', 'channelPosts', 'channelTitle',
+          'channelBio', 'channelState', 'profileState', 'chatRefs'].some(
+          (k) => JSON.stringify(current[k as keyof Contact]) !== JSON.stringify(after[k as keyof Contact]),
         )
       ) {
         fail('Профиль не изменился.')
@@ -410,6 +513,12 @@ export function Desk(props: {
     if (path) await save({ ...db, exportDir: path })
   }
   const next = async () => {
+    // The Rust exporter reads only the unlocked vault. Reconcile pre-0.10
+    // automatic fields before it projects the user's approved selection.
+    const ids = new Set(allowed.map(c => c.id))
+    const normalized = db.contacts.map(c => ids.has(c.id) ? accepted(c) : c)
+    if (normalized.some((c,i) => c.role !== db.contacts[i].role || c.company !== db.contacts[i].company))
+      await save({...db, contacts: normalized})
     const filename = await invoke<string>('export_json', {
       request: request?.id ?? null,
       ids: allowed.map((c) => c.id),
@@ -419,7 +528,7 @@ export function Desk(props: {
   }
   const list = () => {
     setPictures(undefined)
-    if (page === 'import') { filter({}); directory.select(undefined) }
+    if (page === 'import') { selectScope(); setProblem('') }
     go('contacts')
     close()
   }
@@ -447,6 +556,8 @@ export function Desk(props: {
   function back() {
     if (working.current) return
     if (!page && tab === 'tg') return jump('contacts')
+    if (!page && scope) { open('analysis'); return }
+    if (page === 'analysis') selectScope()
     if (page && ['edit', 'delete', 'refresh'].includes(page) && backTo.current) {
       open('profile')
       return
@@ -461,13 +572,14 @@ export function Desk(props: {
         document.querySelector('[data-slot="popover"],[role="menu"],.filter-options')) return
       const nested = !page && tab === 'tg' && document.querySelector<HTMLButtonElement>('#telegram-toolbar .chat-heading > button')
       if (nested) nested.click()
-      else if (page || tab === 'tg') back()
+      else if (page || scope || tab === 'tg') back()
     }
     window.addEventListener('keydown', escape)
     return () => window.removeEventListener('keydown', escape)
   })
 
   return (
+    <Preferences.Provider value={{effort, changeEffort, instruction, setInstruction}}>
     <LocalPhotos.Provider value={data.avatars ?? {}}>
     <CompanyLogos.Provider value={data.companyLogos ?? {}}>
       <main className="shell">
@@ -478,14 +590,16 @@ export function Desk(props: {
             if (working.current) return
             fromSettings.current = false
             if (next === 'contacts' || next === 'tg') {
-              if (next !== tab || page) jump(next)
+              if (next !== tab || page || scope) jump(next)
               return
             }
-            if (next === 'analysis' && page !== 'analysis') setSummary(undefined)
+            if (next !== 'analysis' && scope) selectScope()
+            if (next === 'analysis' && summary && !scope && !remaining(summary.run)) selectScope('all')
             navigate(next)
           }}
           lock={hasPass && !demo ? () => {
             if (working.current) return
+            pauseAnalysis()
             navigate()
             void task(async () => {
               if (ready) await tg('close')
@@ -504,9 +618,11 @@ export function Desk(props: {
               </div>}
               <Directory
                 directory={directory}
-                index={index}
-                status={c => status(c, index.byId.get(c.id)!, data.reviews?.[keyFor(c)])}
-                fetchPhotos={!demo && totalTg && !photoCount ? () => startPhotos() : undefined}
+                index={visibleIndex}
+                scope={scope && (scope === 'all' ? 'Контакты' : labels[scope])}
+                resetScope={() => { selectScope(); navigate() }}
+                status={c => status(c, visibleIndex.byId.get(c.id)!, data.reviews?.[keyFor(c)])}
+                fetchPhotos={!demo && !scope && totalTg && !photoCount ? () => startPhotos() : undefined}
                 filters={filters}
                 setFilters={f => {
                   if (working.current) return
@@ -521,7 +637,11 @@ export function Desk(props: {
                   directory.select(c.id)
                 }}
                 filter={() => navigate(page === 'filters' ? undefined : 'filters')}
-                add={() => { navigate('add'); view(empty()) }}
+                add={() => {
+                  if (!native) { navigate('add'); view(empty()); return }
+                  if (remaining(data.analysis)) { navigate('analysis'); notify('Сначала завершите текущий разбор.'); return }
+                  jump('tg')
+                }}
                 inDemo={demo}
                 exportRows={cards => { navigate('json'); prepare(cards) }}
               />
@@ -543,21 +663,22 @@ export function Desk(props: {
                           notify('Обновлено фото ' + count)
                         }
                       }}
-                      add={() => open('add')} direct={list} save={saveSelection}
+                      add={() => { view({...empty(), exportable:false}); open('add') }} direct={list} save={saveSelection}
                     />
                   ) : ready ? (
                     <Chats
-                      contacts={db.contacts}
+                      contacts={db.contacts} deleted={db.deleted} analyze={analyzeSelection}
+                      add={() => { view({...empty(), exportable:false}); open('add') }}
                       open={(p, g) => void fromChat(p, g)}
                       save={saveSelection}
                       logout={() => open('logout')}
                     />
                   ) : (
                     <Telegram
-                      contacts={db.contacts}
+                      contacts={db.contacts} deleted={db.deleted} analyze={analyzeSelection}
                       save={saveSelection}
                       add={() => {
-                        view({ ...empty(), source: 'Telegram Web', exportable: false })
+                        view({...empty(), exportable:false})
                         open('add')
                       }}
                       configured={configured}
@@ -590,18 +711,23 @@ export function Desk(props: {
               )}
               {screen && (
                 <Pane key={screen === 'profile' ? current.id : screen} name={screen}
-                  title={titles[screen]} back={page ? back : undefined}>
+                  title={screen === 'analysis' && summary ? 'Сводка' : !page && scope ? 'Сводка' : titles[screen]}
+                  back={page || scope ? back : undefined}>
                   {page === 'processing' && !msg && <p className="muted" role="status">Проверяем сохранённые карточки…</p>}
                   {page === 'assistant' && <CodexChat contacts={active} index={index} history={dialogue}
+                    goal={data.goal} pin={goal => void task(() => save({...data, goal}),
+                      () => notify(goal ? 'Цель закреплена' : 'Цель откреплена'))}
                     change={setDialogue} select={c => localContact(c, 'assistant')} />}
                   {page === 'archive' && <ArchiveList cards={archived} reviews={data.reviews || {}}
                     select={c => localContact(c, 'archive')} restore={c => move(c)} busy={busy} />}
                   {page === 'loading' && <p className="muted">Получаем сведения профиля…</p>}
                   {page === 'analysis' && <Analysis run={active.length ? runAnalysis : undefined} index={index} photos={photoCount} total={totalTg}
-                    summary={summary} archive={() => open('archive')} missing={active.filter(profileMissing).length}
+                    summary={summary} scope={scope} select={selectScope} missing={active.filter(profileMissing).length}
+                    running={running} problem={problem} pause={pauseAnalysis} cancel={finishLocal}
+                    resume={() => void resumeAnalysis()}
                     assistant={() => open('assistant')}
                     refresh={!demo && totalTg ? () => startPhotos() : undefined}
-                    choose={f => { filter(f); close() }} />}
+                    choose={f => { if (summary) selectScope('all', f); else { filter(f); close() } }} />}
                   {screen === 'profile' && (
                     <ProfilePane
                       c={current}
@@ -610,12 +736,10 @@ export function Desk(props: {
                       insight={saved && !demo ? index.byId.get(current.id) ?? analyzeContact(current) : undefined}
                       review={data.reviews?.[keyFor(current)]}
                       move={saved && !demo ? reason => move(current, reason) : undefined}
-                      confirmCompany={name => {
-                        const confirmed = { ...current, company: name, updatedAt:clock(),
-                          manual: [...new Set([...current.manual, 'company'])] }
-                        void task(() => save({...data, contacts: data.contacts.map(c=>c.id === current.id ? confirmed : c)}),
-                          () => { view(confirmed); notify('Компания подтверждена') })
-                      }}
+                      confirmCompany={name => decide('company', name)}
+                      rejectCompany={() => decide('company', '')}
+                      confirmRole={name => decide('role', name)}
+                      rejectRole={() => decide('role', '')}
                       warning={warn}
                       edit={() => { opening.current++; view(current); open('edit') }}
                       remove={() => { opening.current++; view(current); open('delete') }}
@@ -636,11 +760,11 @@ export function Desk(props: {
                   {page === 'filters' && (
                     <FilterForm
                       start={filters}
-                      contacts={active.map(c => {
-                        const insight = index.byId.get(c.id)!
+                      contacts={subset.map(c => {
+                        const insight = visibleIndex.byId.get(c.id)!
                         return {...c, company: insight.company, role: insight.role}
                       })}
-                      count={(f) => active.filter((c) => search(c, f)).length}
+                      count={(f) => subset.filter(c => matchesIndexed(c, f, visibleIndex.byId.get(c.id)!)).length}
                       apply={(f) => {
                         filter({ ...f, query: filters.query })
                         close()
@@ -806,7 +930,7 @@ export function Desk(props: {
                         <Option
                           icon={<FileDown />}
                           title="Импортировать файл"
-                          click={() => open('import')}
+                          click={() => { pauseAnalysis(); open('import') }}
                         />
                         <Option
                           icon={<Plug />}
@@ -992,5 +1116,6 @@ export function Desk(props: {
       </main>
     </CompanyLogos.Provider>
     </LocalPhotos.Provider>
+    </Preferences.Provider>
   )
 }

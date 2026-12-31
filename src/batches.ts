@@ -1,0 +1,179 @@
+import { acceptRow, makeBatch } from './evidence'
+import { clock, keyFor, type Contact, type Data } from './model'
+import { analyzeAll } from './review'
+import type { Batch, Effort, Row, Run, RunItem } from './batchTypes'
+
+export const batchSize = 500
+const versions = { rules: 1, dictionary: 1, decision: 1 }
+type Options = { cloud: boolean; effort: Effort; instruction?: string; title?: string; notices?: string[] }
+
+const eligible = (data: Data, c: Contact) =>
+  !data.deleted[keyFor(c)] && !data.reviews?.[keyFor(c)]?.archived
+
+// Identity, archive flags and review history never go to the provider. The
+// digest is only a local cache key. Re-ordering JSON keys on disk is harmless.
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical)
+  if (value && typeof value === 'object')
+    return Object.fromEntries(Object.entries(value).sort(([a],[b]) => a < b ? -1 : a === b ? 0 : 1)
+      .map(([k,v]) => [k, canonical(v)]))
+  return value
+}
+async function revision(c: Contact, run: Run) {
+  const { avatar: _, conferences: _groups, chatRefs: _refs, exportable: _export, updatedAt: _updated,
+    channelPosts, ...values } = c
+  const facts = { ...values, channelPosts: channelPosts?.map(({text, date, forwarded, authored, target}) =>
+    ({text, date, forwarded, authored, target})) }
+  const bytes = new TextEncoder().encode(JSON.stringify(canonical([versions, run.effort, run.instruction, facts])))
+  try {
+    const hash = await crypto.subtle.digest('SHA-256', bytes)
+    return Array.from(new Uint8Array(hash), x => x.toString(16).padStart(2, '0')).join('')
+  } finally { bytes.fill(0) }
+}
+
+export function remaining(run?: Run) {
+  return run?.items.filter(item => item.state === 'waiting').length ?? 0
+}
+
+export async function begin(data: Data, keys: Set<string>, options: Options): Promise<Data> {
+  const selected = data.contacts.filter(c => keys.has(keyFor(c)) && eligible(data, c))
+  if (!selected.length) throw new Error('В выборке нет доступных контактов.')
+  const { next } = analyzeAll({ ...data, contacts: selected })
+  const run: Run = {
+    id: crypto.randomUUID(), created: clock(), title: options.title || 'Вся картотека',
+    notices: options.notices ?? [], effort: options.effort, versions, items: [], calls: 0,
+    instruction: options.cloud ? options.instruction?.trim() || undefined : undefined,
+  }
+  const byId = new Map(next.contacts.map(c => [c.id, c]))
+  for (let offset = 0; offset < next.contacts.length; offset += batchSize) {
+    const cards = next.contacts.slice(offset, offset + batchSize)
+    const available = new Set(makeBatch(cards).people.filter(p => p.fragments.length).map(p => p.id))
+    const part = await Promise.all(cards.map(async (c, i): Promise<RunItem> => {
+      const review = next.reviews[keyFor(c)]
+      const id = c.id
+      if (!available.has(i + 1) || review?.archived)
+        return { id, state: c.company || c.role || c.channel ? 'local' : 'empty' }
+      if (!options.cloud) return { id, state: 'local' }
+      const rev = await revision(c, run)
+      if (review?.codexRevision === rev) return { id, state: 'codex', reused: true }
+      return { id, state: 'waiting', rev }
+    }))
+    run.items.push(...part)
+  }
+  return { ...next, contacts: data.contacts.map(c => byId.get(c.id) ?? c), analysis: run }
+}
+
+type Runner = {
+  read: () => Data
+  commit: (apply: (current: Data) => Data) => Promise<void>
+  request: (batch: Batch, effort: Effort) => Promise<{rows: Row[]; tokens?: number}>
+  signal: AbortSignal
+}
+const malformed = 'Часть ответов не прошла проверку. Продолжите, чтобы повторить только их.'
+function checkedRows(cards: Contact[], batch: Batch, rows: Row[]) {
+  const answers = new Map<number, Contact>()
+  const seen = new Set<number>()
+  const expected = new Set(batch.people.map(p => p.id))
+  for (const row of rows) {
+    if (!Array.isArray(row) || !expected.has(row[0])) continue
+    const id = row[0]
+    if (seen.has(id)) { answers.delete(id); continue }
+    seen.add(id)
+    if (row.length !== 6 || !row.slice(0, 4).every(Number.isSafeInteger) ||
+        ![row[4],row[5]].every(refs => Array.isArray(refs) && refs.every(Number.isSafeInteger))) continue
+    const next = acceptRow(cards[id - 1], batch, row)
+    if (next) answers.set(id, next)
+  }
+  return answers
+}
+
+// Queue ownership belongs to one unlocked window. Nothing restarts a transfer
+// without a fresh gesture. Only a completed part causes a vault rewrite.
+export async function processRun({ read, commit, signal, request }: Runner) {
+  const activeRun = read().analysis
+  if (!activeRun) return
+  const start: Run = activeRun
+  const valid = () => !signal.aborted && read().analysis?.id === start.id
+  let calls = start.calls
+  let tokens = start.tokens ?? 0
+  async function part(targets: RunItem[], retries = 0): Promise<void> {
+    if (!valid() || !targets.length) return
+    const data = read()
+    const live = new Map(data.contacts.map(c => [c.id, c]))
+    const stale = new Set<string>()
+    const candidates = await Promise.all(targets.map(async item => {
+      const c = live.get(item.id)
+      if (c && eligible(data, c) && item.rev === await revision(c, start)) return c
+      stale.add(item.id)
+    }))
+    if (!valid()) return
+    // A user edit could have completed while the digests were being computed.
+    if (data !== read()) return part(targets, retries)
+    const cards = candidates.filter((c): c is Contact => !!c)
+    const batch = makeBatch(cards)
+    if (start.instruction) batch.instruction = start.instruction
+    const updates = new Map<string, { before: Contact; after: Contact; hash: string }>()
+    async function checkpoint() {
+      if (!valid()) return
+      await commit(current => {
+        if (!valid() || current.analysis?.id !== start.id) return current
+        const reviews = { ...current.reviews }
+        const accepted = new Set<string>()
+        const currentCards = current.contacts.map(c => {
+          const result = updates.get(c.id)
+          if (!result || c !== result.before || !eligible(current, c)) return c
+          accepted.add(c.id)
+          const key = keyFor(c)
+          reviews[key] = { ...reviews[key], analyzedAt: clock(), codexRevision: result.hash }
+          return result.after
+        })
+        const items = current.analysis.items.map((item): RunItem => {
+          if (accepted.has(item.id)) return {id:item.id,state:'codex'}
+          if (stale.has(item.id) || updates.has(item.id)) return {id:item.id,state:'changed'}
+          return item
+        })
+        return { ...current, reviews, contacts: currentCards, analysis: { ...current.analysis, items, calls, tokens } }
+      })
+    }
+    const split = async () => {
+      if (targets.length < 2) throw new Error('Одна карточка не помещается в запрос. Проверьте её описание.')
+      const half = Math.ceil(targets.length / 2)
+      await part(targets.slice(0, half))
+      await part(targets.slice(half))
+    }
+    if (!cards.length) return checkpoint()
+    if (batch.people.length !== cards.length) throw new Error('Материалы изменились. Начните новый разбор.')
+    let output: {rows: Row[]; tokens?: number}
+    try {
+      calls++
+      output = await request(batch, start.effort)
+      if (output?.tokens && Number.isSafeInteger(output.tokens) && output.tokens > 0) tokens += output.tokens
+    } catch (error) {
+      if (!valid()) return
+      if (String(error) === 'SPLIT' && targets.length > 1) return split()
+      await checkpoint()
+      if (String(error) === 'SPLIT') throw new Error('Материалы не поместились в запрос. Проверьте описание контакта.')
+      throw error
+    }
+    if (!valid()) return
+    const parsed = checkedRows(cards, batch, Array.isArray(output?.rows) ? output.rows : [])
+    await Promise.all(Array.from(parsed, async ([id, after]) => {
+      const before = cards[id - 1]
+      updates.set(before.id, { before, after, hash: await revision(after, start) })
+    }))
+    await checkpoint()
+    if (!valid()) return
+    const missing = targets.filter(t => !updates.has(t.id) && !stale.has(t.id))
+    if (missing.length) {
+      if (retries >= 2) throw new Error(malformed)
+      if (missing.length === targets.length && targets.length > 1) {
+        const half = Math.ceil(missing.length / 2)
+        await part(missing.slice(0, half), retries + 1)
+        await part(missing.slice(half), retries + 1)
+      } else await part(missing, retries + 1)
+    }
+  }
+  for (let i = 0; valid() && i < start.items.length; i += batchSize) {
+    await part(start.items.slice(i, i + batchSize).filter(t => t.state === 'waiting'))
+  }
+}

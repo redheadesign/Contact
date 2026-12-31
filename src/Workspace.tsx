@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { Button } from './Kit'
 import { Navbar } from '#contact-list'
-import { ArrowLeft, UsersRound, Send, ScanSearch, Sparkles, Archive, Settings, Lock, ArrowDownCircle, type LucideIcon } from 'lucide-react'
+import { ArrowLeft, ChevronLeft, UsersRound, ScanSearch, Sparkles, Archive, Settings, Lock, ArrowDownCircle, type LucideIcon } from 'lucide-react'
 
 type Section = 'contacts' | 'tg' | 'analysis' | 'assistant' | 'archive' | 'settings' | 'updates'
 type Link = {
@@ -12,7 +12,6 @@ type Link = {
 }
 const main: Link[] = [
   { id: 'contacts', icon: UsersRound, title: 'Картотека', short: 'Картотека' },
-  { id: 'tg', icon: Send, title: 'Telegram', short: 'Telegram' },
   { id: 'assistant', icon: Sparkles, title: 'Спросить Codex', short: 'Codex' },
   { id: 'analysis', icon: ScanSearch, title: 'Разбор контактов', short: 'Разбор' },
   { id: 'archive', icon: Archive, title: 'Архив', short: 'Архив' },
@@ -28,7 +27,7 @@ export function Navigation({ selected, navigate, demo, update, lock, count }: {
 }) {
   const item = ({ id, icon: Icon, title, short }: Link) => (
     <Button key={id} className={'rail-item rail-' + id} variant="ghost"
-      aria-current={selected === id ? 'page' : undefined}
+      aria-current={(selected === 'tg' ? 'contacts' : selected) === id ? 'page' : undefined}
       aria-label={title} title={id === 'archive' ? title + ' (' + count + ')' : title}
       onPress={() => navigate(id)}>
       <Icon aria-hidden size={21} />
@@ -43,7 +42,7 @@ export function Navigation({ selected, navigate, demo, update, lock, count }: {
           <path d="M20 9a8 8 0 1 0 0 14" stroke="white" fill="none" style={{ strokeWidth: 3.6 }} strokeLinecap="round" />
           <circle cx="22" cy="16" r="3" fill="white" />
         </svg>
-        {(demo ? main.slice(0, 2) : main).map(item)}
+        {(demo ? main.slice(0, 1) : main).map(item)}
         <div className="rail-space" />
         {update && item({ id: 'updates', icon: ArrowDownCircle, title: 'Доступно обновление', short: 'Обновить' })}
         {lock && <Button className="rail-item rail-lock" variant="ghost" title="Заблокировать"
@@ -64,10 +63,16 @@ export function Pane({ title, name, back, children, hidden = false }: {
   return (
     <section className={'pane pane-' + name} aria-label={title} hidden={hidden}>
       {back && <header className="pane-header">
-        <Button isIconOnly variant="ghost" className="icon" aria-label="Назад" title="Назад (Esc)" onPress={back}>
-          <ArrowLeft size={20} />
-        </Button>
-        <h2>{title}</h2>
+        {name === 'profile' && title === 'Сводка'
+          ? <Button variant="ghost" className="profile-back" aria-label="Назад" onPress={back}>
+              <ChevronLeft size={15} />{title}
+            </Button>
+          : <>
+              <Button isIconOnly variant="ghost" className="icon" aria-label="Назад" title="Назад (Esc)" onPress={back}>
+                <ArrowLeft size={20} />
+              </Button>
+              <h2>{title}</h2>
+            </>}
         {name === 'tg' && <div id="telegram-toolbar" />}
       </header>}
       <div className="pane-scroll">

@@ -12,7 +12,7 @@ describe('local affiliation evidence', () => {
     ['Ирина Т‑Банк', 'Т-Банк', ''],
     ['Ирина Т-Банк Product Designer', 'Т-Банк', 'Product Designer'],
     ['Денис Альфа-Банк команда платежей', 'Альфа-Банк', ''],
-    ['Ирина | PM @Tinkoff', 'Т-Банк', 'PM'],
+    ['Ирина | PM @Tinkoff', '', 'PM'],
     ['Ирина / Альфабанк / аналитик', 'Альфа-Банк', 'аналитик'],
     ['Ирина · CTO · Yandex', 'Яндекс', 'CTO'],
     ['Ирина (VK Tech)', 'VK Tech', ''],
@@ -20,10 +20,11 @@ describe('local affiliation evidence', () => {
     ['Ирина | QA (Сбер)', 'Сбер', 'QA'],
     ['Ирина — HR в Ozon', 'Ozon', 'HR'],
     ['Ирина | Дизайнер в Сбербанке', 'Сбер', 'Дизайнер'],
-    ['Ирина | CTO at Forma', 'Forma', 'CTO'],
-  ])('reads an explicit name label from %s', (name, company, role) => {
+    ['Ирина | CTO at Forma', '', 'CTO'],
+    ['Ира | Дизайнер', '', 'Дизайнер'],
+  ])('keeps name labels out of confirmed fields for %s', (name, suggestion) => {
     const insight = analyzeContact(card({ name }))
-    expect(insight).toMatchObject({ company, role, confidence: 'medium', review: false })
+    expect(insight).toMatchObject({ company: '', role: '', suggestion, confidence: 'low', review: true })
     expect(insight.reason).toMatch(/имен/)
   })
 
@@ -93,7 +94,7 @@ describe('local affiliation evidence', () => {
   })
   it('keeps former employers out of the directory even if the old parser extracted a label', () => {
     const old = fromProfile({ id: '1', name: 'Демо', username: '', bio: 'CTO в Москве' }, 'Форум')
-    expect(old.company).toBe('Москве')
+    expect(old.company).toBe('')
     expect(analyzeContact(old).confidence).toBe('unknown')
     expect(analyzeContact(card({ company: 'ex-Яндекс' })).company).toBe('')
   })
@@ -102,11 +103,11 @@ describe('local affiliation evidence', () => {
 describe('directory recommendations', () => {
   it('ranks facets by distinct contacts and keeps unknown and review separate', () => {
     const rows = [
-      card({ name: 'Демо | Tinkoff', conferences: ['DevFest', 'devfest'] }),
-      card({ company: 'Т-Банк', role: 'PM', conferences: ['DevFest', 'Quant'] }),
-      card({ name: 'Макет — Альфа Банк', role: 'pm' }),
-      card({ name: 'Тест | Яндекс Маркет' }),
-      card({ name: 'Тест | Яндекс' }),
+      card({ bio: 'Работаю в Tinkoff', conferences: ['DevFest', 'devfest'] }),
+      card({ company: 'Т-Банк', role: 'PM', manual: ['company','role'], conferences: ['DevFest', 'Quant'] }),
+      card({ bio: 'pm в Альфа Банке' }),
+      card({ bio: 'Работаю в Яндекс Маркет' }),
+      card({ bio: 'Работаю в Яндекс' }),
       card({ conferences: ['Альфа-Банк'] }),
       card({ telegram: '@alex_tbank' }),
     ]
@@ -124,7 +125,10 @@ describe('directory recommendations', () => {
   it('applies alias searches and filters without inflating battery or changing stored fields', () => {
     const c = card({ name: 'Ирина | Т-Банк | аналитик', conferences: ['DevFest'] })
     const row = analyzeContact(c)
-    expect(matchesIndexed(c, { query: 'tinkoff аналитик', company: 'T Bank', role: 'аналитик' }, row)).toBe(true)
+    expect(matchesIndexed(c, { query: 'tinkoff аналитик', company: 'T Bank', role: 'аналитик' }, row)).toBe(false)
+    const confirmed = {...c, bio: 'аналитик в Т-Банке'}
+    expect(matchesIndexed(confirmed, { query: 'tinkoff аналитик', company: 'T Bank', role: 'аналитик' },
+      analyzeContact(confirmed))).toBe(true)
     expect(matchesIndexed(c, { query: 'тинькофф', conference: 'другое' }, row)).toBe(false)
     expect(matchesIndexed(c, { minCompleteness: 2 }, row)).toBe(false)
     expect(completeness(c)).toBe(1)
