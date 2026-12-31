@@ -24,9 +24,13 @@ const CANCELLED: &str = "Запрос отменён.";
 const LOGIN: &str = "Войдите в Codex через ChatGPT.";
 const INVALID_BATCH: &str = "Не удалось подготовить данные для анализа.";
 const INVALID_ROWS: &str = "Не удалось разобрать результат анализа Codex.";
+const INVALID_MODEL: &str = "Укажите идентификатор модели Codex.";
+const INVALID_EFFORT: &str =
+    "Эта модель не поддерживает выбранный уровень рассуждений. Выберите «Авто».";
 const SPLIT: &str = "SPLIT";
 const TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_REPLY: usize = 16 * 1024;
+const MAX_CATALOG: usize = 8 * 1024 * 1024;
 const ANALYSIS_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const MAX_ANALYSIS_INPUT: usize = 1024 * 1024;
 const MAX_ANALYSIS_REPLY: usize = 256 * 1024;
@@ -70,6 +74,7 @@ impl Job {
 pub enum Kind {
     Ask,
     Analyze,
+    Models,
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -83,10 +88,93 @@ pub enum Effort {
     Xhigh,
 }
 
+impl Effort {
+    fn level(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Low => Some("low"),
+            Self::Medium => Some("medium"),
+            Self::High => Some("high"),
+            Self::Xhigh => Some("xhigh"),
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub struct Model {
+    id: String,
+    name: String,
+    efforts: Vec<&'static str>,
+}
+
+fn valid_model(id: &str) -> bool {
+    id.len() <= 96
+        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && !id.eq_ignore_ascii_case("auto")
+        && !id.contains("..")
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+// Only project safe, visible metadata. The CLI catalog can contain large
+// instructions and internal fields which must never cross the webview boundary.
+fn parse_models(bytes: &[u8]) -> Vec<Model> {
+    let Ok(data) = serde_json::from_slice::<Value>(bytes) else {
+        return vec![];
+    };
+    let Some(rows) = data["models"].as_array() else {
+        return vec![];
+    };
+    let mut ids = HashSet::new();
+    let mut visible: Vec<_> = rows
+        .iter()
+        .filter(|row| row["visibility"] == "list")
+        .collect();
+    visible.sort_by_key(|row| row["priority"].as_u64().unwrap_or(u64::MAX));
+    visible
+        .into_iter()
+        .filter_map(|row| {
+            let id = row["slug"].as_str()?;
+            if !valid_model(id) || !ids.insert(id) {
+                return None;
+            }
+            let name =
+                row["display_name"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| {
+                        !s.is_empty() && s.len() <= 120 && s.chars().all(|c| {
+                            !c.is_control()
+                                && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                        })
+                    })
+                    .unwrap_or(id);
+            let efforts = [Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh]
+                .into_iter()
+                .filter_map(Effort::level)
+                .filter(|level| {
+                    row["supported_reasoning_levels"]
+                        .as_array()
+                        .is_some_and(|levels| levels.iter().any(|entry| entry["effort"] == *level))
+                })
+                .collect();
+            Some(Model {
+                id: id.into(),
+                name: name.into(),
+                efforts,
+            })
+        })
+        .take(128)
+        .collect()
+}
+
 #[derive(Default)]
 pub struct Assistant {
     ask: Mutex<Option<Ticket>>,
     analyze: Mutex<Option<Ticket>>,
+    models: Mutex<Option<Ticket>>,
+    catalog: Mutex<Vec<Model>>,
 }
 
 impl Assistant {
@@ -94,6 +182,7 @@ impl Assistant {
         match kind {
             Kind::Ask => &self.ask,
             Kind::Analyze => &self.analyze,
+            Kind::Models => &self.models,
         }
     }
 
@@ -110,6 +199,29 @@ impl Assistant {
     pub fn cancel(&self) {
         self.cancel_kind(Kind::Ask);
         self.cancel_kind(Kind::Analyze);
+        self.cancel_kind(Kind::Models);
+        self.catalog
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    fn check_model(&self, model: Option<&str>, effort: Effort) -> Reply<()> {
+        if let Some(id) = model {
+            if !valid_model(id) {
+                return Err(INVALID_MODEL.into());
+            }
+            if let Some(level) = effort.level() {
+                let catalog = self.catalog.lock().map_err(|_| UNAVAILABLE)?;
+                if catalog
+                    .iter()
+                    .any(|m| m.id == id && !m.efforts.contains(&level))
+                {
+                    return Err(INVALID_EFFORT.into());
+                }
+            }
+        }
+        Ok(())
     }
 
     fn cancel_kind(&self, kind: Kind) {
@@ -149,17 +261,34 @@ pub fn codex_status(app: tauri::AppHandle) -> Reply<bool> {
 }
 
 #[tauri::command]
+pub async fn codex_models(app: tauri::AppHandle) -> Reply<Vec<Model>> {
+    let models = run_job(app.clone(), Kind::Models, available_models).await?;
+    let session = app.state::<Session>();
+    let _guard = session.guard()?;
+    *app.state::<Assistant>()
+        .catalog
+        .lock()
+        .map_err(|_| UNAVAILABLE)? = models.clone();
+    Ok(models)
+}
+
+#[tauri::command]
 pub async fn codex_ask(
     app: tauri::AppHandle,
     question: String,
     previous: Option<String>,
     effort: Option<Effort>,
+    model: Option<String>,
 ) -> Reply<Value> {
+    let effort = effort.unwrap_or_default();
+    app.state::<Assistant>()
+        .check_model(model.as_deref(), effort)?;
     run_job(app, Kind::Ask, move |ticket| {
         let input = prompt(&question, previous.as_deref())?;
         parse(&execute(
             input,
-            effort.unwrap_or_default(),
+            effort,
+            model.as_deref(),
             Kind::Ask,
             ticket,
         )?)
@@ -172,10 +301,14 @@ pub async fn codex_analyze(
     app: tauri::AppHandle,
     batch: Batch,
     effort: Option<Effort>,
+    model: Option<String>,
 ) -> Reply<Value> {
+    let effort = effort.unwrap_or_default();
+    app.state::<Assistant>()
+        .check_model(model.as_deref(), effort)?;
     run_job(app, Kind::Analyze, move |ticket| {
         let input = batch.prompt()?;
-        let bytes = execute(input, effort.unwrap_or_default(), Kind::Analyze, ticket)?;
+        let bytes = execute(input, effort, model.as_deref(), Kind::Analyze, ticket)?;
         let mut output = batch.parse(&bytes)?;
         let tokens = ticket.tokens.load(Ordering::Relaxed);
         if tokens != 0 {
@@ -186,11 +319,11 @@ pub async fn codex_analyze(
     .await
 }
 
-async fn run_job(
+async fn run_job<T: Send + 'static>(
     app: tauri::AppHandle,
     kind: Kind,
-    run: impl FnOnce(&Ticket) -> Reply<Value> + Send + 'static,
-) -> Reply<Value> {
+    run: impl FnOnce(&Ticket) -> Reply<T> + Send + 'static,
+) -> Reply<T> {
     let session = app.state::<Session>();
     let assistant = app.state::<Assistant>();
     let ticket = {
@@ -586,7 +719,7 @@ fn base_command(exe: &Path, workdir: &Path) -> Command {
     cmd
 }
 
-fn command(exe: &Path, workdir: &Path, effort: Effort) -> Command {
+fn command(exe: &Path, workdir: &Path, effort: Effort, model: Option<&str>) -> Command {
     let mut cmd = base_command(exe, workdir);
     cmd.args([
         "exec",
@@ -608,14 +741,10 @@ fn command(exe: &Path, workdir: &Path, effort: Effort) -> Command {
         "-c",
         "history.persistence=\"none\"",
     ]);
-    let level = match effort {
-        Effort::Auto => None,
-        Effort::Low => Some("low"),
-        Effort::Medium => Some("medium"),
-        Effort::High => Some("high"),
-        Effort::Xhigh => Some("xhigh"),
-    };
-    if let Some(level) = level {
+    if let Some(id) = model {
+        cmd.args(["--model", id]);
+    }
+    if let Some(level) = effort.level() {
         cmd.arg("-c")
             .arg(format!("model_reasoning_effort=\"{level}\""));
     }
@@ -654,7 +783,7 @@ impl Drop for Process<'_> {
     }
 }
 
-fn execute(input: String, effort: Effort, kind: Kind, ticket: &Ticket) -> Reply<Vec<u8>> {
+fn signed_in_cli(ticket: &Ticket) -> Reply<(PathBuf, tempfile::TempDir)> {
     ticket.check()?;
     let exe = executable().ok_or(MISSING)?;
     let mut temp = tempfile::Builder::new();
@@ -669,15 +798,44 @@ fn execute(input: String, effort: Effort, kind: Kind, ticket: &Ticket) -> Reply<
     // Check the CLI's account mode before opening a pipe carrying any data.
     let mut login = base_command(&exe, dir.path());
     login.args(["login", "status"]);
-    run_cli(login, None, kind, ticket)?;
+    run_cli(login, None, None, ticket)?;
+    Ok((exe, dir))
+}
+
+fn available_models(ticket: &Ticket) -> Reply<Vec<Model>> {
+    let (exe, dir) = signed_in_cli(ticket)?;
+    let mut catalog = base_command(&exe, dir.path());
+    catalog.args(["debug", "models"]);
+    // Older CLIs may not implement discovery. Leave manual entry available.
+    match run_cli(catalog, None, Some(Kind::Models), ticket) {
+        Ok(bytes) => Ok(parse_models(&bytes)),
+        Err(error) if error == CANCELLED || error == LOGIN => Err(error),
+        Err(_) => Ok(vec![]),
+    }
+}
+
+fn execute(
+    input: String,
+    effort: Effort,
+    model: Option<&str>,
+    kind: Kind,
+    ticket: &Ticket,
+) -> Reply<Vec<u8>> {
+    let (exe, dir) = signed_in_cli(ticket)?;
     let output_schema = match kind {
         Kind::Ask => schema(),
         Kind::Analyze => analysis_schema(),
+        Kind::Models => return Err(UNAVAILABLE.into()),
     };
     // Only the static schema is written. Neither request nor response is a file.
     fs::write(dir.path().join("schema.json"), output_schema.to_string())
         .map_err(|_| UNAVAILABLE)?;
-    run_cli(command(&exe, dir.path(), effort), Some(input), kind, ticket)
+    run_cli(
+        command(&exe, dir.path(), effort, model),
+        Some(input),
+        Some(kind),
+        ticket,
+    )
 }
 
 fn chatgpt_login(bytes: &[u8]) -> bool {
@@ -751,6 +909,15 @@ fn cli_error(kind: Kind, diagnostics: &[u8]) -> &'static str {
         "Достигнут лимит Codex. Повторите позже."
     } else if text.contains("not logged in") || text.contains("unauthorized") {
         LOGIN
+    } else if text.contains("reasoning") && text.contains("not supported") {
+        INVALID_EFFORT
+    } else if text.contains("model_not_found")
+        || text.contains("model")
+            && (text.contains("not supported")
+                || text.contains("not available")
+                || text.contains("does not exist"))
+    {
+        "Модель недоступна в Codex. Выберите другую модель."
     } else {
         UNAVAILABLE
     }
@@ -778,14 +945,14 @@ fn read_only_the_cli_usage_footer() {
 fn run_cli(
     mut command: Command,
     input: Option<String>,
-    kind: Kind,
+    kind: Option<Kind>,
     ticket: &Ticket,
 ) -> Reply<Vec<u8>> {
-    let login = input.is_none();
-    let (timeout, limit) = match (login, kind) {
-        (true, _) => (Duration::from_secs(15), MAX_REPLY),
-        (_, Kind::Ask) => (TIMEOUT, MAX_REPLY),
-        (_, Kind::Analyze) => (ANALYSIS_TIMEOUT, MAX_ANALYSIS_REPLY),
+    let (timeout, limit) = match kind {
+        None => (Duration::from_secs(15), MAX_REPLY), // login status
+        Some(Kind::Ask) => (TIMEOUT, MAX_REPLY),
+        Some(Kind::Analyze) => (ANALYSIS_TIMEOUT, MAX_ANALYSIS_REPLY),
+        Some(Kind::Models) => (Duration::from_secs(12), MAX_CATALOG),
     };
     let _process = Process(ticket);
     let (mut stdin, stdout, stderr) = {
@@ -835,18 +1002,19 @@ fn run_cli(
                     .map_err(|_| UNAVAILABLE)?
                     .map_err(|_| UNAVAILABLE)?;
                 let bytes = io.join().ok().flatten();
-                if login {
+                let Some(kind) = kind else {
                     if status.success()
                         && (chatgpt_login(&stderr) || bytes.as_deref().is_some_and(chatgpt_login))
                     {
                         return Ok(Vec::new());
                     }
                     return Err(LOGIN.into());
-                }
+                };
                 if bytes.as_ref().is_some_and(|b| b.len() > limit) {
                     return Err(match kind {
                         Kind::Ask => INVALID,
                         Kind::Analyze => SPLIT,
+                        Kind::Models => UNAVAILABLE,
                     }
                     .into());
                 }
@@ -880,6 +1048,7 @@ mod tests {
         let assistant = Assistant::default();
         let old = assistant.begin(Kind::Ask).unwrap();
         let batch = assistant.begin(Kind::Analyze).unwrap();
+        let models = assistant.begin(Kind::Models).unwrap();
         assert!(assistant.begin(Kind::Ask).is_err());
         assert!(assistant.begin(Kind::Analyze).is_err());
         assistant.cancel_kind(Kind::Ask);
@@ -888,6 +1057,7 @@ mod tests {
         let other = assistant.begin(Kind::Ask).unwrap();
         assistant.cancel();
         assert!(batch.check().is_err());
+        assert!(models.check().is_err());
         assert!(other.check().is_err());
         let fresh = assistant.begin(Kind::Ask).unwrap();
         assert!(assistant.finish(Kind::Ask, &old).is_err());
@@ -895,7 +1065,7 @@ mod tests {
         assert!(assistant.finish(Kind::Ask, &fresh).is_ok());
         assert!(fresh.check().is_ok());
         assert_eq!(
-            execute(String::new(), Effort::Auto, Kind::Analyze, &batch).unwrap_err(),
+            execute(String::new(), Effort::Auto, None, Kind::Analyze, &batch).unwrap_err(),
             CANCELLED
         );
     }
@@ -912,7 +1082,7 @@ mod tests {
         assert!(prompt("  ", None).is_err());
         assert!(prompt("отмена\0", None).is_err());
         assert!(prompt("тест", Some(&"я".repeat(1001))).is_err());
-        let cmd = command(Path::new("codex"), Path::new("work"), Effort::Auto);
+        let cmd = command(Path::new("codex"), Path::new("work"), Effort::Auto, None);
         let args: Vec<_> = cmd.get_args().map(|arg| arg.to_str().unwrap()).collect();
         assert!(args.contains(&"--ignore-user-config"));
         assert!(args.contains(&"--ephemeral"));
@@ -921,6 +1091,7 @@ mod tests {
         assert!(args.windows(2).any(|p| p == ["--disable", "shell_tool"]));
         assert!(args.windows(2).any(|p| p == ["-c", "mcp_servers={}"]));
         assert!(!args.join(" ").contains("model_reasoning_effort"));
+        assert!(!args.contains(&"--model"));
         assert_eq!(args.last(), Some(&"-"));
         assert!(!args.join(" ").contains(question));
         assert!(!cmd.get_envs().any(|(key, _)| key == "OPENAI_API_KEY"));
@@ -936,10 +1107,86 @@ mod tests {
         assert!(serde_json::from_value::<Effort>(json!("high --model=other")).is_err());
         for value in ["low", "medium", "high", "xhigh"] {
             let level = serde_json::from_value::<Effort>(json!(value)).unwrap();
-            let cmd = command(Path::new("codex"), Path::new("work"), level);
+            let cmd = command(Path::new("codex"), Path::new("work"), level, None);
             let expected = format!("model_reasoning_effort=\"{value}\"");
             assert!(cmd.get_args().any(|arg| arg.to_str() == Some(&expected)));
         }
+    }
+
+    #[test]
+    fn catalog_exposes_only_visible_models_and_supported_efforts() {
+        let catalog = json!({"models":[
+            {"slug":"model-b","visibility":"list","priority":2,"display_name":"bad\u{202e}name"},
+            {"slug":"private","visibility":"hide"},
+            {"slug":"--model=other","visibility":"list"},
+            {"slug":"model-a","display_name":"Model A","visibility":"list","priority":1,
+             "base_instructions":"never exposed","supported_reasoning_levels":[
+                {"effort":"high"},{"effort":"low"},{"effort":"low"},{"effort":"other"}
+            ]},
+            {"slug":"model-a","visibility":"list","priority":9},
+        ]});
+        let models = parse_models(catalog.to_string().as_bytes());
+        assert_eq!(
+            serde_json::to_value(&models).unwrap(),
+            json!([
+                {"id":"model-a","name":"Model A","efforts":["low","high"]},
+                {"id":"model-b","name":"model-b","efforts":[]}
+            ])
+        );
+        assert!(parse_models(b"{}").is_empty());
+        assert!(parse_models(b"not JSON").is_empty());
+        let assistant = Assistant::default();
+        *assistant.catalog.lock().unwrap() = models;
+        assert!(assistant.check_model(Some("model-a"), Effort::High).is_ok());
+        assert_eq!(
+            assistant
+                .check_model(Some("model-a"), Effort::Medium)
+                .unwrap_err(),
+            INVALID_EFFORT
+        );
+        assert!(assistant.check_model(Some("model-b"), Effort::Auto).is_ok());
+        assert!(assistant.check_model(None, Effort::Medium).is_ok());
+        assistant.cancel();
+        assert!(assistant.catalog.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn concrete_model_is_a_single_validated_cli_argument() {
+        let assistant = Assistant::default();
+        for id in [
+            "",
+            "auto",
+            "-m",
+            "--provider=x",
+            "x\n-y",
+            "a b",
+            "a\0b",
+            "any/other",
+            "a..b",
+            "abc;exit",
+            "x=other",
+            "model\u{2069}",
+            &"a".repeat(97),
+        ] {
+            assert_eq!(
+                assistant.check_model(Some(id), Effort::Auto).unwrap_err(),
+                INVALID_MODEL
+            );
+        }
+        let id = "test-1.0_model";
+        assert!(assistant.check_model(Some(id), Effort::High).is_ok());
+        let cmd = command(
+            Path::new("codex"),
+            Path::new("work"),
+            Effort::High,
+            Some(id),
+        );
+        let args: Vec<_> = cmd.get_args().map(|arg| arg.to_str().unwrap()).collect();
+        assert!(args.windows(2).any(|p| p == ["--model", id]));
+        assert!(args.contains(&"model_reasoning_effort=\"high\""));
+        assert!(args.contains(&"--ignore-user-config"));
+        assert!(!args.join(" ").contains("model_provider"));
+        assert_eq!(args.last(), Some(&"-"));
     }
 
     fn sample(n: u32) -> Batch {
@@ -1052,6 +1299,17 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Checks the signed-in CLI model catalog without submitting a prompt"]
+    fn signed_in_model_catalog() {
+        let models = available_models(&Ticket::default()).unwrap();
+        assert!(!models.is_empty());
+        assert!(models
+            .iter()
+            .all(|model| valid_model(&model.id) && !model.name.is_empty()));
+        println!("Visible Codex models: {}", models.len());
+    }
+
+    #[test]
     #[ignore = "Sends only generated test cases via an existing ChatGPT login"]
     fn synthetic_codex_analysis() {
         let cases = if std::env::var_os("CONTACT_FIXTURE_HOLDOUT").is_some() {
@@ -1100,7 +1358,7 @@ mod tests {
         let prompt = batch.prompt().unwrap();
         let input_size = prompt.len();
         let ticket = Ticket::default();
-        let bytes = execute(prompt, Effort::Auto, Kind::Analyze, &ticket).unwrap();
+        let bytes = execute(prompt, Effort::Auto, None, Kind::Analyze, &ticket).unwrap();
         println!(
             "reported tokens if available: {}",
             ticket.tokens.load(Ordering::Relaxed)
@@ -1131,7 +1389,8 @@ mod tests {
     fn live_codex_job() {
         let input = prompt("Хочу устроиться продуктовым дизайнером в Т-Банк", None).unwrap();
         let response =
-            parse(&execute(input, Effort::Auto, Kind::Ask, &Ticket::default()).unwrap()).unwrap();
+            parse(&execute(input, Effort::Auto, None, Kind::Ask, &Ticket::default()).unwrap())
+                .unwrap();
         println!("{response}");
         assert_eq!(response["goal"], "job");
         assert!(!response["company"].as_str().unwrap().is_empty());

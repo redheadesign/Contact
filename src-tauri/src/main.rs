@@ -59,22 +59,71 @@ fn verify(doc: &Value, password: &str) -> Reply<()> {
     Ok(())
 }
 
+// Older clients marked a local pass as a completed Codex review. Keep this
+// marker outside the replaceable data subtree and the portable file format.
+const ANALYSIS_EPOCH: u64 = 1;
+
+fn migrate_analysis(doc: &mut Value) -> bool {
+    if doc["analysisEpoch"].as_u64().unwrap_or(0) >= ANALYSIS_EPOCH {
+        return false;
+    }
+    let Some(data) = doc.get_mut("data").and_then(Value::as_object_mut) else {
+        // A fresh install has no vault. Don't create a key until the first save.
+        return false;
+    };
+    if let Some(run) = data.remove("analysis") {
+        // Keep only the written preference, never a queue or permission to send it.
+        let text = run["instruction"].as_str().unwrap_or("").trim();
+        if !text.is_empty() {
+            let instruction = text.chars().take(400).collect::<String>();
+            let effort = match run["effort"].as_str() {
+                Some(level @ ("low" | "medium" | "high" | "xhigh")) => level,
+                _ => "auto",
+            };
+            data.insert(
+                "analysisDraft".into(),
+                json!({"instruction": instruction, "effort": effort}),
+            );
+        }
+    }
+    if let Some(reviews) = data.get_mut("reviews").and_then(Value::as_object_mut) {
+        for review in reviews.values_mut().filter_map(Value::as_object_mut) {
+            review.remove("analyzedAt");
+            review.remove("codexRevision");
+        }
+    }
+    doc["analysisEpoch"] = json!(ANALYSIS_EPOCH);
+    true
+}
+
+fn unlock_vault(
+    mut doc: Value,
+    password: &str,
+    save: impl FnOnce(&Value) -> Reply<()>,
+) -> Reply<Option<Value>> {
+    if doc.get("pass").is_some() && password.is_empty() {
+        return Ok(None);
+    }
+    verify(&doc, password)?;
+    if !doc.as_object().is_some_and(|o| o.is_empty()) && !doc["data"]["contacts"].is_array() {
+        return Err("Неизвестный формат картотеки.".into());
+    }
+    let telegram_changed = tg_app::migrate(&mut doc);
+    let analysis_changed = migrate_analysis(&mut doc);
+    if telegram_changed || analysis_changed {
+        save(&doc)?;
+    }
+    Ok(Some(doc))
+}
+
 #[tauri::command]
 async fn store_open(session: State<'_, Session>, password: String) -> Reply<Value> {
     let password = Zeroizing::new(password);
     let mut unlocked = session.open.lock().map_err(|_| LOCKED)?;
-    let mut doc = vault::load()?;
-    if doc.get("pass").is_some() && password.is_empty() {
+    let Some(mut doc) = unlock_vault(vault::load()?, &password, vault::save)? else {
         return Ok(json!({"locked":true}));
-    }
-    verify(&doc, &password)?;
+    };
     let protected = doc.get("pass").is_some();
-    if !doc.as_object().is_some_and(|o| o.is_empty()) && !doc["data"]["contacts"].is_array() {
-        return Err("Неизвестный формат картотеки.".into());
-    }
-    if tg_app::migrate(&mut doc) {
-        vault::save(&doc)?;
-    }
     let telegram_configured = tg_app::configured(&doc);
     *unlocked = true;
     Ok(json!({
@@ -83,6 +132,14 @@ async fn store_open(session: State<'_, Session>, password: String) -> Reply<Valu
         "data":doc["data"].take(),
         "executable":std::env::current_exe().ok().and_then(|p|p.to_str().map(str::to_owned))
     }))
+}
+
+fn replace_data(doc: &mut Value, data: Value) {
+    // The first save on a new install may already contain new Codex results.
+    if doc["analysisEpoch"].is_null() {
+        doc["analysisEpoch"] = json!(ANALYSIS_EPOCH);
+    }
+    doc["data"] = data;
 }
 
 #[tauri::command]
@@ -97,7 +154,7 @@ async fn store_save(session: State<'_, Session>, data: Value, backup: bool) -> R
     if backup {
         vault::backup()?;
     }
-    doc["data"] = data;
+    replace_data(&mut doc, data);
     vault::save(&doc)
 }
 
@@ -475,6 +532,7 @@ fn main() {
         assistant::codex_analyze,
         assistant::codex_cancel,
         assistant::codex_status,
+        assistant::codex_models,
         export_json,
         tg_app::telegram_configure,
         tg_app::telegram_forget,
@@ -521,6 +579,148 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn no_write(_: &Value) -> Reply<()> {
+        panic!("unexpected vault rewrite")
+    }
+
+    #[test]
+    fn analysis_migration_only_resets_review_markers_and_old_run() {
+        let mut old = json!({
+            "autoUpdate": false,
+            "data": {
+                "contacts": [], "reviews": {}, "deleted": {"tg:9999":"then"},
+                "avatars": {"1":"photo"}, "goal":{"question":"goal"}, "mcp":true,
+                "analysis":{"items":[{"id":"1","state":"waiting"}],"instruction":"previous"}
+            }
+        });
+        for i in 1..=3000 {
+            old["data"]["contacts"].as_array_mut().unwrap().push(json!({
+                "id":i.to_string(), "tgId":i.to_string(), "manual":["company"],
+                "proof":{"role":{"value":"CTO"}}, "company":"Demo"
+            }));
+            let mut review = match i {
+                1 => json!({"archived":"personal","archivedAt":"then"}),
+                2 => json!({"archived":"empty","archivedAt":"then"}),
+                3 => json!({"keep":true}),
+                _ => json!({}),
+            };
+            review["analyzedAt"] = json!("then");
+            review["codexRevision"] = json!("previous");
+            old["data"]["reviews"][format!("tg:{i}")] = review;
+        }
+        let mut saved = None;
+        let mut doc = unlock_vault(old.clone(), "", |v| {
+            saved = Some(v.clone());
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(saved.as_ref(), Some(&doc));
+        assert_eq!(doc["analysisEpoch"], ANALYSIS_EPOCH);
+        assert!(doc["data"].get("analysis").is_none());
+        assert_eq!(doc["data"]["contacts"], old["data"]["contacts"]);
+        for key in ["deleted", "avatars", "goal", "mcp"] {
+            assert_eq!(doc["data"][key], old["data"][key]);
+        }
+        assert_eq!(doc["autoUpdate"], false);
+        let reviews = doc["data"]["reviews"].as_object().unwrap();
+        assert_eq!(reviews.len(), 3000);
+        for review in reviews.values() {
+            assert!(review.get("analyzedAt").is_none());
+            assert!(review.get("codexRevision").is_none());
+        }
+        assert_eq!(
+            reviews["tg:1"],
+            json!({"archived":"personal","archivedAt":"then"})
+        );
+        assert_eq!(
+            reviews["tg:2"],
+            json!({"archived":"empty","archivedAt":"then"})
+        );
+        assert_eq!(reviews["tg:3"], json!({"keep":true}));
+        doc["data"]["analysis"] = json!({"id":"new"});
+        doc["data"]["reviews"]["tg:4"] = json!({"analyzedAt":"now","codexRevision":"new"});
+        assert_eq!(unlock_vault(doc.clone(), "", no_write).unwrap(), Some(doc));
+    }
+
+    #[test]
+    fn analysis_migration_keeps_only_a_bounded_local_draft() {
+        let text = "ю".repeat(401);
+        let mut doc = json!({"data":{"contacts":[],"analysis":{
+            "instruction":text, "effort":"high", "cloud":true, "items":[{"state":"waiting"}]
+        }}});
+        assert!(migrate_analysis(&mut doc));
+        assert_eq!(
+            doc["data"],
+            json!({"contacts":[],"analysisDraft":{"instruction":"ю".repeat(400),"effort":"high"}})
+        );
+        let mut blank =
+            json!({"data":{"contacts":[],"analysis":{"instruction":"  ","effort":"high"}}});
+        assert!(migrate_analysis(&mut blank));
+        assert_eq!(blank["data"], json!({"contacts":[]}));
+        let mut unknown =
+            json!({"data":{"contacts":[],"analysis":{"instruction":" text ","effort":"unknown"}}});
+        assert!(migrate_analysis(&mut unknown));
+        assert_eq!(
+            unknown["data"]["analysisDraft"],
+            json!({"instruction":"text","effort":"auto"})
+        );
+    }
+
+    #[test]
+    fn analysis_migration_waits_for_unlock_and_persists_both_migrations_together() {
+        let salt = SaltString::generate(&mut OsRng);
+        let pass = Argon2::default()
+            .hash_password(b"fixture", &salt)
+            .unwrap()
+            .to_string();
+        let doc = json!({"pass":pass, "data":{
+            "contacts":[], "deleted":{}, "api":{}, "analysis":{"id":"old"}
+        }});
+        assert!(unlock_vault(doc.clone(), "", no_write).unwrap().is_none());
+        assert!(unlock_vault(doc.clone(), "wrong", no_write).is_err());
+        assert!(unlock_vault(json!({"data":{"analysis":{}}}), "", no_write).is_err());
+        assert!(unlock_vault(doc.clone(), "fixture", |_| Err("write failed".into())).is_err());
+        let saved = unlock_vault(doc, "fixture", |v| {
+            assert!(v["data"].get("api").is_none());
+            assert!(v["data"].get("analysis").is_none());
+            assert_eq!(v["analysisEpoch"], ANALYSIS_EPOCH);
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(saved["pass"], pass);
+    }
+
+    #[test]
+    fn analysis_migration_retains_new_reviews_on_first_save_and_after_import() {
+        let mut doc = unlock_vault(json!({}), "", no_write).unwrap().unwrap();
+        assert_eq!(doc, json!({}));
+        let data = json!({"contacts":[{"id":"x"}],"deleted":{},
+            "reviews":{"x":{"analyzedAt":"now","codexRevision":"new"}}, "analysis":{"id":"new"}});
+        replace_data(&mut doc, data.clone());
+        assert_eq!(
+            unlock_vault(doc.clone(), "", no_write).unwrap(),
+            Some(doc.clone())
+        );
+        assert!(doc["data"].get("analysisEpoch").is_none());
+        let mut imported = data;
+        imported["contacts"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"y"}));
+        replace_data(&mut doc, imported);
+        assert_eq!(
+            unlock_vault(doc.clone(), "", no_write).unwrap(),
+            Some(doc.clone())
+        );
+        doc["analysisEpoch"] = json!(ANALYSIS_EPOCH + 1);
+        replace_data(&mut doc, json!({"contacts":[], "deleted":{}}));
+        assert_eq!(doc["analysisEpoch"], ANALYSIS_EPOCH + 1);
+        assert_eq!(unlock_vault(doc.clone(), "", no_write).unwrap(), Some(doc));
+    }
+
     #[test]
     fn projection() {
         let input = json!({"name":"Alex","tgId":"hidden","company":"Forma","role":"CTO","source":"hidden","id":"1","exportable":true,"bio":"test","channel":"","conferences":["A"]});

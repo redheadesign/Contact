@@ -1,13 +1,14 @@
 import { createContext, useContext, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { labels, type Scope, type Summary } from './summary'
-import type { Effort } from './batchTypes'
+import type { Effort, RunProgress } from './batchTypes'
 import { batchSize, remaining } from './batches'
-import { FilterSelect } from './FilterSelect'
+import { CodexOptions } from './CodexOptions'
+import { ProgressCard } from './RunProgress'
 import { Segment } from '#contact-list'
 import { Button, CheckField } from './Kit'
 import { Disclosure, TextArea } from '@heroui/react'
-import { Pause, Play, Clock, ListRestart, ChevronRight, UsersRound, BriefcaseBusiness, Building2, Camera, CircleHelp, Archive, ScanSearch, Sparkles } from 'lucide-react'
+import { Play, Clock, ListRestart, ChevronRight, UsersRound, BriefcaseBusiness, Building2, Camera, CircleHelp, Archive, ScanSearch, Sparkles, Monitor, FileQuestion, CircleCheck } from 'lucide-react'
 import { CompanyLogo } from './CompanyLogo'
 import { type ContactIndex, type Facet } from './insights'
 import { type Filters } from './model'
@@ -115,16 +116,10 @@ function Breakdown({ index, choose }: { index: ContactIndex; choose: FilterActio
 
 export type Tuning = {
   effort: Effort; changeEffort: (effort: Effort) => void
+  model: string; changeModel: (id: string) => void
   instruction: string; setInstruction: (text: string) => void
 }
 export const Preferences = createContext<Tuning | null>(null)
-export function EffortSelect() {
-  const prefs = useContext(Preferences)
-  if (!prefs) return null
-  return <FilterSelect label="Рассуждения" value={prefs.effort}
-    options={[['auto','Авто'],['low','Низкие'],['medium','Средние'],['high','Высокие'],['xhigh','Максимальные']]}
-    onChange={value => prefs.changeEffort(value as Effort)} />
-}
 
 export function AnalysisConsent({ cloud, change, resume }: {
   cloud: boolean; change: (value: boolean) => void; resume?: boolean
@@ -134,19 +129,19 @@ export function AnalysisConsent({ cloud, change, resume }: {
     <CheckField isSelected={cloud} onChange={change}>
       Разрешаю разбор в Codex через OpenAI
     </CheckField>
-    <small>Только для разрешённых материалов с согласием авторов. В запрос попадут фрагменты текста и даты.{' '}
+    <small>Только с согласия авторов. В OpenAI уйдут фрагменты текста, даты и инструкция.{' '}
       <Button variant="ghost" className="link" onPress={() => void invoke('link',{target:'terms'}).catch(() => {})}>
         Правила Telegram
       </Button>
     </small>
-    {cloud && prefs && !resume && <Disclosure>
+    {cloud && prefs && !resume && <Disclosure defaultExpanded={!!prefs.instruction}>
       <Disclosure.Heading><Disclosure.Trigger>Настроить разбор<Disclosure.Indicator /></Disclosure.Trigger></Disclosure.Heading>
       <Disclosure.Content><Disclosure.Body>
-        <EffortSelect />
+        <CodexOptions />
         <TextArea rows={2} maxLength={400} value={prefs.instruction} aria-label="Инструкция для Codex"
           placeholder="Что учесть? Например, различать продуктовый и графический дизайн"
           onChange={event => prefs.setInstruction(event.target.value)} />
-        <small>Инструкция тоже попадёт в OpenAI. Не указывай личные данные.</small>
+        <small>Инструкция уточняет компанию и должность. Она не меняет состав очереди.</small>
       </Disclosure.Body></Disclosure.Content>
     </Disclosure>}
   </div>
@@ -157,17 +152,17 @@ function Results({ summary, choose, scope, select }: {
 }) {
   const {groups, counts, run, index} = summary
   const rows = [
-    ['checked', UsersRound], ['review', CircleHelp], ['archived', Archive],
-    ['pending',Clock], ['changed',ListRestart], ['direct',Sparkles], ['related', Sparkles],
+    ['checked', CircleCheck], ['review', CircleHelp], ['pending',Clock],
+    ['local', Monitor], ['empty', FileQuestion], ['archived', Archive],
+    ['changed',ListRestart], ['direct',Sparkles], ['related', Sparkles],
   ] as const
-  const complete = counts.codex + counts.local + counts.empty
   return <>
     <section className="analysis-summary">
       <Disclosure>
         <Disclosure.Heading>
           <Disclosure.Trigger>
-            <span role="status">Проверено {number(complete)} из {number(run.items.length)}</span>
-            <span>{counts.codex || run.calls ? 'Codex ' + number(counts.codex) : 'На устройстве'}</span>
+            <span>{run.title}</span>
+            <span>{number(run.items.length)}</span>
             <Disclosure.Indicator />
           </Disclosure.Trigger>
         </Disclosure.Heading>
@@ -175,32 +170,30 @@ function Results({ summary, choose, scope, select }: {
           <Disclosure.Body>
             <dl className="analysis-details">
               {([
-                ['Разобрано Codex', counts.codex], ['Из них повторно использовано', counts.reused],
+                ['Новые ответы Codex', counts.codex - counts.reused], ['Сохранённые ответы', counts.reused],
                 ['Только на устройстве', counts.local], ['Нет данных для Codex', counts.empty],
                 ['Ожидают ответа',groups.pending.length],['Изменились',groups.changed.length],['Удалены',counts.missing],
                 ['Партий до 500 человек',Math.ceil(run.items.length/batchSize)],['Вызовов Codex',run.calls],
               ] as const).map(([name,value]) => <div key={name}><dt>{name}</dt><dd>{number(value)}</dd></div>)}
               {!!run.tokens && <div><dt>Токенов по отчётам Codex</dt><dd>{number(run.tokens)}</dd></div>}
+              {!!run.cloud && <div><dt>Модель</dt><dd>{run.model || 'Авто'}</dd></div>}
             </dl>
-            {!!groups.empty.length && <Button variant="ghost" className="link" onPress={() => select('empty')}>
-              Без данных для Codex {number(groups.empty.length)}
-            </Button>}
-            {run.instruction && <small>{run.instruction}</small>}
+            {run.instruction && <small className="run-instruction"><b>Инструкция</b>{'\n'}{run.instruction}</small>}
           </Disclosure.Body>
         </Disclosure.Content>
       </Disclosure>
-      {!!remaining(run) && <div className="run-track" aria-hidden><div style={{width: (100 * complete / run.items.length) + '%'}} /></div>}
     </section>
-    {!counts.local && !counts.codex && !remaining(run) && !!counts.empty && <small>
-      В карточках нет сведений о работе. Проверьте доступные описания профилей или добавьте данные вручную.
-    </small>}
     <section className="run-groups">
-      {rows.map(([key, Mark]) => !groups[key].length && !['checked','review','archived'].includes(key) ? null :
+      {rows.map(([key, Mark]) => !groups[key].length ? null :
         <Button key={key} variant="ghost" className="analysis-row" aria-pressed={scope === key}
-          isDisabled={!groups[key].length} onPress={() => select(key)}>
-          <Mark size={17} /><span>{labels[key]}</span><b>{number(groups[key].length)}</b>
+          onPress={() => select(key)}>
+          <span className="group-icon"><Mark size={17} /></span>
+          <span>{labels[key]}</span><b>{number(groups[key].length)}</b><ChevronRight size={15}/>
         </Button>)}
     </section>
+    {!!groups.empty.length && !remaining(run) && <small className="run-explainer">
+      Карточки без сведений о работе остались непроверенными. Добавьте описание профиля и запустите разбор снова.
+    </small>}
     {(['company','role'] as const).map(field => {
       const facets = field === 'company' ? index.companies : index.roles
       if (!facets.length) return null
@@ -219,17 +212,18 @@ function Results({ summary, choose, scope, select }: {
 }
 
 export function Analysis({ index, choose, photos, total, refresh, summary, missing, assistant, run,
-  scope, select, running, resume, pause, cancel, problem }: {
+  scope, select, running, resume, pause, cancel, problem, progress, readiness }: {
   index: ContactIndex; choose: FilterAction; photos: number; total: number; refresh?: () => void
   summary?: Summary; missing: number; assistant: () => void; run?: (cloud: boolean) => void
   scope?: Scope; select: (key: Scope) => void; running: boolean; resume: () => void
   pause: () => void; cancel: () => void; problem: string
+  progress?: RunProgress; readiness?: { eligible: number; unchecked: number }
 }) {
   const [cloud, grant] = useState(false)
   const pending = remaining(summary?.run)
-  const next = summary?.run.items.findIndex(item => item.state === 'waiting') ?? -1
   const actions = <div className="analysis-run">
     <AnalysisConsent cloud={cloud} change={grant} resume={!!pending} />
+    {cloud && readiness && !pending && <small role="status">С данными для Codex {number(readiness.eligible)} из {number(index.byId.size)}</small>}
     {pending ? <>
       <Button variant="primary" className="primary" isDisabled={!cloud} onPress={() => { grant(false); resume() }}>
         <Play size={16}/> Продолжить
@@ -243,13 +237,8 @@ export function Analysis({ index, choose, photos, total, refresh, summary, missi
   return (
     <div className="analysis-body">
       {summary ? <>
-        <div className="run-context">{summary.run.title}</div>
+        <ProgressCard summary={summary} running={running} pause={pause} progress={progress} problem={problem}/>
         {summary.run.notices.map((text,i) => <small key={i}>{text}</small>)}
-        {!!pending && <div className="run-progress">
-          <span>{running ? 'Codex' : 'На паузе'}, партия {Math.floor(next / batchSize) + 1} из {Math.ceil(summary.run.items.length / batchSize)}</span>
-          {running && <Button size="sm" variant="secondary" onPress={pause}><Pause size={14}/> Пауза</Button>}
-        </div>}
-        {problem && <p className="error" role="alert">{problem}</p>}
         {!!pending && !running && actions}
         <Results summary={summary} select={select} scope={scope} choose={choose} />
       </> : <>
@@ -258,6 +247,7 @@ export function Analysis({ index, choose, photos, total, refresh, summary, missi
           <div><dt>Компаний</dt><dd>{number(index.companies.length)}</dd></div>
           <div><dt>Чатов</dt><dd>{number(index.groups.length)}</dd></div>
         </dl>
+        {!!readiness?.unchecked && <div className="run-unchecked">Без проверки Codex <b>{number(readiness.unchecked)}</b></div>}
         {run && actions}
         <Breakdown index={index} choose={choose} />
         {!!index.review && <Button variant="ghost" className="analysis-row" onPress={() => choose({insight:'review'})}>

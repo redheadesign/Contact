@@ -7,7 +7,7 @@
   gap: 12px;
   container-type: inline-size;
 }
-.codex-chat[data-empty="true"] { justify-content: center; }
+.codex-chat[data-empty="true"] { justify-content: safe center; }
 .codex-chat .codex-toolbar,
 .codex-fallback {
   display: flex;
@@ -164,10 +164,18 @@
 .codex-composer .icon { width: 36px; min-width: 36px; height: 36px; }
 .codex-composer .icon:disabled { background: var(--soft); color: var(--sub); opacity: 1; }
 .codex-composer .link { padding-inline: 4px; }
-.codex-effort { align-self: flex-end; width: min(100%, 270px); }
-.codex-effort .filter-select { display: flex; align-items: center; justify-content: flex-end; flex-direction: row; gap: 8px; }
-.codex-effort .filter-select [data-slot="select-trigger"] { min-height: 30px; height: 30px; width: auto; font-size: 13px; }
-.codex-effort .filter-select label { font-size: 13px; color: var(--sub); }
+.codex-effort { flex: none; }
+.codex-effort[inert] { opacity: .65; }
+.codex-effort .filter-select { gap: 4px; }
+.codex-effort .filter-select .select__trigger { min-height: 34px; height: 34px; font-size: 13px; }
+.codex-chat .codex-effort .filter-select label {
+  font-size: 12px;
+  color: color-mix(in srgb, var(--sub) 82%, var(--ink));
+}
+@container (width >= 490px) {
+  .codex-effort .filter-select { align-items: center; flex-direction: row; gap: 8px; }
+  .codex-effort .filter-select .select__trigger { flex: 1; }
+}
 .codex-toolbar [aria-pressed=true] { color: var(--accent); background: var(--picked); }
 #codex-privacy {
   margin-inline: auto;

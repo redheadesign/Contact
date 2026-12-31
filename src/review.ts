@@ -34,7 +34,7 @@ export function pruneReviews(data: Data) {
 }
 
 export function status(c: Contact, insight: Insight, review?: Review) {
-  if (!review?.analyzedAt) return 'Не проверен'
+  if (!review?.analyzedAt || !review.codexRevision) return 'Не проверен'
   if (insight.review) return 'Нужно проверить'
   if (insight.company || insight.role || c.channel.trim()) return 'Разобран'
   if (profileMissing(c)) return 'Неполный профиль'
@@ -70,7 +70,8 @@ export function analyzeAll(data: Data) {
       if (match.channel) Object.assign(next, match)
     }
     const archive = !reviews[id]?.keep && automatic(c, row)
-    reviews[id] = { ...reviews[id], analyzedAt: time,
+    // Local hints are useful, but only a validated model response is a Codex review.
+    reviews[id] = { ...reviews[id],
       ...(archive ? { archived: archive, archivedAt: time } : {}) }
     if (archive) counts.archived++
     else {

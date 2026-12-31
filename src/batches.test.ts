@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import type { Batch, Row } from './batchTypes'
+import type { Batch, Row, RunProgress } from './batchTypes'
 import { begin, processRun, remaining } from './batches'
 import { empty, keyFor, type Contact, type Data } from './model'
 import { moveCard } from './review'
-import { summarizeRun } from './summary'
+import { codexProgress, summarizeRun } from './summary'
 
 const make = (i: number): Contact => ({
   ...empty(), tgId: String(800000 + i), telegram: '@not_for_codex', source: 'Профиль',
@@ -15,17 +15,83 @@ const ok = (batch: Batch) => ({ rows: batch.people.map(({id}): Row => [id, 1, 1,
 async function fixture(size: number) {
   let db = await start({contacts: Array.from({length:size}, (_,i) => make(i)), deleted:{}})
   let writes = 0
+  const progress: RunProgress[] = []
   return {
+    progress,
     read: () => db,
     replace: (value:Data) => { db = value },
     writes: () => writes,
     async run(request: (batch: Batch) => Promise<{rows: Row[]}>, signal = new AbortController().signal) {
-      await processRun({read:() => db, commit: async update => { db = update(db); writes++ }, request, signal})
+      await processRun({read:() => db, commit: async update => { db = update(db); writes++ }, request, signal,
+        onProgress: event => progress.push(event)})
     },
   }
 }
 
 describe('Первичная обработка', () => {
+  it('исключает пустые карточки из прогресса и считает только проверенные ответы текущего запуска', async () => {
+    const contacts = Array.from({length:3125}, (_,i) => ({
+      ...make(i), bio: i < 3 || (i >= 500 && i < 522) ? 'Я дизайнер в Т-Банке' : '',
+      profileState:'unavailable' as const,
+    }))
+    let data = await start({contacts,deleted:{}})
+    const controller = new AbortController()
+    await processRun({
+      read: () => data, commit: async update => { data = update(data) }, signal: controller.signal,
+      request: async batch => {
+        if (batch.people.length === 22) controller.abort()
+        return ok(batch)
+      },
+    })
+    const summary = summarizeRun(data)!
+    expect(codexProgress(summary.run)).toMatchObject({next:2,batches:7,total:25,answered:3,pending:22,percent:12})
+    expect(summary.groups.empty).toHaveLength(3100)
+    expect(summary.groups.checked).toHaveLength(3)
+    expect(summary.groups.pending).toHaveLength(22)
+    expect(Object.values(data.reviews!).filter(r => r.analyzedAt)).toHaveLength(3)
+    expect(codexProgress((await start(data)).analysis!)).toMatchObject({total:22,answered:0,pending:22})
+  },30000)
+
+  it('фиксирует модель в очереди и не переиспользует вывод другой модели', async () => {
+    const card = make(1)
+    const keys = new Set([keyFor(card)])
+    const options = {cloud:true, model:'demo-a', effort:'high' as const, instruction:'Пример'}
+    let data = await begin({contacts:[card],deleted:{}},keys,options)
+    await processRun({
+      read: () => data, commit: async update => { data = update(data) }, signal: new AbortController().signal,
+      request: async (batch, effort, model) => {
+        expect([batch.instruction,effort,model]).toEqual(['Пример','high','demo-a'])
+        return ok(batch)
+      },
+    })
+    expect(remaining((await begin(data,keys,options)).analysis)).toBe(0)
+    const changed = await begin(data,keys,{...options,model:'demo-b'})
+    expect(remaining(changed.analysis)).toBe(1)
+    expect(changed.reviews?.[keyFor(card)].analyzedAt).toBeUndefined()
+    expect(data.reviews?.[keyFor(card)].analyzedAt).toBeTruthy()
+  })
+
+  it('показывает фактический запрос после локального разбора и пропуска изменившихся карточек', async () => {
+    const store = await fixture(3)
+    const db = store.read()
+    const run = db.analysis!
+    const local = Array.from({ length: 500 }, (_, i) => ({ id: 'local-' + i, state: 'local' as const }))
+    store.replace({ ...db, contacts: db.contacts.slice(1), analysis: { ...run, items: [...local, ...run.items] } })
+    await store.run(async batch => {
+      expect(store.progress.at(-1)?.phase).toBe('waiting')
+      expect(batch.people).toHaveLength(2)
+      return ok(batch)
+    })
+    const base = { runId: run.id, batch: 2, retry: false }
+    expect(store.progress).toEqual([
+      { ...base, phase: 'preparing', size: 3 },
+      { ...base, phase: 'waiting', size: 2 },
+      { ...base, phase: 'checking', size: 2 },
+      { ...base, phase: 'saving', size: 2 },
+    ])
+    expect(store.read().analysis).not.toHaveProperty('phase')
+  })
+
   it('проверяет независимые прямые и косвенные выводы на смешанной базе и отбрасывает ложные связи', async () => {
     const date = new Date(Date.now() - 86400000).toISOString()
     const examples = [
@@ -74,6 +140,7 @@ describe('Первичная обработка', () => {
     store.replace(JSON.parse(JSON.stringify(store.read())))
     await store.run(invoke)
     expect(calls).toEqual(Array(6).fill(500))
+    expect(store.progress.filter(p => p.phase === 'waiting').map(p => p.batch)).toEqual([1,2,3,4,4,5,6])
     expect(store.writes()).toBe(6)
     expect(summarizeRun(store.read())?.counts.codex).toBe(3000)
     expect(store.read().contacts.every(c => c.company === 'Т-Банк' && c.proof?.relation === 1)).toBe(true)
@@ -97,6 +164,9 @@ describe('Первичная обработка', () => {
       return result
     })).rejects.toThrow('лимит')
     expect(sizes).toEqual([10,5,2,5])
+    expect(store.progress.filter(p => p.phase === 'waiting').map(p => [p.batch,p.size,p.retry]))
+      .toEqual([[1,10,false], [1,5,false], [1,2,true], [1,5,false]])
+    expect(store.progress.at(-1)?.phase).toBe('saving')
     expect(remaining(store.read().analysis)).toBe(5)
     expect(store.read().analysis?.calls).toBe(4)
     await store.run(async batch => { expect(batch.people).toHaveLength(5); return ok(batch) })
@@ -120,6 +190,7 @@ describe('Первичная обработка', () => {
     const stopped = await fixture(2)
     const abort = new AbortController()
     await stopped.run(async batch => { abort.abort(); return ok(batch) }, abort.signal)
+    expect(stopped.progress.map(p => p.phase)).toEqual(['preparing', 'waiting'])
     expect(stopped.writes()).toBe(0)
     expect(remaining(stopped.read().analysis)).toBe(2)
   })
@@ -129,7 +200,8 @@ describe('Первичная обработка', () => {
     const db = await begin({contacts:[a,{...b,bio:'',name:'Ира | Дизайнер',profileState:'unavailable'},
       {...c,bio:''},d,e], deleted:{[keyFor(e)]:'then'}}, new Set([a,b,c,e].map(keyFor)), {cloud:false, effort:'auto'})
     const summary = summarizeRun(db)!
-    expect(summary.groups.checked.map(c => c.id)).toEqual([a.id])
+    expect(summary.groups.checked).toHaveLength(0)
+    expect(summary.groups.local.map(c => c.id)).toEqual([a.id])
     expect(summary.groups.review.map(c => c.id)).toEqual([b.id])
     expect(summary.groups.archived.map(c => c.id)).toEqual([c.id])
     expect(summary.run.items).toHaveLength(3)

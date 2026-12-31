@@ -38,7 +38,7 @@ describe('professional evidence', () => {
     const missing = {...verified, tgId:'5', profileState:'unavailable' as const}
     const {next} = analyzeAll({contacts:[verified,label,hidden,unverified,missing], deleted:{}})
     expect(collections(next)).toEqual({active:[label,hidden,unverified,missing], archived:[verified]})
-    expect(status(label, analyzeContact(label), next.reviews[keyFor(label)])).toBe('Нужно проверить')
+    expect(status(label, analyzeContact(label), next.reviews[keyFor(label)])).toBe('Не проверен')
     expect(needsReview(label)).toBe(true)
     expect(analyzeContact(label).roleSuggestion).toBe('Дизайнер')
     expect(evidenceDetails(label,'role').label).toBe('Нужно проверить')

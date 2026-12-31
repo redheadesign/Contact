@@ -9,6 +9,7 @@ import { chromium } from 'playwright'
 import { preview } from 'vite'
 import { exerciseBattery } from './battery-flow.mjs'
 import { exerciseAssistant } from './assistant-flow.mjs'
+import { exerciseSummary } from './summary-flow.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
@@ -125,6 +126,8 @@ function installBridge(releaseVersion) {
     async invoke(cmd, payload = {}) {
       const args = structuredClone(payload)
       switch (cmd) {
+        case 'codex_models':
+          return [{id:'demo-a',name:'Model A',efforts:['low','high']},{id:'demo-b',name:'Model B',efforts:[]}]
         case 'codex_status':
           return !state.missingCodex
         case 'codex_ask':
@@ -401,7 +404,7 @@ async function exerciseWebGroups(page) {
   assert.ok(!(await consent.isChecked()))
   await button('Сохранить и разобрать').click()
   const summary = page.getByRole('region', {name:'Сводка', exact:true})
-  await summary.getByText('Проверено 2 из 2').waitFor()
+  await summary.getByText('На устройстве 2',{exact:true}).waitFor()
   await summary.getByText(/Скрытый состав.*скрывает/).waitFor()
   await summary.getByText(/Дизайн.*часть списка/).waitFor()
   await page.getByRole('heading', {name:'Контакты', exact:true}).waitFor()
@@ -425,7 +428,7 @@ async function exerciseWebGroups(page) {
   assert.deepEqual(lisa.manual,['role'])
   assert.equal(lisa.company,'Т-Банк')
   await button('Назад').click()
-  await summary.getByText('Проверено 2 из 2').waitFor()
+  await summary.getByText('На устройстве 2',{exact:true}).waitFor()
   await button('Все контакты').click()
   assert.equal(await names.count(),3)
   console.log('OK: импорт и разбор WebK, повторный выбор, границы выборки и подтверждение должности')
@@ -879,6 +882,9 @@ try {
     await exerciseInsights(page)
     await page.goto(origin + '/?assistant#manual')
     await exerciseAssistant(page, snapshot)
+    await page.goto(origin + '/?summary#manual')
+    await page.emulateMedia({ colorScheme:'dark' })
+    await exerciseSummary(page, snapshot)
     assert.deepEqual(errors, [])
   } catch (error) {
     if (process.env.CONTACT_TEST_SCREENS)

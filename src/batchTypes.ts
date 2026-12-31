@@ -11,6 +11,15 @@ export type Batch = {
 export type Row = [number, number, number, number, number[], number[]]
 export type Goal = { question: string; intent: Intent }
 
+// Transient UI state. Never stored in the vault or included in a Codex request.
+export type RunProgress = {
+  runId: string
+  phase: 'preparing' | 'waiting' | 'checking' | 'saving'
+  batch: number
+  size: number
+  retry: boolean
+}
+
 export type RunItem = {
   id: string
   rev?: string
@@ -23,6 +32,9 @@ export type Run = {
   title: string
   notices: string[]
   effort: Effort
+  cloud?: boolean
+  model?: string
+  stopped?: boolean
   instruction?: string
   items: RunItem[]
   calls: number

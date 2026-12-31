@@ -1,0 +1,37 @@
+.codex-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 10px 12px;
+  min-width: 0;
+  width: 100%;
+  text-align: left;
+}
+.codex-options .filter-select label {
+  font-size: 13px;
+  font-weight: 510;
+  color: var(--ink);
+}
+.codex-options .filter-select .select__trigger {
+  min-width: 0;
+  padding-right: 36px;
+}
+.codex-options > small { grid-column: 1 / -1; }
+.codex-model-entry {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 6px;
+  align-items: center;
+}
+.codex-model-entry input {
+  min-width: 0;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 14px;
+  width: 100%;
+}
+.codex-model-entry .error { grid-column: 1 / -1; }
+@container (width < 300px) {
+  .codex-options { grid-template-columns: minmax(0, 1fr); }
+}

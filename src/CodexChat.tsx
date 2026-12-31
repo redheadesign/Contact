@@ -3,7 +3,8 @@ import { Form, TextArea } from '@heroui/react'
 import { invoke } from '@tauri-apps/api/core'
 import { ArrowUp, ArrowUpLeft, ChevronRight, History, LockKeyhole, Pin, PinOff, RotateCcw, Sparkles, Trash2 } from 'lucide-react'
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { EffortSelect, Preferences } from './Analysis'
+import { Preferences } from './Analysis'
+import { CodexOptions } from './CodexOptions'
 import type { Goal } from './batchTypes'
 import type { ContactIndex } from './insights'
 import { localIntent, recommend, type Intent } from './matching'
@@ -33,7 +34,7 @@ const page = 12
 const positions = new WeakMap<Conversation, { top: number; size: number; draft: string; expanded: boolean }>()
 
 export function CodexChat({ contacts, index, history, change, select, goal, pin }: Props) {
-  const effort = useContext(Preferences)?.effort ?? 'auto'
+  const { effort = 'auto', model } = useContext(Preferences) ?? {}
   const [draft, setDraft] = useState(() => positions.get(history)?.draft || '')
   const [size, setSize] = useState(() => positions.get(history)?.size || page)
   const [pending, setPending] = useState(false)
@@ -87,10 +88,11 @@ export function CodexChat({ contacts, index, history, change, select, goal, pin 
     try {
       if (found === false && !retry) throw new Error()
       // The local contact index, previous answers and search results never leave this view.
-      intent = await invoke<Intent>('codex_ask', { question, previous, effort })
+      intent = await invoke<Intent>('codex_ask', { question, previous, effort, ...(model && { model }) })
     } catch {
       if (ticket !== active.current) return
       offline = found === false ? 'Codex не найден. Поиск на устройстве.' :
+        model ? 'Выбранная модель не ответила. Поиск на устройстве.' :
         'Codex недоступен. Поиск на устройстве.'
       intent = localIntent(question, prior.at(-1)?.intent)
     }
@@ -199,7 +201,7 @@ export function CodexChat({ contacts, index, history, change, select, goal, pin 
         )}
       </div>
       {pending && <small role="status">Codex разбирает запрос…</small>}
-      <div className="codex-effort"><EffortSelect /></div>
+      <div className="codex-effort" inert={pending}><CodexOptions /></div>
       <Form className="codex-composer" onSubmit={event => {
         event.preventDefault()
         void send()

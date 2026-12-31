@@ -202,11 +202,16 @@ function signals(c: Contact) {
   return list
 }
 
+const meaningful = (s: Signal) => !!(s.companies.length || s.roles.length)
+export function hasCodexEvidence(contact: Contact) {
+  return signals(contact).some(meaningful)
+}
+
 export function makeBatch(contacts: Contact[]): Batch {
   const people: Batch['people'] = [], companies: string[] = [], roles: string[] = []
   contacts.forEach((c, i) => {
     const list = signals(c)
-    if (!list.some(s => s.companies.length || s.roles.length)) return
+    if (!list.some(meaningful)) return
     people.push({id: i + 1, fragments: list.map(s => ({...s.fragment}))})
     for (const signal of list) {
       companies.push(...signal.companies)

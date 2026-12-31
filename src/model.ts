@@ -40,6 +40,7 @@ export type Contact = Metadata & {
 }
 export interface Data {
   analysis?: import('./batchTypes').Run
+  analysisDraft?: { instruction: string; effort: import('./batchTypes').Effort }
   goal?: import('./batchTypes').Goal
   contacts: Contact[]
   deleted: Record<string, string>

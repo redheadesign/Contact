@@ -713,7 +713,9 @@ export function ProfilePane({
                 <div>
                   <p>Источник — {c.source}{c.manual.length ? ', с ручными правками' : ''}</p>
                   <p>Обновлено {new Date(c.updatedAt).toLocaleDateString('ru-RU')}</p>
-                  {review?.analyzedAt && <p>Проверено {new Date(review.analyzedAt).toLocaleDateString('ru-RU')}</p>}
+                  <p>{review?.codexRevision && review.analyzedAt
+                    ? 'Проверено в Codex ' + new Date(review.analyzedAt).toLocaleDateString('ru-RU')
+                    : 'Codex ещё не проверял этот контакт'}</p>
                 </div>
               )}
             </Disclosure.Body>

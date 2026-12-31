@@ -48,13 +48,15 @@ import { CompanyLogos, type LogoChange } from './CompanyLogo'
 import { companyKey, companyLogoKey } from './companies'
 import { analyzeContact, indexContacts, matchesIndexed } from './insights'
 import { Analysis, Preferences, report } from './Analysis'
+import { PreparingAnalysis } from './RunProgress'
+import { hasCodexEvidence } from './evidence'
 import { WebImport } from './WebImport'
 import { LocalPhotos } from './parts'
 import { collectPhotos } from './photos'
 import { ArchiveList } from './Archive'
 import { begin, processRun, remaining } from './batches'
 import { labels, summarizeRun, type Scope } from './summary'
-import type { Effort } from './batchTypes'
+import type { Effort, RunProgress } from './batchTypes'
 import { collections, moveCard, pruneReviews, status } from './review'
 import { CodexChat, type Conversation } from './CodexChat'
 
@@ -104,8 +106,10 @@ export function Desk(props: {
   const { active, archived } = useMemo(() => collections(data), [data.contacts, data.reviews])
   const index = useMemo(() => indexContacts(active), [active])
   const [dialogue, setDialogue] = useState<Conversation>(() => db.goal ? [db.goal] : [])
-  const [effort, changeEffort] = useState<Effort>('auto')
-  const [instruction, setInstruction] = useState('')
+  const [effort, changeEffort] = useState<Effort>(db.analysisDraft?.effort ?? db.analysis?.effort ?? 'auto')
+  const [model, changeModel] = useState(db.analysis?.model ?? '')
+  const [instruction, setInstruction] = useState(db.analysisDraft?.instruction ?? db.analysis?.instruction ?? '')
+  const [progress, showProgress] = useState<RunProgress>()
   const [running, setRunning] = useState(false)
   const [problem, setProblem] = useState('')
   const controller = useRef<AbortController | null>(null)
@@ -126,6 +130,13 @@ export function Desk(props: {
   const [page, open] = useState<Page | undefined>(() => native && remaining(db.analysis) ? 'analysis' : undefined),
     [pending, view] = useState<Contact>(empty),
     [warn, warning] = useState('')
+  const readiness = useMemo(() => {
+    if (page !== 'analysis' || remaining(data.analysis) || !active.length) return
+    return {
+      eligible: active.filter(hasCodexEvidence).length,
+      unchecked: active.filter(c => !data.reviews?.[keyFor(c)]?.codexRevision).length,
+    }
+  }, [page, active, data])
   const [batch, prepare] = useState<Contact[]>([]),
     [{ existing, linked, refreshed }, summarize] = useState({ existing: 0, linked: 0, refreshed: 0 }),
     [permit, allow] = useState(false),
@@ -307,6 +318,7 @@ export function Desk(props: {
     if (!controller.current) return
     controller.current.abort()
     controller.current = null
+    showProgress(undefined)
     setRunning(false)
     void invoke('codex_cancel', {kind:'analyze'}).catch(() => {})
   }
@@ -321,7 +333,10 @@ export function Desk(props: {
       await processRun({
         signal: handle.signal,
         read: () => latest.current,
-        request: (batch, effort) => invoke('codex_analyze', { batch, effort }),
+        request: (batch, effort, selected) => invoke('codex_analyze', { batch, effort, ...(selected && {model: selected}) }),
+        onProgress: event => {
+          if (handle === controller.current && !handle.signal.aborted) showProgress(event)
+        },
         commit: async apply => {
           // A manual save or lock takes priority over an arriving model response.
           while (working.current && !handle.signal.aborted)
@@ -334,12 +349,12 @@ export function Desk(props: {
     } catch (e) {
       if (!handle.signal.aborted) setProblem(reason(e))
     } finally {
-      if (handle === controller.current) { controller.current = null; setRunning(false) }
+      if (handle === controller.current) { controller.current = null; showProgress(undefined); setRunning(false) }
     }
   }
   function finishLocal() {
     if (!data.analysis || controller.current) return
-    const analysis = { ...data.analysis, instruction: undefined, items: data.analysis.items.map(item =>
+    const analysis = { ...data.analysis, stopped: true, instruction: undefined, items: data.analysis.items.map(item =>
       item.state === 'waiting' ? {id:item.id,state:'local' as const} : item) }
     void task(() => save({...data, analysis}), () => setProblem(''))
   }
@@ -370,7 +385,7 @@ export function Desk(props: {
       }
       const groups = new Set(cards.flatMap(c => c.conferences))
       const title = incoming ? groups.size === 1 ? [...groups][0] : 'Чатов ' + groups.size : undefined
-      const next = await begin(db, new Set(cards.map(keyFor)), { cloud, effort, instruction, title, notices })
+      const next = await begin(db, new Set(cards.map(keyFor)), { cloud, effort, model, instruction, title, notices })
       queued = !!remaining(next.analysis)
       await save(next)
     }, () => {
@@ -579,7 +594,7 @@ export function Desk(props: {
   })
 
   return (
-    <Preferences.Provider value={{effort, changeEffort, instruction, setInstruction}}>
+    <Preferences.Provider value={{effort, changeEffort, model, changeModel, instruction, setInstruction}}>
     <LocalPhotos.Provider value={data.avatars ?? {}}>
     <CompanyLogos.Provider value={data.companyLogos ?? {}}>
       <main className="shell">
@@ -713,7 +728,7 @@ export function Desk(props: {
                 <Pane key={screen === 'profile' ? current.id : screen} name={screen}
                   title={screen === 'analysis' && summary ? 'Сводка' : !page && scope ? 'Сводка' : titles[screen]}
                   back={page || scope ? back : undefined}>
-                  {page === 'processing' && !msg && <p className="muted" role="status">Проверяем сохранённые карточки…</p>}
+                  {page === 'processing' && !msg && <PreparingAnalysis />}
                   {page === 'assistant' && <CodexChat contacts={active} index={index} history={dialogue}
                     goal={data.goal} pin={goal => void task(() => save({...data, goal}),
                       () => notify(goal ? 'Цель закреплена' : 'Цель откреплена'))}
@@ -723,6 +738,7 @@ export function Desk(props: {
                   {page === 'loading' && <p className="muted">Получаем сведения профиля…</p>}
                   {page === 'analysis' && <Analysis run={active.length ? runAnalysis : undefined} index={index} photos={photoCount} total={totalTg}
                     summary={summary} scope={scope} select={selectScope} missing={active.filter(profileMissing).length}
+                    progress={progress} readiness={readiness}
                     running={running} problem={problem} pause={pauseAnalysis} cancel={finishLocal}
                     resume={() => void resumeAnalysis()}
                     assistant={() => open('assistant')}

@@ -40,7 +40,8 @@ describe('local analysis', () => {
     const {next} = analyzeAll(data(...list))
     expect(collections(next)).toEqual({active:list, archived:[]})
     expect(status(unknown,analyzeContact(unknown))).toBe('Не проверен')
-    expect(status(unknown,analyzeContact(unknown),next.reviews[keyFor(unknown)])).toBe('Неполный профиль')
+    expect(status(unknown,analyzeContact(unknown),next.reviews[keyFor(unknown)])).toBe('Не проверен')
+    expect(next.reviews[keyFor(unknown)].analyzedAt).toBeUndefined()
     expect(matchesIndexed(unknown,{insight:'missing'},analyzeContact(unknown))).toBe(true)
   })
   it('auto-archives only a checked empty profile and respects restore on the next batch', () => {
