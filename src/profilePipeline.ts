@@ -56,8 +56,8 @@ export async function runProfilePipeline(options:Options) {
   if (initial.prepared === undefined) await commit(resumeProfiles)
   if (!live()) return
 
-  // Web K grants are invalidated by a vault write during a read. Serialize
-  // only these short sections. The Codex request itself never holds the lock.
+  // Serialize writes and legacy single-window readers. The native pool
+  // reconciles each in-flight grant against every committed checkpoint.
   let tail = Promise.resolve()
   function exclusive<T>(action:()=>Promise<T>) {
     const next = tail.then(action)
@@ -131,9 +131,9 @@ export async function runProfilePipeline(options:Options) {
   try {
     await wake()
     await collectProfiles({...options,
-      request:(id,item)=>exclusive(async()=>{
+      request:options.resize ? request : (id,item,lane)=>exclusive(async()=>{
         if (!live()) return {status:'cancelled' as const}
-        return request(id,item)
+        return request(id,item,lane)
       }),
       commit:apply=>exclusive(()=>commit(apply)),
       checkpoint:wake,
@@ -156,7 +156,8 @@ export async function runProfilePipeline(options:Options) {
         if (item.retry) diagnostics.retries++
         if (item.state === 'unavailable') diagnostics[item.issue ?? 'unknown']++
       }
-      return {...data,profileRun:undefined,analysis:{...analysis,profiles:{...analysis.profiles,diagnostics}}}
+      return {...data,profileRun:undefined,analysis:{...analysis,profiles:{
+        ...analysis.profiles,diagnostics,throughput:run.throughput}}}
     })
   } finally {
     signal.removeEventListener('abort',abortModel)

@@ -379,7 +379,8 @@ export function Desk(props: {
         await runProfilePipeline({
           read,commit,analyze,onProgress,signal:handle.signal,connect:connectWeb,
           progress:value=>{ if (controller.current === handle) setProfileMeter(value) },
-          request:(runId,item)=>invoke('telegram_web_profile',{runId,id:item.tgId,channel:item.channel}),
+          request:(runId,item,lane)=>invoke('telegram_web_profile',{runId,id:item.tgId,channel:item.channel,lane}),
+          resize:(runId,workers)=>invoke('telegram_web_pool',{runId,workers}),
           cancelCodex:()=>{ void invoke('codex_cancel',{kind:'analyze'}).catch(()=>{}) },
           onCodexError:()=>{if (controller.current === handle) {
             showProgress(undefined)

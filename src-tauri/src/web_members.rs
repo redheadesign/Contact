@@ -1,8 +1,10 @@
 //! User-initiated readers for the bundled WebK window. Only the local
 //! main window can start a job. The remote page never gets a command bridge.
+mod pool;
 mod profiles;
 use crate::{web_login::LABEL, Reply, Session};
 use base64::{engine::general_purpose::STANDARD, Engine};
+pub(super) use pool::close_readers;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -30,16 +32,30 @@ const MAX_MEMBERS: usize = 10000;
 pub struct WebAccess(Mutex<Access>);
 #[derive(Default)]
 struct Access {
+    generation: u64,
     page: u128,
     groups: HashSet<String>,
     active: Option<u128>,
     profiles: Option<profiles::Scope>,
-    next_profile: Option<Instant>,
+    readers: pool::Readers,
 }
 impl Access {
+    fn invalidate_readers(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.readers.cancel();
+        self.profiles = None;
+    }
+
+    fn current(&self, generation: u64) -> Reply<()> {
+        if self.generation == generation {
+            Ok(())
+        } else {
+            Err(CANCELLED.into())
+        }
+    }
     // IDs must come from the group picker for the same open WebK document.
     fn begin(&mut self, group: Option<&str>) -> Reply<(u128, u128)> {
-        if self.active.is_some() {
+        if self.active.is_some() || self.readers.busy() {
             return Err(BUSY.into());
         }
         let key = rand::random();
@@ -69,7 +85,10 @@ impl Access {
 
 pub fn reset(app: &AppHandle) {
     if let Ok(mut access) = app.state::<WebAccess>().0.lock() {
-        *access = Access::default();
+        *access = Access {
+            generation: access.generation.wrapping_add(1),
+            ..Default::default()
+        };
     }
 }
 
@@ -77,12 +96,11 @@ pub fn reset(app: &AppHandle) {
 // the whole address book again on the first read after every checkpoint.
 pub fn profiles_saved(app: &AppHandle, data: &Value) {
     if let Ok(mut access) = app.state::<WebAccess>().0.lock() {
-        // An edit during an active read still revokes its result.
-        access.profiles = if access.active.is_some() {
-            None
-        } else {
-            profiles::Scope::committed(data)
-        };
+        // A checkpoint for another lane must not revoke unrelated grants.
+        // A changed target, revision, archive, run or channel still does.
+        let mut scope = profiles::Scope::committed(data);
+        access.readers.reconcile(&mut scope);
+        access.profiles = scope;
     }
 }
 
@@ -443,15 +461,42 @@ pub async fn telegram_web_status(app: AppHandle) -> Reply<String> {
 }
 
 #[tauri::command]
+pub async fn telegram_web_pool(app: AppHandle, run_id: String, workers: usize) -> Reply<usize> {
+    let generation = app
+        .state::<WebAccess>()
+        .0
+        .lock()
+        .map_err(|_| RETRY)?
+        .generation;
+    tauri::async_runtime::spawn_blocking(move || pool::resize(&app, &run_id, workers, generation))
+        .await
+        .map_err(|_| RETRY)?
+}
+
+#[tauri::command]
 pub async fn telegram_web_profile(
     app: AppHandle,
     run_id: String,
     id: String,
     channel: Option<String>,
+    lane: Option<usize>,
 ) -> Reply<Value> {
+    let generation = app
+        .state::<WebAccess>()
+        .0
+        .lock()
+        .map_err(|_| RETRY)?
+        .generation;
     drop(app.state::<Session>().guard()?);
     tauri::async_runtime::spawn_blocking(move || {
-        profiles::read(&app, &run_id, &id, channel.as_deref())
+        profiles::read(
+            &app,
+            &run_id,
+            &id,
+            channel.as_deref(),
+            lane.unwrap_or(0),
+            generation,
+        )
     })
     .await
     .map_err(|_| RETRY)?
@@ -471,7 +516,7 @@ pub async fn telegram_web_members(app: AppHandle, group_id: String) -> Reply<Val
 pub fn telegram_web_cancel(access: State<'_, WebAccess>) -> Reply<()> {
     let mut access = access.0.lock().map_err(|_| RETRY)?;
     access.active = None;
-    access.profiles = None;
+    access.invalidate_readers();
     Ok(())
 }
 
@@ -482,6 +527,14 @@ pub(super) const SAMPLE_JPEG: &str = "/9j/2wBDAAgGBgcGBQgHBwcJCQgKDBUODAsLDBkSEw
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cancel_invalidates_tasks_waiting_for_a_blocking_thread() {
+        let mut a = Access::default();
+        let queued = a.generation;
+        a.invalidate_readers();
+        assert!(a.current(queued).is_err());
+        assert!(a.current(a.generation).is_ok());
+    }
     fn page(value: Value) -> ResultPage {
         serde_json::from_value(value).unwrap()
     }

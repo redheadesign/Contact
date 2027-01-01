@@ -547,6 +547,7 @@ fn main() {
         web_login::telegram_web_background,
         web_login::telegram_web_hide,
         web_members::telegram_web_status,
+        web_members::telegram_web_pool,
         web_members::telegram_web_profile,
         web_login::telegram_web_person,
         web_login::telegram_web_group,

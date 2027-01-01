@@ -246,6 +246,13 @@ function Results({ summary, choose, scope, select }: {
                 <div><dt>Получено профилей</dt><dd>{number(run.profiles.loaded)}</dd></div>
                 <div><dt>Каналов</dt><dd>{number(run.profiles.channels)}</dd></div>
                 <div><dt>Публикаций</dt><dd>{number(run.profiles.posts)}</dd></div>
+                {run.profiles.throughput && <>
+                  <div><dt>Потоков Telegram</dt><dd>{run.profiles.throughput.workers}</dd></div>
+                  {run.profiles.throughput.trials.map(t=><div key={t.workers}>
+                    <dt>Потоков в замере {t.workers}</dt>
+                    <dd>{number(Math.round(60000*t.received/t.ms))} проф./мин</dd>
+                  </div>)}
+                </>}
                 {diagnostics && ([
                   ['Проверок подключения', diagnostics.probes], ['Повторных попыток', diagnostics.retries],
                   ['Профиль не открылся', diagnostics.peer], ['Карточка не загрузилась', diagnostics.panel],

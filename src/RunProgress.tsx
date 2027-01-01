@@ -76,6 +76,10 @@ export function ProfileMeter({queue, live, running, problem, pause, summary, pro
       {!!deferred && <span>На повтор {number(deferred)}</span>}
       {!!unavailable && <span>Недоступно {number(unavailable)}</span>}
     </div>
+    {running && phase==='reading' && !!live?.workers && total>=60 &&
+      <div className="run-caption"><span>Потоков {live.workers}</span>
+        {live.perMinute!==undefined && <span>{number(live.perMinute)} проф./мин</span>}
+      </div>}
     <div className="run-caption pipeline-model" role="status">
       <span>{status}</span>
       {stage ? <span>Партия {number(stage.batch)} из {number(batches)}</span> :

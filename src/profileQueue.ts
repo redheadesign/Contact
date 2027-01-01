@@ -1,4 +1,5 @@
 import { batchSize, begin, remaining } from './batches'
+import { readQueue, type Resize, type Throughput } from './profileReaders'
 import type { Effort, Run } from './batchTypes'
 import { accepted, clock, findChannel, handle, keyFor, type Contact, type Data } from './model'
 
@@ -24,6 +25,7 @@ export type ProfileRun = {
   // Length of the immutable prefix already transferred to data.analysis.
   prepared?: number
   probes?: number
+  throughput?: Throughput
 }
 type Result = {
   status: 'ok'
@@ -46,6 +48,8 @@ export type ProfileProgress = {
   loaded: number
   unavailable: number
   etaMinutes?: number
+  workers?: number
+  perMinute?: number
 }
 
 export const hasPeer = (c: Contact) => /^[1-9]\d{0,15}$/.test(c.tgId) && Number(c.tgId) < 2 ** 52
@@ -114,7 +118,8 @@ export type ProfileRunner = {
   read: () => Data
   commit: (apply:(current:Data)=>Data) => Promise<void>
   connect: (signal:AbortSignal, login:()=>void) => Promise<void>
-  request: (runId:string, item:ProfileItem) => Promise<ProfileReply>
+  request: (runId:string, item:ProfileItem, lane:number) => Promise<ProfileReply>
+  resize?: Resize
   progress: (value:ProfileProgress) => void
   signal: AbortSignal
   now?: () => number
@@ -132,22 +137,24 @@ const failures = {
 const matches = (item: ProfileItem, c?:Contact) =>
   c && c.id === item.id && item.tgId === c.tgId && item.updatedAt === c.updatedAt
 
-// One Web K navigation at a time. Never include sign-in or time spent
+// One Web K navigation per lane. Never include sign-in or time spent
 // paused in the estimate. The samples live only for this invocation.
-export async function collectProfiles({read,commit,connect,request,progress,signal,
+export async function collectProfiles({read,commit,connect,request,progress,signal,resize,
   checkpoint,now = () => performance.now()}: ProfileRunner) {
   const run = read().profileRun
   if (!run) return
   const runId = run.id
   const meter = profileProgress(run)
-  const completed: number[] = []
+  const completed: {time:number;loaded:number}[] = []
   let probes = run.probes ?? 0
+  const stats:Throughput={workers:1,trials:[]}
+  if(resize) meter.workers=1
   const live = () => read().profileRun?.id === run.id && !signal.aborted
   function report(phase: ProfileProgress['phase']) {
     if (live()) progress({...meter,phase})
   }
   const buffer = new Map<string,{item:ProfileItem; card?:Contact}>()
-  async function flush() {
+  async function flush(wake=true) {
     if (!buffer.size) return
     await commit(data => {
       if (data.profileRun?.id !== runId) return data
@@ -169,11 +176,12 @@ export async function collectProfiles({read,commit,connect,request,progress,sign
       // Move only newly deferred rows. Leave the prepared prefix, in-flight
       // batch order and the tail of earlier retries untouched.
       const later = (row:ProfileItem) => row.state === 'queued' && row.retry && buffer.has(row.id)
-      return {...data, reviews, contacts, profileRun:{...data.profileRun,probes,
+      const throughput=stats.trials.length ? {...stats,trials:[...stats.trials]} : data.profileRun.throughput
+      return {...data, reviews, contacts, profileRun:{...data.profileRun,probes,throughput,
         items:[...items.filter(row=>!later(row)),...items.filter(later)]}}
     })
     buffer.clear()
-    if (live()) await checkpoint?.()
+    if (wake && live()) await checkpoint?.()
   }
   let previous: Data | undefined
   let cards = new Map<string,Contact>()
@@ -184,26 +192,36 @@ export async function collectProfiles({read,commit,connect,request,progress,sign
     await connect(signal, () => report('login'))
   }
   let savedAt = now()
+  let success=false
   try {
     if (live()) report('reading')
     const pending = run.items.filter(item=>item.state==='queued')
     let finished = run.items.length - pending.length
-    for (const item of pending) {
+    const results=readQueue({runId,pending,resize,stats,live,now,
+      before:async item=>{ if(item.retry && buffer.has(item.id)) await flush() },
+      change:workers=>{
+        meter.workers=workers
+        completed.length=0
+        delete meter.etaMinutes
+        delete meter.perMinute
+        report('reading')
+      },
+      read:async(item,lane)=>{
+        const data = read()
+        if (previous !== data) {
+          cards = new Map(data.contacts.map(c => [c.id,c]))
+          previous = data
+        }
+        const card=cards.get(item.id)
+        if(!card || !matches(item,card) || !active(data,card)) return {}
+        return {card,reply:await request(run.id,item,lane)}
+      },
+    })
+    for await (const {item,card:c,reply} of results) {
       if (!live()) return
-      // Commit the first-pass decision before requesting a fresh native grant.
-      if (item.retry && buffer.has(item.id)) await flush()
-      if (!live()) return
-      const data = read()
-      if (previous !== data) {
-        cards = new Map(data.contacts.map(c => [c.id,c]))
-        previous = data
-      }
-      const c = cards.get(item.id)
-      if (!c || !matches(item,c) || !active(data,c)) {
+      if (!c || !reply) {
         buffer.set(item.id,{item:{...item,state:'changed'}})
       } else {
-        const reply = await request(run.id,item)
-        if (!live()) return
         if (reply.status === 'unavailable' || reply.status === 'deferred') {
           // A run of private or missing peers is not evidence of a lost
           // session. Confirm Web K health independently before continuing.
@@ -242,13 +260,15 @@ export async function collectProfiles({read,commit,connect,request,progress,sign
       meter.done++
       finished++
       const time = now()
-      completed.push(time)
+      completed.push({time,loaded:meter.loaded})
       if (completed.length > 41) completed.shift()
-      const elapsed = time - completed[0]
+      const elapsed = time - completed[0].time
       if (completed.length >= 11 && elapsed > 0 && meter.done < meter.total) {
         meter.etaMinutes = Math.ceil(elapsed / (completed.length - 1) * (meter.total - meter.done) / 60000)
+        meter.perMinute = Math.round((meter.loaded-completed[0].loaded)*60000/elapsed)
       } else {
         delete meter.etaMinutes
+        delete meter.perMinute
       }
       report('reading')
       // Checkpoint slow runs as well, even if a full block hasn't arrived.
@@ -257,8 +277,10 @@ export async function collectProfiles({read,commit,connect,request,progress,sign
         savedAt = now()
       }
     }
+    success=true
   } finally {
-    await flush()
+    // Keep a partial checkpoint on errors, without starting a new upload.
+    await flush(success)
   }
   if (live()) report('preparing')
 }

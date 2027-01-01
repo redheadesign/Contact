@@ -34,6 +34,7 @@ export type Run = {
     unavailable: string[]
     changed: string[]
     diagnostics?: Record<'probes' | 'retries' | 'peer' | 'panel' | 'changed' | 'unknown', number>
+    throughput?: import('./profileReaders').Throughput
   }
   id: string
   created: string

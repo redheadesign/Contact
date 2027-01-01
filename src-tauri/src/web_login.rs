@@ -20,10 +20,30 @@ pub(super) fn allowed(url: &Url) -> bool {
 
 pub(super) fn dismiss(app: &AppHandle) -> bool {
     crate::web_members::reset(app);
+    let closed = crate::web_members::close_readers(app);
     if let Some(window) = app.get_webview_window(LABEL) {
-        return window.destroy().or_else(|_| window.hide()).is_ok();
+        return window.destroy().or_else(|_| window.hide()).is_ok() && closed;
     }
-    true
+    closed
+}
+
+// Use the original Web K browsing profile. No session data is read, copied
+// or supplied by Contact. Background readers never display a login prompt.
+pub(super) fn build_webk(app: &AppHandle, label: &str, url: Url) -> Reply<tauri::WebviewWindow> {
+    WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
+        .title("Telegram Web · web.telegram.org")
+        .inner_size(940., 730.)
+        .min_inner_size(400., 510.)
+        .center()
+        .visible(false)
+        .focused(false)
+        .profile_identifier(*b"contact-webk-v01")
+        .devtools(false)
+        .on_navigation(allowed)
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_download(|_, _| false)
+        .build()
+        .map_err(|_| UNAVAILABLE.into())
 }
 
 #[tauri::command]
@@ -97,20 +117,7 @@ fn open(
         existing
     } else {
         crate::web_members::reset(&app);
-        let new_window = WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::External(url))
-            .title("Telegram Web · web.telegram.org")
-            .inner_size(940., 730.)
-            .min_inner_size(400., 510.)
-            .center()
-            .visible(false)
-            .focused(false)
-            .profile_identifier(*b"contact-webk-v01")
-            .devtools(false)
-            .on_navigation(allowed)
-            .on_new_window(|_, _| NewWindowResponse::Deny)
-            .on_download(|_, _| false)
-            .build()
-            .map_err(|_| UNAVAILABLE)?;
+        let new_window = build_webk(&app, LABEL, url)?;
         let handle = app.clone();
         new_window.on_window_event(move |event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {

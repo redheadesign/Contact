@@ -1,8 +1,7 @@
-//! One pending, persisted profile at a time. The Web K window receives only
+//! One pending, persisted profile per reader. The Web K window receives only
 //! the requested peer and channel scope, never the address book or run ID.
 use super::{
-    clean, evaluate, numeric_id, Reply, Session, WebAccess, CANCELLED, GROUPS, JOB, LABEL, REOPEN,
-    RETRY,
+    clean, evaluate, numeric_id, pool, Reply, Session, WebAccess, GROUPS, JOB, REOPEN, RETRY,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -36,10 +35,17 @@ fn channel_id(s: &str) -> bool {
     s.strip_prefix('-').is_some_and(numeric_id)
 }
 
+#[derive(PartialEq, Debug)]
+pub(super) struct Grant {
+    card: String,
+    stamp: String,
+    channel: Option<String>,
+    pub retry: bool,
+}
+
 pub(super) struct Scope {
-    run_id: String,
-    queued: HashMap<String, Option<String>>,
-    retries: HashSet<String>,
+    pub run_id: String,
+    pub queued: HashMap<String, Grant>,
 }
 
 impl Scope {
@@ -67,7 +73,6 @@ impl Scope {
             })
             .collect();
         let mut queued = HashMap::new();
-        let mut retries = HashSet::new();
         for item in run["items"].as_array().ok_or(OUT_OF_SCOPE)? {
             if item["state"] != "queued" {
                 continue;
@@ -91,26 +96,27 @@ impl Scope {
                 Value::String(s) if s == "linked" || handle(s) || channel_id(s) => Some(s.clone()),
                 _ => continue,
             };
-            if queued.insert(id.to_owned(), channel).is_some() {
+            let grant = Grant {
+                card: card.to_owned(),
+                stamp: stamp.to_owned(),
+                channel,
+                retry: item["retry"] == true,
+            };
+            if queued.insert(id.to_owned(), grant).is_some() {
                 return Err(OUT_OF_SCOPE.into());
-            }
-            if item["retry"] == true {
-                retries.insert(id.to_owned());
             }
         }
         Ok(Self {
             run_id: run_id.to_owned(),
             queued,
-            retries,
         })
     }
 
-    fn consume(&mut self, id: &str, channel: Option<&str>) -> Reply<bool> {
-        if self.queued.get(id).map(|s| s.as_deref()) != Some(channel) {
+    fn consume(&mut self, id: &str, channel: Option<&str>) -> Reply<Grant> {
+        if self.queued.get(id).map(|s| s.channel.as_deref()) != Some(channel) {
             return Err(OUT_OF_SCOPE.into());
         }
-        self.queued.remove(id);
-        Ok(self.retries.remove(id))
+        self.queued.remove(id).ok_or_else(|| OUT_OF_SCOPE.into())
     }
 }
 
@@ -238,11 +244,14 @@ fn begin(
     run_id: &str,
     id: &str,
     channel: Option<&str>,
-) -> Reply<(u128, Instant, bool)> {
+    lane: usize,
+    generation: u64,
+) -> Reply<(u128, Instant, bool, bool)> {
     let session = app.state::<Session>();
     let _guard = session.guard()?;
     let state = app.state::<WebAccess>();
     let mut access = state.0.lock().map_err(|_| RETRY)?;
+    access.current(generation)?;
     if access.active.is_some() {
         return Err(super::BUSY.into());
     }
@@ -253,16 +262,19 @@ fn begin(
     {
         access.profiles = Some(Scope::new(&crate::vault::load()?["data"], run_id)?);
     }
-    let retry = access
+    access.readers.available(lane, run_id)?;
+    let grant = access
         .profiles
         .as_mut()
         .ok_or(OUT_OF_SCOPE)?
         .consume(id, channel)?;
-    let (key, _) = access.begin(None)?;
+    let retry = grant.retry;
+    access.groups.clear();
+    access.page = rand::random();
+    let key = access.readers.begin(lane, run_id, id, grant);
     let now = Instant::now();
-    let start = access.next_profile.unwrap_or(now).max(now);
-    access.next_profile = Some(next_start(start, false));
-    Ok((key, start, retry))
+    let start = access.readers.next[lane].unwrap_or(now).max(now);
+    Ok((key, start, retry, access.readers.multiple()))
 }
 
 fn script(action: &str, key: u128, id: &str, channel: Option<&str>, retry: bool) -> String {
@@ -274,30 +286,48 @@ fn script(action: &str, key: u128, id: &str, channel: Option<&str>, retry: bool)
     format!("(()=>{{\n{GROUPS}\n{PROFILE}\n{JOB}\nreturn webkJob(...{params});\n}})()")
 }
 
-pub(super) fn read(app: &AppHandle, run_id: &str, id: &str, channel: Option<&str>) -> Reply<Value> {
-    let window = app.get_webview_window(LABEL).ok_or(REOPEN)?;
+pub(super) fn read(
+    app: &AppHandle,
+    run_id: &str,
+    id: &str,
+    channel: Option<&str>,
+    lane: usize,
+    generation: u64,
+) -> Reply<Value> {
+    let window = app.get_webview_window(&pool::label(lane)?).ok_or(REOPEN)?;
     let state = app.state::<WebAccess>();
-    let (key, start, retry) = begin(app, run_id, id, channel)?;
+    let (key, mut start, retry, multiple) = begin(app, run_id, id, channel, lane, generation)?;
     let result = (|| {
         let poll = script("poll", key, id, channel, retry);
         let mut first = true;
         let mut budget = 64 * 1024;
         loop {
             {
-                let access = state.0.lock().map_err(|_| RETRY)?;
-                if access.active != Some(key) || access.profiles.is_none() {
-                    return Err(CANCELLED.into());
+                let mut access = state.0.lock().map_err(|_| RETRY)?;
+                access.readers.check(lane, key)?;
+                if first {
+                    if let Some(wait) = start.checked_duration_since(Instant::now()) {
+                        drop(access);
+                        std::thread::sleep(wait.min(POLL));
+                        continue;
+                    }
+                    if let Some(wait) = access.readers.pace(key) {
+                        drop(access);
+                        std::thread::sleep(wait.min(POLL));
+                        continue;
+                    }
+                    start = Instant::now();
+                    access.readers.next[lane] = Some(next_start(start, false));
                 }
-            }
-            if let Some(wait) = start.checked_duration_since(Instant::now()) {
-                std::thread::sleep(wait.min(POLL));
-                continue;
             }
             if start.elapsed() > Duration::from_secs(90) {
                 return Err("Telegram не успел загрузить профиль. Попробуйте позже.".into());
             }
             let url = window.url().map_err(|_| REOPEN)?;
-            if !crate::web_login::allowed(&url) || !matches!(url.path(), "/k/" | "/k") {
+            if !crate::web_login::allowed(&url)
+                || !matches!(url.path(), "/k/" | "/k")
+                || (multiple && url.query().is_some())
+            {
                 return Err(REOPEN.into());
             }
             let code = if first {
@@ -321,15 +351,11 @@ pub(super) fn read(app: &AppHandle, run_id: &str, id: &str, channel: Option<&str
     let session = app.state::<Session>();
     let _guard = session.guard()?;
     let mut access = state.0.lock().map_err(|_| RETRY)?;
-    access.finish(key, None)?;
-    if access.profiles.is_none() {
-        return Err(CANCELLED.into());
-    }
-    // Login, a limit or a failed navigation pauses this run. Re-check the
-    // encrypted checkpoint if the user later chooses to resume that item.
-    if result.as_ref().ok().and_then(|v| v["status"].as_str()) == Some("ok") {
-        access.next_profile = Some(next_start(start, true));
-    } else {
+    let status = result.as_ref().ok().and_then(|v| v["status"].as_str());
+    access.readers.finish(lane, key, status)?;
+    if status == Some("ok") {
+        access.readers.next[lane] = Some(next_start(start, true));
+    } else if !matches!(status, Some("unavailable" | "deferred")) && !access.readers.busy() {
         access.profiles = None;
     }
     result
@@ -418,10 +444,10 @@ mod tests {
     fn retry_belongs_to_the_persisted_slot_and_diagnostics_are_bounded() {
         let mut data = example();
         let mut first = Scope::committed(&data).unwrap();
-        assert!(!first.consume("42", Some("linked")).unwrap());
+        assert!(!first.consume("42", Some("linked")).unwrap().retry);
         data["profileRun"]["items"][0]["retry"] = json!(true);
         let mut second = Scope::committed(&data).unwrap();
-        assert!(second.consume("42", Some("linked")).unwrap());
+        assert!(second.consume("42", Some("linked")).unwrap().retry);
         assert!(second.consume("42", Some("linked")).is_err());
         for code in ["peer", "panel", "changed", "unexpected private text"] {
             let reply = checked(
