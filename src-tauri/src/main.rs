@@ -169,7 +169,10 @@ async fn store_save(
         vault::backup()?;
     }
     replace_data(&mut doc, data);
-    vault::save(&doc)?;
+    vault::save(&doc).inspect_err(|_| {
+        #[cfg(contact_debug)]
+        crate::timings::sample(crate::timings::Stage::VaultFailure, 1);
+    })?;
     web_members::profiles_saved(&app, &doc["data"]);
     Ok(())
 }

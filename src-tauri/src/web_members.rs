@@ -609,6 +609,8 @@ pub async fn telegram_web_members(app: AppHandle, group_id: String) -> Reply<Val
 
 #[tauri::command]
 pub fn telegram_web_cancel(access: State<'_, WebAccess>) -> Reply<()> {
+    #[cfg(contact_debug)]
+    crate::timings::sample(crate::timings::Stage::CancelWeb, 1);
     let mut access = access.0.lock().map_err(|_| RETRY)?;
     access.active = None;
     access.invalidate_readers();

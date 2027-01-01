@@ -577,9 +577,14 @@ function evaluate(c: Contact, list: Signal[]): Insight {
   const suggestion = !ended && (!proof || proof.relation === 5 || proof.relation === 7) &&
     (hints[0] || handleHint || channelHint) || ''
   const weak = list.some(s => !s.ended && !s.blocked && (s.roles.length && !roleManual && !role || s.team))
-  const uncertain = !ended && !proof && employmentCue(c.bio) === 'review'
+  // Relation 0 can confirm a role alone. It leaves the employer unknown.
+  // Keep the unresolved profile cue visible without creating a brand or
+  // overriding a manual correction, former job, client or hiring verdict.
+  const roleOnly = proof?.relation === 0 && !!proof.role && !proof.company && !!role
+  const uncertain = !ended && (!proof || roleOnly) && employmentCue(c.bio) === 'review'
   if (suggestion || weak || reason || uncertain) {
-    const why = list.some(s => s.fragment.source === 'name') ? 'Метка в имени требует проверки.' :
+    const why = roleOnly && uncertain ? 'В описании указана работа. Уточните компанию.' :
+      list.some(s => s.fragment.source === 'name') ? 'Метка в имени требует проверки.' :
       handleHint && !hints.length ? 'Сходство с ником требует проверки.' :
       channelHint && !hints.length ? 'Упоминание в названии канала не подтверждает место работы.' :
       'Недостаточно сведений, чтобы подтвердить должность или место работы.'

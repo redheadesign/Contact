@@ -93,6 +93,28 @@ describe('current employment, synthetic controls', () => {
     }
   })
 
+  it('keeps an unresolved workplace in review when Codex confirmed only the role', () => {
+    const c = card({bio:'Я дизайнер. Работаю в небольшой студии интерфейсов'})
+    const batch = makeBatch([c])
+    expect(batch.roles).toHaveLength(1)
+    const voted = acceptRow(c, batch, [1,0,0,1,[],[1]])!
+    expect(voted.proof?.role?.value).toBe('дизайнер')
+    expect(analyzeContact(voted)).toMatchObject({role:'дизайнер', company:'', review:true})
+    expect(analyzeContact({...voted, manual:['company']})).toMatchObject({company:'',review:false})
+    expect(makeBatch([voted]).people).toEqual(batch.people)
+    for (const relation of [2,3,4]) {
+      const other = acceptRow(c, batch, [1,relation,0,1,[],[1]])!
+      expect(analyzeContact(other)).toMatchObject({company:'',review:false})
+    }
+  })
+
+  it.each(['Я дизайнер', 'Я дизайнер. Работаю на себя', 'Я дизайнер. Работаю в Figma'])(
+    'does not create workplace review from an ordinary role-only answer for %s', bio => {
+      const c = card({bio})
+      const voted = acceptRow(c, makeBatch([c]), [1,0,0,1,[],[1]])!
+      expect(analyzeContact(voted)).toMatchObject({role:'дизайнер', company:'', review:false})
+    })
+
   it('keeps negative cues and distinguishes a third party or channel title from a direct claim',()=>{
     const batch=makeBatch([
       card({bio:'Дизайнер в Т-Банке ❌'}),

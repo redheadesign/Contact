@@ -549,16 +549,22 @@ pub(super) fn read(
     lane: usize,
     generation: u64,
 ) -> Reply<Value> {
-    let name = pool::label(lane)?;
+    let start_failed = |_: &String| {
+        #[cfg(contact_debug)]
+        crate::timings::sample(crate::timings::Stage::ProfileStartFailure, 1);
+    };
+    let name = pool::label(lane).inspect_err(start_failed)?;
     let mut window = pool::find(app, lane)
         .or_else(|| app.get_webview_window(&name))
-        .ok_or(REOPEN)?;
+        .ok_or_else(|| REOPEN.to_owned())
+        .inspect_err(start_failed)?;
     let state = app.state::<WebAccess>();
     #[cfg(contact_debug)]
     let opened = Instant::now();
     #[cfg(contact_debug)]
     let mut measurements = (crate::timings::WebReport::default(), 0);
-    let (key, mut start, retry, multiple) = begin(app, run_id, id, channel, lane, generation)?;
+    let (key, mut start, retry, multiple) =
+        begin(app, run_id, id, channel, lane, generation).inspect_err(start_failed)?;
     let result = (|| {
         let poll = script("poll", key, id, channel, retry, false);
         let mut first = true;

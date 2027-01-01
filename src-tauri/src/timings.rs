@@ -14,6 +14,11 @@ use std::{
 pub enum Stage {
     OpenVault,
     SaveVault,
+    VaultRetry,
+    VaultRecovered,
+    VaultFailure,
+    ProfileStartFailure,
+    CancelWeb,
     Export,
     Codex,
     Analyze,

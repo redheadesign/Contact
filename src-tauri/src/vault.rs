@@ -126,14 +126,68 @@ fn staged_file(dir: &Path, bytes: &[u8]) -> Result<NamedTempFile, String> {
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path.parent().ok_or("Не указана папка хранилища.")?;
-    staged_file(dir, bytes)?
-        .persist(path)
-        .map_err(|e| io_error(e.error))?;
+    let temp = staged_file(dir, bytes)?;
+    #[cfg(windows)]
+    publish_staged(temp, path, std::thread::sleep).map_err(io_error)?;
+    #[cfg(not(windows))]
+    temp.persist(path).map_err(|e| io_error(e.error))?;
     #[cfg(unix)]
     File::open(dir)
         .and_then(|d| d.sync_all())
         .map_err(io_error)?;
     Ok(())
+}
+
+// A scanner or another local reader can briefly pin the destination on
+// Windows. Retry only the atomic replace of the same sealed file. Never
+// delete the old vault, repeat a Telegram read or rerun a model request.
+#[cfg(windows)]
+const REPLACE_DELAYS_MS: [u64; 4] = [40, 120, 360, 600];
+
+#[cfg(windows)]
+fn publish_staged(
+    mut temp: NamedTempFile,
+    path: &Path,
+    mut wait: impl FnMut(std::time::Duration),
+) -> io::Result<()> {
+    let mut retries = 0;
+    loop {
+        let failed = match temp.persist(path) {
+            Ok(_) => {
+                #[cfg(contact_debug)]
+                if retries > 0 {
+                    crate::timings::sample(crate::timings::Stage::VaultRecovered, retries as u64);
+                }
+                return Ok(());
+            }
+            Err(error) => error,
+        };
+        // MoveFileExW can report ACCESS_DENIED even for a normal open
+        // reader. Do not retry a read-only file, directory or reparse point.
+        use windows_sys::Win32::Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+        };
+        let retry = matches!(
+            failed.error.raw_os_error().map(|code| code as u32),
+            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+        ) && retries < REPLACE_DELAYS_MS.len()
+            && fs::symlink_metadata(path).is_ok_and(|meta| {
+                use std::os::windows::fs::MetadataExt;
+                use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+                meta.is_file()
+                    && !meta.permissions().readonly()
+                    && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+            });
+        if !retry {
+            return Err(failed.error);
+        }
+        let delay = REPLACE_DELAYS_MS[retries];
+        #[cfg(contact_debug)]
+        crate::timings::sample(crate::timings::Stage::VaultRetry, delay);
+        retries += 1;
+        temp = failed.file;
+        wait(std::time::Duration::from_millis(delay));
+    }
 }
 
 pub fn pack(data: &Value, password: &str) -> Result<Vec<u8>, String> {
@@ -226,6 +280,72 @@ fn decrypt(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(windows)]
+    fn hold_reader(path: &Path) -> File {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)
+            .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_brief_reader_only_delays_the_atomic_replace() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LOCAL);
+        fs::write(&path, b"sealed-old").unwrap();
+        let mut reader = Some(hold_reader(&path));
+        let staged = staged_file(dir.path(), b"sealed-new").unwrap();
+        let mut delays = vec![];
+        publish_staged(staged, &path, |delay| {
+            assert_eq!(fs::read(&path).unwrap(), b"sealed-old");
+            delays.push(delay.as_millis());
+            if delays.len() == 2 {
+                drop(reader.take());
+            }
+        })
+        .unwrap();
+        assert_eq!(delays, [40, 120]);
+        assert_eq!(fs::read(&path).unwrap(), b"sealed-new");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_persistent_reader_cannot_cause_a_loop_or_lose_the_last_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LOCAL);
+        fs::write(&path, b"sealed-old").unwrap();
+        let reader = hold_reader(&path);
+        let staged = staged_file(dir.path(), b"sealed-new").unwrap();
+        let mut delays = vec![];
+        let result = publish_staged(staged, &path, |delay| {
+            assert!(delays.len() < 4);
+            delays.push(delay.as_millis());
+        });
+        assert!(result.is_err());
+        assert_eq!(delays, [40, 120, 360, 600]);
+        drop(reader);
+        assert_eq!(fs::read(&path).unwrap(), b"sealed-old");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn invalid_destination_is_not_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("not-a-file");
+        fs::create_dir(&nested).unwrap();
+        let staged = staged_file(dir.path(), b"sealed").unwrap();
+        let result = publish_staged(staged, &nested, |_| panic!("unexpected retry"));
+        assert!(result.is_err());
+        assert!(nested.is_dir());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn portable_archive_recovers_unicode_and_rejects_bad_password() {

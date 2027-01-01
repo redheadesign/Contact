@@ -144,6 +144,7 @@ fn published_debug(http: &Client) -> Reply<Option<Version>> {
     let response = http
         .get(INDEX)
         .header("Accept", "application/vnd.github+json")
+        .header("Cache-Control", "no-cache")
         .send()
         .map_err(|_| OFFLINE)?
         .error_for_status()
