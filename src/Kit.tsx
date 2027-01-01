@@ -25,12 +25,15 @@ export function CheckField({
 }
 
 // Keep short icon actions discoverable without permanent captions.
-export function Button({ title, ...props }: ComponentProps<typeof HeroButton> & { title?: string }) {
+export function Button({ title, hideHint, ...props }: ComponentProps<typeof HeroButton> & {
+  title?: string
+  hideHint?: boolean
+}) {
   if (!title) return <HeroButton {...props} />
   return (
-    <Tooltip delay={650} closeDelay={0}>
+    <Tooltip delay={650} closeDelay={0} isDisabled={hideHint}>
       <HeroButton {...props} />
-      <Tooltip.Content>{title}</Tooltip.Content>
+      <Tooltip.Content style={{ pointerEvents: 'none' }}>{title}</Tooltip.Content>
     </Tooltip>
   )
 }

@@ -1,10 +1,10 @@
 import { Button } from './Kit'
 import { Input } from '@heroui/react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ListView, EmptyState } from '#contact-list'
 import { Camera, Download, Search, SlidersHorizontal, X, Plus } from 'lucide-react'
 import { hasFilters, type Contact, type Filters } from './model'
-import { matchesIndexed, type ContactIndex } from './insights'
+import { directorySearch, type ContactIndex } from './insights'
 import { QuickFilters, quickOptions } from './Analysis'
 import { companyBrand } from './companies'
 import { BatterySort, orderByBattery, type BatteryOrder } from './BatterySort'
@@ -13,16 +13,13 @@ import { Battery, ContactName, Portrait, filterText } from './parts'
 // The detail and the list always use the same result set, including after a
 // company correction, an archive operation or a change of sort order.
 export function useDirectory(contacts: Contact[], filters: Filters, index: ContactIndex) {
-  const [size, more] = useState(100)
   const [order, sort] = useState<BatteryOrder>('original')
   const [selected, select] = useState<string>()
-  const rows = useMemo(() => {
-    const matches = contacts.filter(c => matchesIndexed(c, filters, index.byId.get(c.id)!))
-    return orderByBattery(matches, order)
-  }, [contacts, filters, index, order])
-  const visible = useMemo(() => rows.slice(0, size), [rows, size])
-  const focused = visible.find(c => c.id === selected) ?? visible[0]
-  return { rows, visible, focused, select, more, order, sort }
+  const search = useMemo(() => directorySearch(index), [index])
+  const sorted = useMemo(() => orderByBattery(contacts, order), [contacts, order])
+  const rows = useMemo(() => search(sorted, filters), [sorted, filters, search])
+  const focused = rows.find(c => c.id === selected) ?? rows[0]
+  return { rows, focused, select, order, sort }
 }
 
 type Props = {
@@ -47,14 +44,40 @@ export function Directory({
 }: Props) {
   const input = useRef<HTMLInputElement>(null)
   const scroll = useRef<HTMLDivElement>(null)
-  const { rows, visible, focused, order, sort, more } = directory
+  const moving = useRef(false)
+  const { rows, focused, order, sort } = directory
+  const hasRows = rows.length > 0
   const { query, ...other } = f
   const filtered = hasFilters(f)
   // Keep one-tap choices in place while switching. A compound filter still
   // has its own summary, so no extra criteria can be cleared accidentally.
-  const shortcuts = inDemo ? [] : quickOptions(index)
+  const shortcuts = useMemo(() => inDemo ? [] : quickOptions(index), [inDemo, index])
   const selected = shortcuts.find(({kind, value}) =>
     f[kind] === value && !hasFilters({ ...f, [kind]: undefined }))
+  // The virtualizer can reuse the focused element without a new focus event,
+  // e.g. ArrowUp immediately after End. Recheck on keyup in that case.
+  function followFocus(element: EventTarget) {
+    if (!moving.current || !(element instanceof HTMLElement) || !element.matches('.list-view__item')) return
+    moving.current = false
+    const contact = rows.find(c => c.id === element.dataset.key)
+    if (contact && (!active || contact !== focused)) select(contact)
+  }
+  function focusFirst() {
+    const list = scroll.current?.querySelector<HTMLElement>('.directory-scroll')
+    if (!list || !rows.length) return
+    const focus = () => {
+      if (document.activeElement !== input.current) return
+      const first = list.querySelector<HTMLElement>('[data-key="' + CSS.escape(rows[0].id) + '"]')
+      if (!first) return false
+      moving.current = true
+      first.focus()
+      return true
+    }
+    if (focus() === false) {
+      list.scrollTop = 0
+      requestAnimationFrame(focus)
+    }
+  }
   useEffect(() => {
     const shortcut = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.code === 'KeyK') {
@@ -66,9 +89,31 @@ export function Directory({
     window.addEventListener('keydown', shortcut)
     return () => window.removeEventListener('keydown', shortcut)
   }, [])
-  useEffect(() => {
-    scroll.current?.scrollTo(0, 0)
+  useLayoutEffect(() => {
+    // The virtualizer may restore its previous anchor in a layout effect.
+    // A new result set starts with the first contact, even from the last row.
+    const list = scroll.current?.querySelector('.directory-scroll')
+    if (!list) return
+    list.scrollTop = 0
+    const frame = requestAnimationFrame(() => { list.scrollTop = 0 })
+    return () => cancelAnimationFrame(frame)
   }, [f, order])
+  useEffect(() => {
+    const list = scroll.current?.querySelector<HTMLElement>('.directory-scroll')
+    if (!list) return
+    let height = list.clientHeight
+    const observer = new ResizeObserver(() => {
+      const previous = height
+      height = list.clientHeight
+      if (height >= previous) return
+      const focused = list.querySelector('.list-view__item:focus-visible')
+      if (!focused) return
+      const y = focused.getBoundingClientRect().top - list.getBoundingClientRect().top
+      if (y >= 0 && y < previous) focused.scrollIntoView({ block: 'nearest' })
+    })
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [hasRows])
   return (
     <section className="directory" aria-label="Контакты">
       <header className="directory-header">
@@ -91,7 +136,7 @@ export function Directory({
                   if (e.key === 'Enter' && focused) select(focused)
                   if (e.key === 'ArrowDown' && rows.length) {
                     e.preventDefault()
-                    scroll.current?.querySelector<HTMLElement>('.list-view__item')?.focus()
+                    focusFirst()
                   }
                   if (e.key === 'Escape' && query) {
                     e.preventDefault()
@@ -131,60 +176,16 @@ export function Directory({
         </EmptyState>
       ) : (
         <>
-          <div className="directory-scroll" ref={scroll} onKeyDownCapture={event => {
-            if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
-            const item = (event.target as Element).closest('.list-view__item')
-            if (!item || !scroll.current) return
-            const items = Array.from(scroll.current.querySelectorAll<HTMLElement>('.list-view__item'))
-            const pos = items.indexOf(item as HTMLElement)
-            const target = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
-              : pos + (event.key === 'ArrowDown' ? 1 : -1)
-            if (!items[target] || !visible[target]) return
-            event.preventDefault()
-            event.stopPropagation()
-            items[target].focus({ preventScroll: true })
-            items[target].scrollIntoView({ block: 'nearest' })
-            select(visible[target])
-          }}>
-            <div className="roster">
-              <ListView aria-label="Личная картотека" variant="secondary" onAction={id => {
-                const c = visible.find(v => v.id === id)
-                if (c) select(c)
-              }}>
-                {visible.map(c => {
-                  const insight = index.byId.get(c.id)!
-                  const {company, role} = insight
-                  const brand = company && companyBrand(company)
-                  const inName = (text: string) => c.name.toLowerCase().includes(text.toLowerCase())
-                  const work = [
-                    role && !inName(role) && role,
-                    company && !inName(company) && !(role && brand && (brand.mark || brand.icon)) && company,
-                  ].filter(Boolean).join(', ')
-                  return (
-                    <ListView.Item id={c.id} key={c.id} textValue={c.name}>
-                      <ListView.ItemContent>
-                        <Portrait c={c} />
-                        <div className="brief" title={inDemo ? undefined : status(c)} aria-current={active && c.id === focused?.id || undefined}>
-                          <ListView.Title><ContactName c={{ ...c, company }} /></ListView.Title>
-                          <ListView.Description>
-                            {work ||
-                              (insight.review && 'Нужно проверить') || c.telegram || c.conferences[0]}
-                          </ListView.Description>
-                        </div>
-                      </ListView.ItemContent>
-                      <ListView.ItemAction>
-                        <span className="charge">
-                          <Battery c={c} />
-                        </span>
-                      </ListView.ItemAction>
-                    </ListView.Item>
-                  )
-                })}
-              </ListView>
-            </div>
-            {visible.length < rows.length && (
-              <Button variant="ghost" className="link bottom" onPress={() => more(n => n + 100)}>Показать ещё</Button>
-            )}
+          <div className="roster" ref={scroll}
+            onPointerDownCapture={() => { moving.current = false }}
+            onKeyDownCapture={e => {
+              moving.current = ['ArrowDown', 'ArrowUp', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)
+            }}
+            onFocusCapture={e => followFocus(e.target)}
+            onKeyUpCapture={e => followFocus(e.target)}>
+            <CurrentContact.Provider value={active ? focused?.id : undefined}>
+              <Roster rows={rows} index={index} inDemo={inDemo} select={select} status={status} />
+            </CurrentContact.Provider>
           </div>
           <footer>
             <span aria-live="polite">{filtered || query ? 'Найдено' : 'Всего'} {rows.length.toLocaleString('ru-RU')}</span>
@@ -195,4 +196,60 @@ export function Directory({
       )}
     </section>
   )
+}
+
+// The collection only changes with the results. Moving the selection updates
+// aria-current without rebuilding the portraits, meters or React Aria items.
+const CurrentContact = createContext<string | undefined>(undefined)
+function Brief({ id, title, children }: { id: string; title?: string; children: ReactNode }) {
+  const active = useContext(CurrentContact) === id
+  return <div className="brief" title={title} aria-current={active || undefined}>{children}</div>
+}
+
+function Roster({ rows, index, inDemo, select, status }:
+  Pick<Props, 'select' | 'status' | 'index' | 'inDemo'> & { rows: Contact[] }) {
+  const action = useRef(select)
+  useLayoutEffect(() => { action.current = select }, [select])
+  return useMemo(() => (
+    <ListView virtualized rowHeight={68} className="directory-scroll" aria-label="Личная картотека"
+      variant="secondary" items={rows} dependencies={[index, inDemo, status]}
+      onAction={id => {
+        const c = rows.find(v => v.id === id)
+        if (c) action.current(c)
+      }}>
+      {c => (
+        <ListView.Item id={c.id} key={c.id} textValue={c.name}>
+          <RowContent c={c} index={index} inDemo={inDemo} status={status} />
+        </ListView.Item>
+      )}
+    </ListView>
+  ), [rows, index, inDemo, status])
+}
+
+function RowContent({ c, index, inDemo, status }: Pick<Props, 'index'|'inDemo'|'status'> & { c: Contact }) {
+  const insight = index.byId.get(c.id)!
+  const {company, role} = insight
+  const brand = company && companyBrand(company)
+  const inName = (text: string) => c.name.toLowerCase().includes(text.toLowerCase())
+  const work = [
+    role && !inName(role) && role,
+    company && !inName(company) && !(role && brand && (brand.mark || brand.icon)) && company,
+  ].filter(Boolean).join(', ')
+  return <>
+    <ListView.ItemContent>
+      <Portrait c={c} />
+      <Brief id={c.id} title={inDemo ? undefined : status(c)}>
+        <ListView.Title><ContactName c={{ ...c, company }} /></ListView.Title>
+        <ListView.Description>
+          {work ||
+            (insight.review && 'Нужно проверить') || c.telegram || c.conferences[0]}
+        </ListView.Description>
+      </Brief>
+    </ListView.ItemContent>
+    <ListView.ItemAction>
+      <span className="charge">
+        <Battery c={c} />
+      </span>
+    </ListView.ItemAction>
+  </>
 }

@@ -128,6 +128,9 @@ const userRx = /^@?[A-Za-z][A-Za-z0-9_]{2,31}$/
 export const handle = (s?: string) =>
   s && userRx.test(s.trim()) ? '@' + s.trim().replace(/^@/, '') : ''
 export const uniq = (a: string[]) => [...new Set(a.map((x) => x.trim()).filter(Boolean))]
+export function searchText(c: Contact, role = c.role, company = c.company) {
+  return normalize([c.name, c.telegram, role, company, c.bio, c.channel, ...c.conferences].join(' '))
+}
 export function matches(card: Contact, f: Filters, c = accepted(card)) {
   if (f.role && normalize(c.role) !== normalize(f.role)) return false
   if (f.company && normalize(c.company) !== normalize(f.company)) return false
@@ -139,9 +142,7 @@ export function matches(card: Contact, f: Filters, c = accepted(card)) {
     return false
   if (f.minCompleteness && filled(c) < f.minCompleteness) return false
   if (!f.query?.trim()) return true
-  const blob = normalize(
-    [c.name, c.telegram, c.role, c.company, c.bio, c.channel, ...c.conferences].join(' '),
-  )
+  const blob = searchText(c)
   return normalize(f.query)
     .split(' ')
     .every((s) => blob.includes(s))

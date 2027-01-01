@@ -25,8 +25,10 @@ export async function exerciseMotion(page, snapshot) {
   await page.emulateMedia({ colorScheme:'light', reducedMotion:'no-preference' })
   await page.evaluate(() => {
     const contacts = Array.from({length:42},(_,i) => ({
-      id:crypto.randomUUID(), name:'Профиль ' + (i+1), tgId:String(i+1), telegram:'',
-      company:i%2 ? 'Альфа-Банк' : 'Т-Банк', role:'Дизайнер', manual:['company','role'],
+      id:crypto.randomUUID(), name:'Профиль ' + (i+1), tgId:String(i+1),
+      telegram:i===41 ? '@demo_tbank' : '',
+      company:i===41 ? '' : ['Т-Банк','Альфа-Банк','Студия Маяк'][i%3],
+      role:'Дизайнер', manual:i===41 ? ['role'] : ['company','role'],
       source:'Профиль', channelSource:'', channel:'', bio:'', updatedAt:'2026-01-01T10:00:00Z',
       conferences:['Конференция'], exportable:false,
     }))
@@ -50,7 +52,9 @@ export async function exerciseMotion(page, snapshot) {
     observer.observe(document.querySelector('.detail-pane'),{subtree:true,childList:true})
   })
 
-  await rows.nth(18).click()
+  await page.locator('.directory-scroll').evaluate(el => { el.scrollTop = 16 * 68 })
+  await rows.getByText('Профиль 19',{exact:true}).click()
+  await rows.locator('.brief[aria-current=true]').getByText('Профиль 19',{exact:true}).waitFor()
   const top = () => page.locator('.directory-scroll').evaluate(el => el.scrollTop)
   const position = await top()
   assert.ok(position > 0)
@@ -83,6 +87,18 @@ export async function exerciseMotion(page, snapshot) {
   await page.setViewportSize({width:700,height:580})
   await page.emulateMedia({ colorScheme:'dark', reducedMotion:'reduce' })
   await aligned()
+  const bar = page.locator('.index-scroll')
+  const rects = () => bar.evaluate(el => [...el.querySelectorAll('button')].map(b => [b.offsetLeft,b.offsetWidth]))
+  const positions = await rects()
+  assert.equal(positions.length,4)
+  assert.ok(await bar.evaluate(el => el.scrollWidth <= el.clientWidth))
+  for (const pill of await bar.locator('button').all()) {
+    await pill.click()
+    assert.equal(await pill.getAttribute('aria-pressed'),'true')
+    assert.deepEqual(await rects(),positions)
+  }
+  await button('Сбросить фильтры').click()
+  await settle()
   await page.evaluate(() => { window.transitions.length = 0 })
   await rows.first().click()
   await nav('Спросить Codex').click()

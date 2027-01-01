@@ -1,6 +1,6 @@
 import { canonicalCompany, companySearchTerms } from './companies'
 import { analyzeContact, type Insight } from './evidence'
-import { matches, normalize, profileMissing, type Contact, type Filters } from './model'
+import { hasFilters, matches, normalize, profileMissing, searchText, type Contact, type Filters } from './model'
 export { canonicalCompany, analyzeContact }
 export type { Confidence, Insight } from './evidence'
 export type Facet = { name: string; count: number }
@@ -58,9 +58,35 @@ export function matchesIndexed(c: Contact, f: Filters, insight: Insight) {
   if (mode === 'missing' && !profileMissing(c)) return false
   if (company && normalize(canonicalCompany(company)) !== normalize(insight.company)) return false
   if (role && normalize(role) !== normalize(insight.role)) return false
-  const row = { ...c, role: insight.role, company: insight.company }
-  if (Object.keys(raw).length && !matches(c, raw, row)) return false
+  if (hasFilters(raw) && !matches(c, raw, { ...c, role: insight.role, company: insight.company })) return false
   if (!query?.trim()) return true
+  const text = indexedText(c, insight)
+  return normalize(query).split(' ').every(word => text.includes(word))
+}
+
+function indexedText(c: Contact, insight: Insight) {
   const terms = insight.company && companySearchTerms(insight.company)
-  return matches(c, { query }, {...row, company: [insight.company, terms].join(' ') })
+  return searchText(c, insight.role, insight.company + ' ' + terms)
+}
+
+// Scope the cache to an immutable index. Editing a contact, switching vaults
+// or locking the app releases it. Don't normalize every bio on every key.
+export function directorySearch(index: ContactIndex) {
+  const cache = new WeakMap<Contact, string>()
+  return (list: Contact[], { query, ...filters }: Filters) => {
+    const filtered = hasFilters(filters)
+    const words = query?.trim() ? normalize(query).split(' ') : []
+    if (!filtered && !words.length) return list
+    return list.filter(c => {
+      const insight = index.byId.get(c.id)!
+      if (filtered && !matchesIndexed(c, filters, insight)) return false
+      if (!words.length) return true
+      let text = cache.get(c)
+      if (text === undefined) {
+        text = indexedText(c, insight)
+        cache.set(c, text)
+      }
+      return words.every(word => text.includes(word))
+    })
+  }
 }

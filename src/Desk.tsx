@@ -1,6 +1,6 @@
 import { Button } from '@heroui/react'
 import { CheckField } from './Kit'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import {
   ArrowDownCircle,
@@ -63,6 +63,7 @@ import type { Effort, RunProgress } from './batchTypes'
 import { collections, moveCard, pruneReviews, status } from './review'
 import { CodexChat, type Conversation } from './CodexChat'
 
+const noImages: Record<string, string> = {}
 const titles = {
   settings: 'Настройки',
   updates: 'Обновления',
@@ -149,13 +150,15 @@ export function Desk(props: {
     [{ existing, linked, refreshed }, summarize] = useState({ existing: 0, linked: 0, refreshed: 0 }),
     [permit, allow] = useState(false),
     [outbound, allowExport] = useState(false)
-  const [filters, filter] = useState<Filters>({}),
+  const [filters, setFilters] = useState<Filters>({}),
     [note, notify] = useState(''),
     [msg, fail] = useState(''),
     [busy, wait] = useState(false)
   const [request, ask] = useState<Request>(),
     [changes, compare] = useState<Contact>()
   const directory = useDirectory(subset, filters, visibleIndex)
+  const rowStatus = useCallback((c: Contact) =>
+    status(c, visibleIndex.byId.get(c.id)!, data.reviews?.[keyFor(c)]), [visibleIndex, data.reviews])
   const fromSettings = useRef(false)
   const current = !page && tab === 'contacts' ? directory.focused ?? pending
     : data.contacts.find(c => c.id === pending.id) ?? pending
@@ -310,7 +313,6 @@ export function Desk(props: {
     pauseAnalysis()
     setScope(undefined)
     setPictures(undefined)
-    directory.select(undefined)
     directory.sort('original')
     if (value) simulateWrite({ contacts: examples(), deleted: {} })
     simulate(value)
@@ -403,10 +405,13 @@ export function Desk(props: {
       }
     }
   }
+  function filter(f: Filters) {
+    directory.select(undefined)
+    setFilters(f)
+  }
   function selectScope(value?: Scope, f: Filters = {}) {
     setScope(value)
     filter(f)
-    directory.select(undefined)
   }
   function runAnalysis(cloud: boolean, incoming?: Contact[], notices: string[] = []) {
     if (working.current || demo) return
@@ -658,8 +663,8 @@ export function Desk(props: {
 
   return (
     <Preferences.Provider value={{effort, changeEffort, model, changeModel, instruction, setInstruction}}>
-    <LocalPhotos.Provider value={data.avatars ?? {}}>
-    <CompanyLogos.Provider value={data.companyLogos ?? {}}>
+    <LocalPhotos.Provider value={data.avatars ?? noImages}>
+    <CompanyLogos.Provider value={data.companyLogos ?? noImages}>
       <main className="shell">
         <Navigation
           selected={page === 'updates' && updates.notice ? 'updates' : section}
@@ -700,7 +705,7 @@ export function Desk(props: {
                 index={visibleIndex}
                 scope={scope && (scope === 'all' ? 'Контакты' : labels[scope])}
                 resetScope={() => { selectScope(); navigate() }}
-                status={c => status(c, visibleIndex.byId.get(c.id)!, data.reviews?.[keyFor(c)])}
+                status={rowStatus}
                 fetchPhotos={!demo && !scope && totalTg && !photoCount ? () => startPhotos() : undefined}
                 filters={filters}
                 setFilters={f => {

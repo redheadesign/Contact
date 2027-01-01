@@ -1,9 +1,45 @@
 import { describe, expect, it } from 'vitest'
-import { analyzeContact, indexContacts, matchesIndexed } from './insights'
-import { completeness, empty, fromProfile, type Contact } from './model'
+import { analyzeContact, directorySearch, indexContacts, matchesIndexed } from './insights'
+import { completeness, empty, fromProfile, type Contact, type Filters } from './model'
 
 const card = (values: Partial<Contact> = {}): Contact => ({
   ...empty(), name: 'Ирина Демо', source: 'Telegram Web', exportable: false, ...values,
+})
+
+describe('directory search', () => {
+  it('keeps the filtered order, aliases and unconfirmed evidence rules while typing', () => {
+    const rows = [
+      card({name:'Семён', bio:'Аналитик в Т-Банке', conferences:['DevFest'], channel:'@demo_channel'}),
+      card({name:'Семён | Т-Банк', telegram:'@demo_tbank', conferences:['DevFest']}),
+      card({name:'Семён', company:'Т-Банк', manual:['company'], channelState:'none', profileState:'checked'}),
+      card({name:'Профиль', telegram:'@demo_tbank', channelState:'unknown'}),
+    ]
+    const index = indexContacts(rows)
+    const search = directorySearch(index)
+    expect(search(rows, {})).toBe(rows)
+    expect(search(rows, {query:'   '})).toBe(rows)
+    const sorted = rows.slice().reverse()
+    expect(search(sorted, {query:'семен Tinkoff'})).toEqual([rows[2],rows[0]])
+    expect(search(rows, {query:'DEVfest  семЁн   аналитик @demo_channel'})).toEqual([rows[0]])
+    const filters: Filters[] = [
+      {company:'Тинькофф'}, {role:'аналитик'}, {conference:'devfest'}, {hasChannel:true},
+      {hasChannel:false}, {minCompleteness:3}, {insight:'review'}, {insight:'missing'}, {insight:'unknown'},
+    ]
+    for (const f of filters) for (const query of ['сем', 'Тинькофф', '@demo_tbank', '', '  ']) {
+      const expected = sorted.filter(c => matchesIndexed(c, {...f,query}, index.byId.get(c.id)!))
+      expect(search(sorted, {...f,query})).toEqual(expected)
+    }
+  })
+
+  it('never carries an old search result over to a corrected profile with the same id', () => {
+    const old = card({name:'Профиль', bio:'Работаю в Т-Банке'})
+    const next = {...old, bio:'Работаю в Сбере'}
+    const query = {query:'Tinkoff'}
+    expect(directorySearch(indexContacts([old]))([old], query)).toEqual([old])
+    const search = directorySearch(indexContacts([next]))
+    expect(search([next], query)).toEqual([])
+    expect(search([next], {query:'Сбер'})).toEqual([next])
+  })
 })
 
 describe('local affiliation evidence', () => {

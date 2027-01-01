@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from 'react'
+import { createContext, useContext, useLayoutEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { labels, type Scope, type Summary } from './summary'
 import type { Effort, RunProgress } from './batchTypes'
@@ -49,26 +49,60 @@ function Icon({ kind, name }: { kind: Key; name: string }) {
 export function QuickFilters({ items, selected, query, choose }: {
   items: Shortcut[]; selected?: Shortcut; query?: string; choose: FilterAction
 }) {
+  const bar = useRef<HTMLDivElement>(null)
+  const [condensed, setCondensed] = useState(false)
+  useLayoutEffect(() => {
+    const node = bar.current
+    if (!node) return
+    // Drop secondary counts before shortening names. Check the actual font
+    // and labels, since the same pane can hold three logos or long chat names.
+    const buttons = Array.from(node.querySelectorAll('button'))
+    const facets = buttons.filter(b => b.dataset.kind !== 'insight')
+    const clipped = () => facets.some(b => {
+      const label = b.querySelector('.index-label')
+      return label && label.scrollWidth > label.clientWidth
+    })
+    const fit = () => {
+      for (const b of facets) delete b.dataset.show
+      if (node.scrollWidth <= node.clientWidth) {
+        setCondensed(clipped())
+        return
+      }
+      setCondensed(true)
+      for (const b of facets) b.dataset.show = 'name'
+      if (!clipped()) return
+      const brands = facets.filter(b => b.querySelector('[data-brand]:not([data-brand=initial])'))
+      for (const b of facets) b.dataset.show = brands.includes(b) ? 'brand' : 'text'
+      if (node.scrollWidth > node.clientWidth) {
+        for (const b of brands) b.dataset.show = 'icon'
+      }
+    }
+    fit()
+    const observer = new ResizeObserver(fit)
+    observer.observe(node)
+    document.fonts.addEventListener('loadingdone', fit)
+    return () => {
+      observer.disconnect()
+      document.fonts.removeEventListener('loadingdone', fit)
+    }
+  }, [items])
   if (!items.length) return null
   return (
     <div className="index-tools" role="group" aria-label="Быстрые фильтры">
-      <div className="index-scroll" onWheel={event => {
-        const bar = event.currentTarget
-        if (!event.ctrlKey && !event.deltaX && bar.scrollWidth > bar.clientWidth)
-          bar.scrollLeft += event.deltaY
-      }}>
+      <div className="index-scroll" ref={bar}>
         {items.map(item => {
           const { kind, value, label, count } = item
           const active = selected === item
           return (
-            <Button key={kind + value} size="sm" variant="ghost" className="index-pill"
+            <Button key={kind + value} size="sm" variant="ghost" className="index-pill" data-kind={kind}
               aria-pressed={active} aria-label={active ? 'Сбросить фильтры' : label + ' ' + count}
               aria-description={active ? label + ' ' + number(count) : undefined}
-              title={kind === 'insight' ? 'Нужно проверить' : label}
+              title={(kind === 'insight' ? 'Нужно проверить' : label) + ' (' + number(count) + ')'}
+              hideHint={kind !== 'insight' && !condensed && !active}
               onPress={() => choose(active ? { query } : { query, [kind]: value })}>
               {kind === 'insight' ? <CircleHelp size={15}/> : <Icon kind={kind} name={label}/>}
-              <span>{label}</span>
-              <b aria-hidden>{number(count)}{active && <X size={14} />}</b>
+              <span className="index-label">{label}</span>
+              <b aria-hidden><span>{number(count)}</span>{active && <X size={14} />}</b>
             </Button>
           )
         })}
