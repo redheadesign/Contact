@@ -3,6 +3,7 @@ import { Input } from '@heroui/react'
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ListView, EmptyState } from '#contact-list'
 import { Camera, Download, Search, SlidersHorizontal, X, Plus } from 'lucide-react'
+import { EmptyArt } from './EmptyArt'
 import { hasFilters, type Contact, type Filters } from './model'
 import { directorySearch, type ContactIndex } from './insights'
 import { QuickFilters, quickOptions } from './Analysis'
@@ -168,7 +169,7 @@ export function Directory({
       )}
       {!index.byId.size ? null : !rows.length ? (
         <EmptyState className="directory-empty">
-          <Search size={24} />
+          <EmptyArt name="search" />
           <h2>Никого не нашли</h2>
           <Button variant="ghost" className="link" onPress={() => { set({}); input.current?.focus() }}>
             {query ? filtered ? 'Сбросить поиск и фильтры' : 'Очистить запрос' : 'Показать всех'}

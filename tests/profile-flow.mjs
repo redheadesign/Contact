@@ -16,8 +16,17 @@ export async function exerciseProfiles(page, snapshot) {
     s.data = {contacts,deleted:{},reviews:{'tg:15':{archived:'personal'}}}
     s.webLogin = true
     s.reads = []
+    s.poolClosed = 0
     const call = window.__TAURI_INTERNALS__.invoke
     window.__TAURI_INTERNALS__.invoke = async (command,args) => {
+      // Short queues stay on lane zero. Both pause and completion must
+      // still relinquish the grant for that run before another read.
+      if (command === 'telegram_web_pool') {
+        if (args.workers !== 0 || args.runId !== s.data.profileRun?.id)
+          throw new Error('Unexpected reader pool change')
+        s.poolClosed++
+        return 0
+      }
       if (command === 'telegram_web_profile') {
         if (!s.consent || s.webVisible || args.runId !== s.data.profileRun.id || args.channel!=='linked')
           throw new Error('Invalid web profile scope')
@@ -60,6 +69,7 @@ export async function exerciseProfiles(page, snapshot) {
   assert.ok(Math.abs(fraction - .25) < .003)
   await button('Пауза').click()
   await page.getByText('Обновление на паузе').waitFor()
+  assert.equal(await page.evaluate(()=>window.fixture.poolClosed),1)
   assert.deepEqual(await page.evaluate(()=>[window.fixture.batches.length, window.fixture.data.profileRun.items[0].state]),[0,'ready'])
   assert.ok(await option.isChecked())
   const resume = page.locator('.run-card').getByRole('button',{name:'Продолжить',exact:true})
@@ -79,6 +89,7 @@ export async function exerciseProfiles(page, snapshot) {
   await consent.click()
   await button('Продолжить').click()
   await page.getByText('Ответы Codex получены').waitFor()
+  assert.equal(await page.evaluate(()=>window.fixture.poolClosed),2)
   await snapshot(page,'telegram-finish')
   const result = await page.evaluate(()=>({
     calls:window.fixture.batches,reads:window.fixture.reads,

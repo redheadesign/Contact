@@ -25,6 +25,7 @@ export type ProfileRun = {
   // Length of the immutable prefix already transferred to data.analysis.
   prepared?: number
   probes?: number
+  sourceRepairs?: {next?:true; retries?:true}
   throughput?: Throughput
 }
 type Result = {
@@ -68,15 +69,43 @@ export function startProfiles(data: Data, prefs: Pick<ProfileRun, 'effort' | 'mo
     prepared:0, effort:prefs.effort, model:prefs.model, instruction:prefs.instruction.trim()}}
 }
 
+// Restored retries can finish ahead of thousands of ordinary profiles.
+// Form full groups from completed rows, without moving the prepared prefix
+// or reordering requests. Do this only before source preparation or after
+// it has finished: native preparation reports positions in this snapshot.
+function batchReady(items:ProfileItem[], prepared = 0) {
+  if (items.length-prepared < batchSize) return items
+  let gap = -1, done = 0
+  for (let i=prepared; i<items.length; i++) {
+    if (items[i].state !== 'queued') done++
+    else if (gap < 0) gap = i
+  }
+  const end = prepared + done - done%batchSize
+  if (gap < 0 || gap >= end) return items
+  const prefix = items.slice(0,gap)
+  const rest:ProfileItem[] = []
+  for (let i=gap; i<items.length; i++) {
+    const item = items[i]
+    if (prefix.length < end && item.state !== 'queued') prefix.push(item)
+    else rest.push(item)
+  }
+  return prefix.concat(rest)
+}
+
 // 0.12.0/1 could stop in the middle of a streak. Give the earlier misses
 // one retry at the back, without revisiting any successfully read cards.
 export function resumeProfiles(data:Data):Data {
   const run = data.profileRun
-  if (!run || run.prepared !== undefined || data.analysis) return data
+  if (!run) return data
+  if (run.prepared !== undefined) {
+    const items = batchReady(run.items,run.prepared)
+    return items === run.items ? data : {...data,profileRun:{...run,items}}
+  }
+  if (data.analysis) return data
   const retry = run.items.filter(i=>i.state==='unavailable')
     .map(i=>({...i, state:'queued' as const, retry:true}))
   return {...data, profileRun:{...run, prepared:0,
-    items:[...run.items.filter(i=>i.state!=='unavailable'),...retry]}}
+    items:batchReady([...run.items.filter(i=>i.state!=='unavailable'),...retry])}}
 }
 
 export function profileProgress(run: ProfileRun): ProfileProgress {
@@ -146,7 +175,8 @@ export type ProfileRunner = {
   read: () => Data
   commit: (apply:(current:Data)=>Data) => Promise<void>
   connect: (signal:AbortSignal, login:()=>void) => Promise<void>
-  prepare?: (runId:string, group:(current:[number,number])=>void) => Promise<{restored?:number[]}|void>
+  prepare?: (runId:string, group:(current:[number,number])=>void,
+    focus?:'next'|'retries') => Promise<{restored?:number[]}|void>
   request: (runId:string, item:ProfileItem, lane:number) => Promise<ProfileReply>
   resize?: Resize
   capacity?: import('./profileReaders').CheckCapacity
@@ -209,7 +239,7 @@ export async function collectProfiles({read,commit,connect,prepare,request,progr
       const later = (row:ProfileItem) => row.state === 'queued' && row.retry && buffer.has(row.id)
       const throughput=stats.trials.length ? {...stats,trials:[...stats.trials]} : data.profileRun.throughput
       return {...data, reviews, contacts, profileRun:{...data.profileRun,probes,throughput,
-        items:[...items.filter(row=>!later(row)),...items.filter(later)]}}
+        items:batchReady([...items.filter(row=>!later(row)),...items.filter(later)],data.profileRun.prepared)}}
     })
     buffer.clear()
     if (wake && live()) await checkpoint?.()
@@ -217,6 +247,7 @@ export async function collectProfiles({read,commit,connect,prepare,request,progr
   let previous: Data | undefined
   let cards = new Map<string,Contact>()
   let misses = 0
+  let deferredStreak = 0, newlyDeferred = 0
   const restored = new Set<number>()
   if (!live()) return
   if (meter.done < meter.total) {
@@ -234,15 +265,39 @@ export async function collectProfiles({read,commit,connect,prepare,request,progr
   try {
     if (live()) report('reading')
     // A resumed queue may have thousands of items before the old retries.
-    // Retry only confirmed matches early. Leave the persisted analysis order
-    // and all newly deferred items untouched.
+    // Retry only confirmed matches early. Prepared groups stay immutable.
     const queued = run.items.filter((item,i)=>item.state==='queued' && !restored.has(i))
     const pending = restored.size
       ? run.items.filter((item,i)=>item.state==='queued' && restored.has(i)).concat(queued)
       : queued
     let finished = run.items.length - pending.length
+    // A long run can outlive Web K's in-memory peer cache. Revisit only
+    // matching member lists between reads, never with other lanes in flight.
+    // Persist each attempt before making it, including across a crash.
+    async function repair(focus:'next'|'retries') {
+      if (!prepare || !live() || (meter.workers ?? 1) !== 1 ||
+          read().profileRun?.sourceRepairs?.[focus]) return
+      await flush()
+      if (!live()) return
+      await commit(data=>{
+        const current=data.profileRun
+        if (!live() || current?.id!==runId) return data
+        return {...data,profileRun:{...current,sourceRepairs:{...current.sourceRepairs,[focus]:true}}}
+      })
+      if (!live()) return
+      report('sources')
+      try {
+        await prepare(runId,group=>{meter.group=group; report('sources')},focus)
+      } finally { delete meter.group }
+      report('reading')
+      savedAt=now()
+    }
     const results=readQueue({runId,pending,resize,capacity,stats,live,now,
-      before:async item=>{ if(item.retry && buffer.has(item.id)) await flush() },
+      before:async item=>{
+        if (item.retry && buffer.has(item.id)) await flush()
+        if (item.retry && newlyDeferred>=10) await repair('retries')
+        else if (!item.retry && deferredStreak>=10) await repair('next')
+      },
       change:workers=>{
         meter.workers=workers
         completed.length=0
@@ -263,6 +318,10 @@ export async function collectProfiles({read,commit,connect,prepare,request,progr
     })
     for await (const {item,card:c,reply} of results) {
       if (!live()) return
+      if (reply?.status==='deferred' && !item.retry) {
+        deferredStreak++
+        newlyDeferred++
+      } else deferredStreak=0
       if (!c || !reply) {
         buffer.set(item.id,{item:{...item,state:'changed'}})
       } else {

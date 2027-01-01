@@ -1,7 +1,8 @@
 import { Button } from './Kit'
 import { Input } from '@heroui/react'
 import { EmptyState, Segment } from '#contact-list'
-import { Archive as Box, ArchiveRestore, Search, X } from 'lucide-react'
+import { ArchiveRestore, Search, X } from 'lucide-react'
+import { EmptyArt } from './EmptyArt'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { keyFor, matches, type Contact, type Review } from './model'
 import { ContactName, Portrait } from './parts'
@@ -30,7 +31,7 @@ export function ArchiveList({ cards, reviews, select, restore, busy }: {
     positions.delete(cards)
   }, [cards])
   if (!cards.length) return <EmptyState className="archive-empty">
-    <Box size={32} /><h2>Архив пуст</h2>
+    <EmptyArt name="archive" /><h2>Архив пуст</h2>
   </EmptyState>
 
   const rows = cards.filter(c => {
@@ -63,7 +64,7 @@ export function ArchiveList({ cards, reviews, select, restore, busy }: {
     <div ref={scroll} className="archive-results">
       {!rows.length ? (
         <EmptyState className="archive-empty">
-          <Search size={26} /><h2>Никого не нашли</h2>
+          <EmptyArt name="search" /><h2>Никого не нашли</h2>
           <Button variant="ghost" className="link" onPress={() => filter('', 'all')}>Показать всех</Button>
         </EmptyState>
       ) : (

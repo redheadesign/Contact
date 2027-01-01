@@ -59,7 +59,7 @@ export async function runProfilePipeline(options:Options) {
   const live = () => !signal.aborted && read().profileRun?.id === initial.id
   if (read().analysis && read().analysis?.id !== initial.id)
     throw new Error('В картотеке другая очередь разбора.')
-  if (initial.prepared === undefined) await commit(resumeProfiles)
+  await commit(resumeProfiles)
   if (!live()) return
 
   // Serialize writes and legacy single-window readers. The native pool

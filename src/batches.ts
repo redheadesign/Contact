@@ -159,7 +159,7 @@ export async function processRun({ read, commit, signal, request, onProgress, so
       cards.push(card)
       inputs.push(input)
     }
-    const batch = makeBatch(inputs)
+    const batch = makeBatch(inputs, retries > 0)
     if (start.instruction) batch.instruction = start.instruction
     const updates = new Map<string, { before: Contact; after: Contact; hash: string }>()
     const unresolved = new Map<string, Contact>()

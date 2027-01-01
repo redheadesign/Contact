@@ -39,6 +39,7 @@ button.link:is(:active, [data-pressed]) { text-decoration: underline; }
   to { opacity: 1; scale: 1; }
 }
 @media (prefers-reduced-motion: no-preference) {
+  .empty-art { animation: lift 200ms var(--settle); }
   .profile-commands, .profile-evidence, .profile-confirmed, .run-card > .analysis-run,
   .directory .applied, .index-pill > b svg {
     animation: reveal 175ms var(--settle);

@@ -57,7 +57,6 @@
   flex-direction: column;
   gap: 14px;
 }
-.codex-intro > svg { color: var(--accent); }
 .codex-intro h2 {
   font-size: clamp(24px, 5cqi, 30px);
   margin-bottom: 16px;
@@ -80,6 +79,8 @@
   gap: 10px;
   font-weight: 485;
 }
+.codex-example > span { text-wrap: balance; }
+.codex-example .codex-target { white-space: nowrap; }
 .codex-example svg { color: var(--accent); }
 .codex-turn {
   display: grid;

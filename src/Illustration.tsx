@@ -1,4 +1,4 @@
-// Local, decorative portraits for example records and the empty state.
+// Decorative portraits used only by the built-in examples.
 const people = [
   { bg: '#ffdecd', shirt: '#3154dd', skin: '#ffbc8f', hair: '#512b39' },
   { bg: '#d3e2ff', shirt: '#24355c', skin: '#f5ad7f', hair: '#302835' },

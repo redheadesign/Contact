@@ -3,13 +3,13 @@
   align-items: center;
   justify-content: center;
   flex-direction: column;
-  min-height: min(50dvh, 360px);
+  height: 100%;
+  min-height: 204px;
   gap: 12px;
   padding: 28px 8px;
   text-align: center;
 }
-.archive-empty > svg { color: var(--sub); }
-.archive-empty h2 { font-size: 19px; }
+.archive-empty h2 { color: var(--ink); font-size: 19px; }
 .archive-list {
   display: flex;
   flex-direction: column;

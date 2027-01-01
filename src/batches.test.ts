@@ -29,6 +29,36 @@ async function fixture(size: number) {
 }
 
 describe('Первичная обработка', () => {
+  it('подсказывает номера только в повторе и не принимает чужую компанию по этой подсказке', async () => {
+    const cards=[make(1),{...make(2),bio:'Аналитик в Альфа-Банке'}, {...make(3),bio:'Дизайнер в Яндексе'}]
+    let data=await start({contacts:cards,deleted:{}})
+    const seen:Batch[]=[]
+    await processRun({read:()=>data,commit:async apply=>{data=apply(data)},signal:new AbortController().signal,
+      request:async b=>{
+        seen.push(b)
+        if (seen.length===1) return {rows:[[1,1,1,1,[1],[1]]]}
+        const row = (i:number):Row=>{
+          const [[cs,rs]]=b.codes![i]
+          return [i+1,1,cs[0],rs[0],[1],[1]]
+        }
+        if (seen.length===2) {
+          const wrong=row(1)
+          wrong[2]=row(0)[2]
+          return {rows:[row(0),wrong]}
+        }
+        return {rows:[row(0)]}
+      }})
+    expect(seen.map(b=>b.people.length)).toEqual([3,2,1])
+    expect(seen[0]).not.toHaveProperty('codes')
+    expect(seen[1].codes).toEqual([[[[1],[1]]],[[[2],[2]]]])
+    expect(seen[2].codes).toEqual([[[[1],[1]]]])
+    expect(seen[2].people[0].fragments).toEqual(seen[0].people[2].fragments)
+    expect(JSON.stringify(seen)).not.toMatch(/not_for_codex|Закрытый форум|Фамилия/)
+    expect(data.contacts.map(c=>c.company)).toEqual(['Т-Банк','Альфа-Банк','Яндекс'])
+    expect(JSON.stringify(data)).not.toContain('"codes":')
+    expect(remaining(data.analysis)).toBe(0)
+  })
+
   it('после возобновления сохраняет 119 готовых ответов, повторяет только недостающий', async () => {
     const store=await fixture(120)
     let calls=0

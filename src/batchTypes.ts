@@ -6,6 +6,9 @@ export type Batch = {
   companies: string[]
   roles: string[]
   people: { id: number; fragments: Fragment[] }[]
+  // Retry-only indices into the existing company and role dictionaries,
+  // in the same order as people and each person's fragments.
+  codes?: [number[], number[]][][]
   instruction?: string
 }
 export type Row = [number, number, number, number, number[], number[]]

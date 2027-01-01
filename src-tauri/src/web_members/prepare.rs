@@ -29,6 +29,27 @@ fn elapsed(t: Instant) -> u32 {
 }
 type Sources = BTreeMap<String, HashSet<String>>;
 
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Focus {
+    Next,
+    Retries,
+}
+
+fn focused(data: &Value, eligible: HashSet<String>, focus: Focus) -> HashSet<String> {
+    let tail = matches!(focus, Focus::Retries);
+    data["profileRun"]["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["state"] == "queued" && (item["retry"] == true) == tail)
+        .filter_map(|item| item["tgId"].as_str())
+        .filter(|id| eligible.contains(*id))
+        .take(if tail { eligible.len() } else { 80 })
+        .map(str::to_owned)
+        .collect()
+}
+
 fn candidates(selected: &HashSet<String>, data: &Value, list: &Value) -> Sources {
     let mut groups = Sources::new();
     if list["state"] != "ready" {
@@ -91,6 +112,7 @@ pub async fn prepare(
     run_id: String,
     subset: Option<HashSet<String>>,
     progress: Option<tauri::ipc::Channel<[usize; 2]>>,
+    focus: Option<Focus>,
 ) -> Reply<Summary> {
     let generation = app
         .state::<WebAccess>()
@@ -122,6 +144,18 @@ pub async fn prepare(
             .filter(|id| subset.as_ref().is_none_or(|ids| ids.contains(id)))
             .collect();
         let mut summary = Summary::default();
+        let hidden = || {
+            app.get_webview_window(super::LABEL)
+                .is_some_and(|window| matches!(window.is_visible(), Ok(false)))
+        };
+        let selected = if let Some(which) = focus {
+            if subset.is_some() || !hidden() {
+                return Ok(summary);
+            }
+            focused(data, selected, which)
+        } else {
+            selected
+        };
         if selected.is_empty() {
             return Ok(summary);
         }
@@ -151,7 +185,7 @@ pub async fn prepare(
         }
         // Only queue positions go back to the trusted desktop. Diagnostic
         // samples never receive positions or Telegram identifiers.
-        let retry: Vec<(usize, String)> = if subset.is_none() {
+        let retry: Vec<(usize, String)> = if subset.is_none() && focus.is_none() {
             data["profileRun"]["items"]
                 .as_array()
                 .into_iter()
@@ -168,9 +202,16 @@ pub async fn prepare(
         let started = Instant::now();
         let mut missing = selected;
         let mut expected = HashSet::new();
-        let max = requests.len().min(12);
+        let max = requests.len().min(match focus {
+            Some(Focus::Next) => 1,
+            Some(Focus::Retries) => 6,
+            None => 12,
+        });
         while !missing.is_empty() && (summary.source_lists as usize) < max {
             live()?;
+            if focus.is_some() && !hidden() {
+                break;
+            }
             let Some((id, n)) = requests
                 .iter()
                 .map(|(key, ids)| (key.clone(), ids.intersection(&missing).count()))
@@ -234,6 +275,27 @@ pub async fn prepare(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn focused_scans_are_bounded_and_do_not_reintroduce_finished_or_disallowed_peers() {
+        let rows: Vec<_> = (1..=140)
+            .map(|id| {
+                json!({
+                    "tgId":id.to_string(),"state":if id==2 {"ready"}else{"queued"},"retry":id%5==0
+                })
+            })
+            .collect();
+        let data = json!({"profileRun":{"items":rows}});
+        let eligible: HashSet<_> = (2..=138).map(|id| id.to_string()).collect();
+        let next = focused(&data, eligible.clone(), Focus::Next);
+        assert_eq!(next.len(), 80);
+        assert!(next.contains("3") && !next.contains("1") && !next.contains("2"));
+        assert!(!next.contains("5") && !next.contains("137"));
+        let retries = focused(&data, eligible, Focus::Retries);
+        assert_eq!(retries.len(), 27);
+        assert!(retries.contains("5") && !retries.contains("140"));
+        assert!(next.is_disjoint(&retries));
+    }
+
     #[test]
     fn only_unique_saved_chats_and_eligible_people() {
         let mut data = json!({"contacts":[

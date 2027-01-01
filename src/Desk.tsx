@@ -42,7 +42,7 @@ import { Updates, useUpdates, type UpdatesInfo } from './Updates'
 import { Resizable, EmptyState } from '#contact-list'
 import { Navigation, Pane } from './Workspace'
 import { useDetailMotion } from './useMotion'
-import { Illustration } from './Illustration'
+import { EmptyArt } from './EmptyArt'
 import { CompanyLogos, type LogoChange } from './CompanyLogo'
 import { companyKey, companyLogoKey } from './companies'
 import { analyzeContact, indexContacts, matchesIndexed } from './insights'
@@ -410,10 +410,10 @@ export function Desk(props: {
         await runProfilePipeline({
           read,commit,analyze,onProgress,signal:handle.signal,connect:connectWeb,
           progress:value=>{ if (controller.current === handle) setProfileMeter(value) },
-          prepare:async(runId,group)=>{
+          prepare:async(runId,group,focus)=>{
             const progress = new Channel<[number,number]>()
             progress.onmessage=group
-            return invoke<{restored?:number[]}>('telegram_web_prepare',{runId,progress})
+            return invoke<{restored?:number[]}>('telegram_web_prepare',{runId,progress,...(focus && {focus})})
           },
           request:(runId,item,lane)=>invoke('telegram_web_profile',{runId,id:item.tgId,channel:item.channel,lane}),
           resize:(runId,workers)=>invoke('telegram_web_pool',{runId,workers}),
@@ -810,9 +810,7 @@ export function Desk(props: {
               )}
               {tab === 'contacts' && !screen && !active.length && (
                 <EmptyState className="start welcome">
-                  <div className="people" aria-hidden>
-                    {['demo-1', 'demo-0', 'demo-2'].map(id => <Illustration key={id} id={id} />)}
-                  </div>
+                  <EmptyArt name="welcome" />
                   <h2>Добавьте контакты</h2>
                   <Button variant="primary" className="primary" onPress={() => jump('tg')}>
                     <Send size={16} /> Подключить Telegram

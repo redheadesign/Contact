@@ -1,5 +1,17 @@
 import assert from 'node:assert/strict'
 
+export async function checkEmptyArt(page, name) {
+  const image = page.locator('img[data-art="' + name + '"]:visible')
+  await image.waitFor()
+  assert.ok(await image.evaluate(async el => {
+    await el.decode()
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
+    return el.alt === '' && el.getAttribute('aria-hidden') === 'true' && !el.draggable
+      && el.src.startsWith('data:image/webp') && el.naturalWidth >= el.clientWidth * 2
+      && (!reduced || getComputedStyle(el).animationName === 'none')
+  }), name)
+}
+
 // Sample real browser animations at the commit, before a slow CI machine
 // can finish them. No change to timings or animation APIs in the application.
 export async function exerciseMotion(page, snapshot) {
@@ -61,10 +73,12 @@ export async function exerciseMotion(page, snapshot) {
   await nav('Спросить Codex').click()
   await panel.locator('.codex-chat').waitFor()
   await aligned()
+  await checkEmptyArt(page, 'ask')
   const events = await page.evaluate(() => window.transitions)
   for (const name of ['rail','.pane-body','.profile-portrait']) assert.ok(events.includes(name), name)
   await nav('Архив').click()
   await panel.locator('.archive-empty').waitFor()
+  await checkEmptyArt(page, 'archive')
   await snapshot(page, 'archive-empty')
   await nav('Картотека').click()
   await panel.getByRole('heading', {name:'Профиль 19',exact:true}).waitFor()
@@ -77,6 +91,7 @@ export async function exerciseMotion(page, snapshot) {
   await search.fill('Профиль 3')
   await search.fill('Профиль 305')
   await page.locator('.directory-empty').waitFor()
+  await checkEmptyArt(page, 'search')
   await search.fill('Профиль 32')
   await panel.getByRole('heading', {name:'Профиль 32',exact:true}).waitFor()
   assert.deepEqual(await page.evaluate(() => window.transitions),[])
@@ -103,6 +118,8 @@ export async function exerciseMotion(page, snapshot) {
   await rows.first().click()
   await nav('Спросить Codex').click()
   await panel.locator('.codex-chat').waitFor()
+  await checkEmptyArt(page, 'ask')
+  assert.equal(await panel.locator('.codex-target').evaluate(el => el.getClientRects().length), 1)
   await nav('Настройки').click()
   await aligned()
   await snapshot(page, 'settings-compact')

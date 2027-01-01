@@ -490,8 +490,9 @@ pub async fn telegram_web_prepare(
     app: AppHandle,
     run_id: String,
     progress: tauri::ipc::Channel<[usize; 2]>,
+    focus: Option<prepare::Focus>,
 ) -> Reply<prepare::Summary> {
-    prepare::prepare(app, run_id, None, Some(progress)).await
+    prepare::prepare(app, run_id, None, Some(progress), focus).await
 }
 
 async fn read(app: AppHandle, group: Option<String>) -> Reply<Value> {

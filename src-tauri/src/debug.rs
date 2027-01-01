@@ -228,7 +228,7 @@ async fn debug_source(
     if selected.is_empty() {
         return Err("no_queue".into());
     }
-    web_members::prepare::prepare(app, run_id, Some(selected), None).await
+    web_members::prepare::prepare(app, run_id, Some(selected), None, None).await
 }
 
 // No arbitrary strings in the report, including untrusted Telegram errors.
@@ -459,6 +459,15 @@ fn queue_counts(doc: &Value) -> Value {
     let people = profiles["items"].as_array().map_or(&[][..], Vec::as_slice);
     let results = analysis["items"].as_array().map_or(&[][..], Vec::as_slice);
     let count = |items: &[Value], state: &str| items.iter().filter(|v| v["state"] == state).count();
+    let prepared = profiles["prepared"].as_u64().unwrap_or_default();
+    let rest = &people[prepared.min(people.len() as u64) as usize..];
+    let (next, tail) = rest.split_at(rest.len().min(500));
+    let run = &analysis["profiles"];
+    let final_count = |name: &str| run[name].as_u64().unwrap_or_default();
+    let repairs = ["next", "retries"]
+        .iter()
+        .filter(|&&key| profiles["sourceRepairs"][key] == true)
+        .count();
     let posts: usize = contacts
         .iter()
         .filter_map(|c| c["channelPosts"].as_array())
@@ -470,7 +479,14 @@ fn queue_counts(doc: &Value) -> Value {
         "retry":people.iter().filter(|r| r["state"]=="queued" && r["retry"]==true).count(),
         "received":count(people, "ready")+count(people, "empty"),
         "unavailable":count(people, "unavailable"), "posts":posts,
-        "prepared":profiles["prepared"].as_u64().unwrap_or_default(),
+        "prepared":prepared, "nextGroup":next.len(), "nextWaiting":count(next,"queued"),
+        "sourceRepairs":repairs,
+        "readyLater":tail.len()-count(tail,"queued"),
+        "processedProfiles":final_count("loaded"),"processedPosts":final_count("posts"),
+        "processedChannels":final_count("channels"),
+        "processedUnavailable":run["unavailable"].as_array().map_or(0, Vec::len),
+        "modelLocal":count(results,"local"),"modelReused":results.iter()
+            .filter(|r| r["state"]=="codex" && r["reused"]==true).count(),
         "modelCalls":analysis["calls"].as_u64().unwrap_or_default(),
         "modelAnswers":results.iter().filter(|r| r["state"]=="codex" && r["reused"]!=true).count(),
         "modelPending":count(results,"waiting"), "modelReview":count(results,"review"),
@@ -612,6 +628,30 @@ pub fn run(mut context: tauri::Context<tauri::Wry>, dir: PathBuf, args: Vec<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn summary_shows_scattered_completion_and_keeps_totals_when_the_queue_finishes() {
+        let mut items = vec![json!({"state":"ready"}); 1004];
+        items[999] = json!({"state":"queued"});
+        items[1003] = json!({"state":"queued","retry":true});
+        let mut data = json!({"data":{"contacts":[],"profileRun":{"items":items,"prepared":500},
+            "analysis":{"profiles":{"loaded":500,"channels":18,"posts":37,"unavailable":["private"]},
+                "items":[{"state":"local"},{"state":"codex","reused":true}]}}});
+        let counters = queue_counts(&data);
+        assert_eq!(counters["nextGroup"], 500);
+        assert_eq!(counters["nextWaiting"], 1);
+        assert_eq!(counters["readyLater"], 3);
+        data["data"]["profileRun"] = Value::Null;
+        let result = queue_counts(&data);
+        assert_eq!(result["nextGroup"], 0);
+        assert_eq!(result["processedProfiles"], 500);
+        assert_eq!(result["processedChannels"], 18);
+        assert_eq!(result["processedPosts"], 37);
+        assert_eq!(result["processedUnavailable"], 1);
+        assert_eq!(result["modelLocal"], 1);
+        assert_eq!(result["modelReused"], 1);
+        assert!(!result.to_string().contains("private"));
+    }
+
     #[test]
     fn queue_counters_do_not_expose_any_row_or_prompt() {
         let mut doc = json!({"data":{

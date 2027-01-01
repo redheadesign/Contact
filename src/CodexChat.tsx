@@ -1,7 +1,8 @@
 import { Button } from './Kit'
 import { Disclosure, Form, TextArea } from '@heroui/react'
 import { invoke } from '@tauri-apps/api/core'
-import { ArrowUp, ArrowUpLeft, ChevronRight, History, LockKeyhole, Pin, RotateCcw, Sparkles, Trash2 } from 'lucide-react'
+import { ArrowUp, ArrowUpLeft, ChevronRight, History, LockKeyhole, Pin, RotateCcw, Trash2 } from 'lucide-react'
+import { EmptyArt } from './EmptyArt'
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Preferences } from './Analysis'
 import { CodexOptions } from './CodexOptions'
@@ -23,7 +24,9 @@ type Props = {
   pin: (goal?: Goal) => void
 }
 
-const example = 'Хочу устроиться продуктовым дизайнером в Т-Банк'
+const exampleGoal = 'Хочу устроиться продуктовым дизайнером'
+const exampleTarget = 'в Т-Банк'
+const example = exampleGoal + ' ' + exampleTarget
 const groups = {
   related: 'Могут помочь',
   review: 'Стоит проверить',
@@ -143,14 +146,14 @@ export function CodexChat({ contacts, index, history, change, select, goal, pin 
       <div className="codex-results" ref={scroll}>
         {!latest ? (
           <div className="codex-intro">
-            <Sparkles size={32} aria-hidden />
+            <EmptyArt name="ask" />
             <h2>Кого найти?</h2>
             {goal && <Button variant="ghost" className="codex-example" onPress={() => change([goal])}>
               <Pin size={16}/><span>{goal.question}</span>
             </Button>}
             {goal?.question !== example && <Button variant="ghost" className="codex-example" isDisabled={pending}
               onPress={() => { setDraft(example); input.current?.focus() }}>
-              <span>{example}</span><ArrowUpLeft size={17} />
+              <span>{exampleGoal} <span className="codex-target">{exampleTarget}</span></span><ArrowUpLeft size={17} />
             </Button>}
           </div>
         ) : (

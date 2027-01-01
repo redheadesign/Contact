@@ -29,6 +29,63 @@ function fixture(data:Data) {
 }
 
 describe('Telegram profiles to Codex',()=>{
+  it('limits missing-header recovery to one focused source scan and one retry scan',async()=>{
+    const state=fixture(fresh(42))
+    const reads=new Map<string,number>(), visits:string[]=[]
+    await collectProfiles({...state,
+      prepare:async(_,progress,focus)=>{
+        visits.push(focus ?? 'initial')
+        if(focus) {
+          expect(state.read().profileRun?.sourceRepairs?.[focus]).toBe(true)
+          progress([1,1])
+        }
+      },
+      request:async(_,item)=>{
+        reads.set(item.id,(reads.get(item.id) ?? 0)+1)
+        if (item.retry) return profile(item.tgId)
+        return {status:'deferred'}
+      }})
+    expect(visits).toEqual(['initial','next','retries'])
+    expect(reads.size).toBe(42)
+    expect([...reads.values()].every(n=>n===2)).toBe(true)
+    expect(state.read().profileRun?.items.every(r=>r.state==='ready')).toBe(true)
+  })
+
+  it('commits the source recovery limit before a pause and never retries a Telegram limit',async()=>{
+    const state=fixture(fresh(45))
+    const visits:string[]=[]
+    const options={...state,prepare:async(_:string,_progress:unknown,focus?:string)=>{
+      visits.push(focus ?? 'initial')
+      if(focus==='next') throw Error('Telegram ограничил запросы.')
+    },request:async(_:string,item:{retry?:boolean,tgId:string})=> item.retry ?
+      profile(item.tgId) : {status:'deferred' as const}}
+    await expect(collectProfiles(options)).rejects.toThrow('ограничил')
+    const snapshot=JSON.parse(JSON.stringify(state.read())) as Data
+    expect(snapshot.profileRun?.sourceRepairs).toEqual({next:true})
+    expect(snapshot.profileRun?.items.filter(t=>t.retry)).toHaveLength(10)
+    expect(visits).toEqual(['initial','next'])
+    state.update(snapshot)
+    await collectProfiles(options)
+    expect(visits).toEqual(['initial','next','initial','retries'])
+    expect(state.read().profileRun?.items.every(i=>i.state==='ready')).toBe(true)
+  })
+
+  it('does not open another list after a manual pause, ordinary private profiles or a short miss',async()=>{
+    const state=fixture(fresh(48))
+    const prepare=vi.fn(async()=>{})
+    await collectProfiles({...state,prepare,request:async(_,item)=>
+      Number(item.tgId)>9 ? {status:'unavailable'} : item.retry ? profile(item.tgId) : {status:'deferred'}})
+    expect(prepare).toHaveBeenCalledTimes(1)
+    const again=fixture(fresh(45))
+    const cancel=new AbortController()
+    await collectProfiles({...again,signal:cancel.signal,prepare,request:async(_,item)=>{
+      if(item.tgId==='10') cancel.abort()
+      return {status:'deferred'}
+    }})
+    expect(prepare).toHaveBeenCalledTimes(2)
+    expect(again.read().profileRun?.sourceRepairs).toBeUndefined()
+  })
+
   const feed = { status:'ok', id:'42', bio:'', channel:'@news', linked:true, channelTitle:'News',
     channelId:'-123', channelState:'available' } as const
   const published = (n:number) => ({text:'Text '+n, date:new Date(1_700_000_000_000+n*1000).toISOString(),

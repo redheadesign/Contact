@@ -12,7 +12,7 @@ import { exerciseAssistant } from './assistant-flow.mjs'
 import { exerciseSummary } from './summary-flow.mjs'
 import { exerciseProfiles } from './profile-flow.mjs'
 import { exerciseSharedChats } from './shared-chat-flow.mjs'
-import { exerciseMotion } from './motion-flow.mjs'
+import { checkEmptyArt, exerciseMotion } from './motion-flow.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
@@ -630,6 +630,7 @@ async function exercise(page) {
   await page.getByLabel('Пароль', { exact: true }).fill('fixture-vault')
   await snapshot(page, 'unlock')
   await click('Открыть')
+  await checkEmptyArt(page, 'welcome')
   await snapshot(page, 'welcome')
   await click('Доступно обновление')
   await dialog('Обновления').getByText('Доступна версия ' + version).waitFor()

@@ -41,6 +41,70 @@ const fixture = (n:number)=>{
 }
 
 describe('Telegram and Codex overlap',()=>{
+  it('counts completed tail retries at the next 500, preserving their IDs across a pause',async()=>{
+    const s=fixture(1108)
+    const run=s.read().profileRun!
+    const retries=run.items.slice(1000)
+    retries.forEach(item=>{item.retry=true})
+    const sentAt:number[]=[]
+    const sent:string[][]=[]
+    const analyze=async(b:Batch)=>{
+      sentAt.push(s.history.length)
+      const queue=s.read().profileRun!
+      const end=queue.prepared!
+      sent.push(queue.items.slice(end-b.people.length,end).map(item=>item.id))
+      return answers(b)
+    }
+    let done!:()=>void
+    const savedFirst=new Promise<void>(resolve=>{done=resolve})
+    await expect(runProfilePipeline({...s,analyze,resize:async()=>1,
+      prepare:async()=>({restored:Array.from({length:106},(_,i)=>1000+i)}),
+      commit:async apply=>{
+        await s.commit(apply)
+        if (s.read().analysis?.items.length===500 && !remaining(s.read().analysis)) done()
+      },
+      request:async(_,item)=>{
+        if (s.history.length===790) {
+          await savedFirst
+          return {status:'offline' as const}
+        }
+        s.history.push(Number(item.tgId))
+        return profile(item.tgId)
+      },
+    })).rejects.toThrow('Нет подключения к Telegram')
+    const saved=JSON.parse(JSON.stringify(s.read())) as Data
+    expect(saved.profileRun?.prepared).toBe(500)
+    expect(saved.profileRun?.items.filter(t=>t.state==='queued' && t.retry)).toHaveLength(2)
+    s.update(saved)
+    await runProfilePipeline({...s,analyze})
+    expect(sentAt).toEqual([500,1000,1108])
+    expect(sent[0].slice(-106)).toEqual(retries.slice(0,106).map(t=>t.id))
+    expect(sent[2].slice(-2)).toEqual(retries.slice(-2).map(t=>t.id))
+    expect(new Set(sent.flat()).size).toBe(run.items.length)
+    expect(new Set(s.history).size).toBe(run.items.length)
+    expect(s.read().analysis?.items.every(t=>t.state==='codex')).toBe(true)
+  },30000)
+
+  it('resumes an older scattered snapshot with a full group before opening Telegram',async()=>{
+    const s=fixture(503)
+    const run=s.read().profileRun!
+    for(const [index,item] of run.items.entries()) {
+      if([18,30,450].includes(index)) continue
+      item.state='ready'
+      s.read().contacts[index].bio='Product Designer в Т-Банке'
+      if(index>=500) item.retry=true
+    }
+    const sentAt:number[]=[]
+    await runProfilePipeline({...s,analyze:async b=>{
+      sentAt.push(s.history.length)
+      return answers(b)
+    }})
+    expect(sentAt).toEqual([0,3])
+    expect(s.history).toEqual([19,31,451])
+    expect(s.read().analysis?.profiles?.loaded).toBe(503)
+    expect(new Set(s.read().analysis?.items.map(i=>i.id)).size).toBe(503)
+  },20000)
+
   it('resumes only a short unresolved tail, then releases the next group without re-reading profiles',async()=>{
     const s=fixture(507)
     const calls:number[]=[]

@@ -418,7 +418,7 @@ export function hasCodexEvidence(contact: Contact) {
   return signals(contact).some(meaningful)
 }
 
-export function makeBatch(contacts: Contact[]): Batch {
+export function makeBatch(contacts: Contact[], citeCodes = false): Batch {
   const people: Batch['people'] = [], companies: string[] = [], roles: string[] = []
   contacts.forEach((c, i) => {
     const list = signals(c)
@@ -429,7 +429,21 @@ export function makeBatch(contacts: Contact[]): Batch {
       roles.push(...signal.roles)
     }
   })
-  return {people, companies: unique(companies), roles: unique(roles)}
+  const batch: Batch = {people, companies: unique(companies), roles: unique(roles)}
+  if (citeCodes && people.length && people.length <= 64) {
+    // Rebuild after every split. Using a code from the parent batch may
+    // silently refer to a different employer in a smaller dictionary.
+    const codesFor = (labels: string[]) => {
+      const byName = new Map(labels.map((label,i)=>[normalize(label),i+1]))
+      return (values: string[]) => unique(values).map(v=>byName.get(normalize(v))!)
+    }
+    const companyCode = codesFor(batch.companies)
+    const roleCode = codesFor(batch.roles)
+    batch.codes = people.map(({id})=>signals(contacts[id-1]).map(s=>[
+      companyCode(s.companies), roleCode(s.roles),
+    ]))
+  }
+  return batch
 }
 
 const same = (a: string, b: string) => normalize(a) === normalize(b)

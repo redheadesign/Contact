@@ -1,6 +1,6 @@
 [package]
 name = "contact"
-version = "0.17.0-debug.6"
+version = "0.17.0-debug.7"
 description = "Private desktop address book"
 edition = "2021"
 build = "build.rs"
