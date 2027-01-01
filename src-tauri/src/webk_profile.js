@@ -66,6 +66,45 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
     const match = title?.innerText.trim().match(/^t\.me\/([a-z][a-z0-9_]{2,31})$/i)
     return match && '@' + match[1]
   }
+  // Only the rendered end of this exact broadcast. A message on a long
+  // card can start above the window even when its footer is on screen.
+  // Never scroll history, inspect a DM, or use a transition clone.
+  const broadcast = chat => {
+    const feeds = Array.from(chat.querySelectorAll('.bubbles .bubbles-inner.is-broadcast:not(.bubbles-remover)'))
+      .filter(el => visible(el) && el.closest('.chat') === chat)
+    if (feeds.length === 1) return feeds[0]
+  }
+  const shown = el => rendered(el) && !el.closest('.bubbles-remover,.bubble.is-hidden,.no-forwards,.is-ephemeral') &&
+    (el.checkVisibility?.({opacityProperty:true,visibilityProperty:true,contentVisibilityAuto:true}) ?? true)
+  const tailOf = (area, peer) => {
+    if (!area?.closest('.bubbles.scrolled-down')) return []
+    return Array.from(area.querySelectorAll('.bubble.channel-post[data-peer-id][data-mid][data-timestamp]'))
+      .filter(el => el.dataset.peerId === peer && el.closest('.bubbles-inner') === area &&
+        !el.parentElement.closest('.bubble') && (!el.dataset.threadId || el.dataset.threadId === '0') &&
+        !el.matches('.forwarded,.is-sponsored,.service,.is-reply,.is-ephemeral,.no-forwards,[data-saved-from]') &&
+        !el.querySelector('.bubble-name-forwarded,.reply,.spoiler,.spoiler-text,.is-spoiler,.bubble-sponsored-buttons') &&
+        shown(el)).slice(-12)
+  }
+  const messageBody = el => el.querySelector(':scope > .bubble-content-wrapper > .bubble-content')
+  const messageNode = body => body?.querySelector(':scope > .message')
+  const plain = node => {
+    if (node.nodeType === Node.TEXT_NODE) return node.nodeValue
+    if (node.nodeType !== Node.ELEMENT_NODE ||
+        node.matches('.time,.reactions,.webpage,.attachment,.reply,.hide,[hidden],[inert],[aria-hidden=true]')) return ''
+    const style = getComputedStyle(node)
+    if (style.display === 'none' || style.visibility !== 'visible' || style.opacity === '0') return ''
+    if (node.tagName === 'BR') return '\n'
+    return Array.from(node.childNodes, plain).join('')
+  }
+  // A bubble shell, a time stamp or a media placeholder does not prove
+  // that the post is ready. Track late text in the last three bubbles.
+  const signature = (bubble, allowed) => {
+    const body = messageBody(bubble)
+    const node = messageNode(body)
+    const canRead = allowed && node && shown(node) && !body.querySelector(':scope > .name:not([data-peer-id])')
+    return [bubble.dataset.mid, canRead ? plain(node).trim().length : 0,
+      !!bubble.querySelector('[aria-busy=true],.skeleton,.preloader-container')]
+  }
   const open = async peer => {
     const issue = blocked()
     if (issue) return { status: issue }
@@ -110,11 +149,10 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
         const link = peer === id && linked(pane)
         // Check only the linked broadcast for rendered posts. Never use
         // the conversation itself as a readiness signal for a person.
-        const tail = peer !== id && chat.querySelector(
-          '.bubbles.scrolled-down .bubbles-inner.is-broadcast:not(.bubbles-remover)')
-        const feedReady = !!tail && visible(tail)
-        const posts = feedReady
-          ? tail.querySelectorAll('.bubble.channel-post[data-peer-id][data-mid][data-timestamp]') : []
+        const tail = peer !== id && broadcast(chat)
+        const feedReady = !!tail && !!tail.closest('.bubbles.scrolled-down')
+        const handleMatch = !isHandle(channel) || publicHandle(pane)?.toLowerCase() === channel.toLowerCase()
+        const posts = feedReady ? tailOf(tail,peer).slice(-3).map(b=>signature(b, handleMatch)) : []
         // Web K's ContactActions renders this row only after the full
         // stranger profile has resolved. Test presence, never click or
         // read it. A username alone is available much earlier.
@@ -122,9 +160,9 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
           '.row.row-with-icon.hover-danger-effect:has(.row-icon) .row-title.danger')
         const channelPending = peer === id && !link &&
           !!pane.querySelector('.personal-channel, .personal-channel-name')
-        const lastMessage = !!posts.length && !!posts[posts.length - 1].querySelector('.message')
-        const snapshot = JSON.stringify([about, link?.channelId, link?.channelTitle, complete, channelPending, feedReady, lastMessage,
-          posts.length, posts[posts.length - 1]?.dataset.mid])
+        const incomplete = peer !== id && (!feedReady || !posts.length || posts.some(([,size,loading])=>!size || loading))
+        if (metrics && incomplete) metrics.feedIncomplete = true
+        const snapshot = JSON.stringify([about, link?.channelId, link?.channelTitle, complete, channelPending, feedReady, posts])
         const busy = pane.querySelector('.profile-name[aria-busy="true"], .personal-channel[aria-busy="true"]')
         if (previous !== snapshot || busy) {
           previous = snapshot
@@ -135,13 +173,16 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
         let delay = 900
         if (peer === id) {
           if (channelPending) delay = 4200
-          else if (complete) delay = 420
+          else if (complete) delay = about || link ? 240 : 420
           else if (!link && !about) delay = 4200
           else delay = about && link ? 550 : 700
-        } else if (!feedReady || !posts.length) delay = 3200
-        else if (lastMessage && about) delay = 350
-        if (!busy && now - ready >= delay && now - stableSince >= 250) {
+        } else if (incomplete) delay = 3200
+        else if (about) delay = posts.length === 3 ? 360 : 670
+        else delay = 1300
+        const quiet = complete && (about || link) ? 215 : peer === id ? 250 : 320
+        if (!busy && now - ready >= delay && now - stableSince >= quiet) {
           if (metrics && complete && !channelPending) metrics.complete = true
+          if (metrics && peer !== id && !incomplete) metrics.feedSettled = true
           if (metrics) metrics[peer === id ? 'settle' : 'feedSettle'] = now - ready
           return { pane, chat }
         }
@@ -211,8 +252,8 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
   if (!valid()) return { status: 'unavailable' }
   const handle = publicHandle(feed.pane)
   if (isHandle(channel) && handle?.toLowerCase() !== channel.toLowerCase()) return result
-  const area = feed.chat.querySelector('.bubbles .bubbles-inner.is-broadcast:not(.bubbles-remover)')
-  if (!visible(area)) return { ...result, channelState: 'unknown' }
+  const area = broadcast(feed.chat)
+  if (!area) return { ...result, channelState: 'unknown' }
   if (handle) result.channel = handle
   result.channelBio = bio(feed.pane)
 
@@ -221,26 +262,14 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
   // reading a private conversation, discussion thread or quoted message.
   const posts = new Map()
   if (area.closest('.bubbles.scrolled-down')) {
-    for (const bubble of area.querySelectorAll('.bubble.channel-post[data-peer-id][data-mid][data-timestamp]')) {
-      if (bubble.dataset.peerId !== target || !visible(bubble) ||
-          bubble.matches('.forwarded,.is-sponsored,.service,.is-reply,.is-ephemeral,.no-forwards,[data-saved-from]') ||
-          bubble.querySelector('.bubble-name-forwarded,.reply,.spoiler,.spoiler-text,.is-spoiler,.bubble-sponsored-buttons')) continue
+    for (const bubble of tailOf(area,target)) {
       const stamp = Number(bubble.dataset.timestamp)
       if (!Number.isSafeInteger(stamp) || stamp <= 0 || stamp * 1000 > Date.now()) continue
-      const body = bubble.querySelector(':scope > .bubble-content-wrapper > .bubble-content')
-      const message = body?.querySelector(':scope > .message')
-      if (!visible(message)) continue
+      const body = messageBody(bubble)
+      const message = messageNode(body)
+      if (!message || !shown(message)) continue
       // Some forwarded-as-channel posts have a name but no sender peer ID.
       if (body.querySelector(':scope > .name:not([data-peer-id])')) continue
-      const plain = node => {
-        if (node.nodeType === Node.TEXT_NODE) return node.nodeValue
-        if (node.nodeType !== Node.ELEMENT_NODE ||
-            node.matches('.time,.reactions,.webpage,.attachment,.reply,.hide,[hidden],[inert],[aria-hidden=true]')) return ''
-        const style = getComputedStyle(node)
-        if (style.display === 'none' || style.visibility !== 'visible' || style.opacity === '0') return ''
-        if (node.tagName === 'BR') return '\n'
-        return Array.from(node.childNodes, plain).join('')
-      }
       const raw = plain(message).trim()
       const text = clean(raw, 500)
       if (!text) continue
@@ -257,7 +286,8 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
         ...(exact ? { serverId } : {}) })
     }
   }
-  result.channelPosts = [...posts.values()].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 3)
+  result.channelPosts = [...posts.values()].sort((a, b) => b.date.localeCompare(a.date) ||
+    (b.serverId ?? 0) - (a.serverId ?? 0)).slice(0, 3)
   const error = blocked()
   return error || !valid() ? { status: error || 'unavailable' } : result
 }

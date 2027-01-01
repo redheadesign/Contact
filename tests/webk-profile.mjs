@@ -128,6 +128,36 @@ try {
   },{body:info(card.bio)+personal+resolvedRow,post:post(4,'Late post','42')})
   assert.deepEqual(await read(),{...card,channel:'@News_Design',channelBio:'Design news',
     channelPosts:[{text:'Late post',date:date(4),authored:true}]})
+  // A rendered bubble can have nothing but a clock for several seconds.
+  await setup({messages:post(4,'','42')})
+  await page.evaluate(()=>{
+    const open=window.onhashchange
+    window.onhashchange=()=>{
+      open()
+      if(location.hash==='#-10')setTimeout(()=>{
+        document.querySelector('.bubble .message').prepend('Late body')
+      },2100)
+    }
+  })
+  assert.equal((await read()).channelPosts[0].text,'Late body')
+  await setup({messages:post(2,'Two')+post(3,'Three')+post(4,'Four')+
+    post(5,'Hidden').replace('class="bubble channel-post','hidden class="bubble channel-post')+
+    post(6,'Transparent').replace('class="bubble channel-post','style="opacity:0" class="bubble channel-post')+
+    post(7,'Thread').replace('data-mid=','data-thread-id="13" data-mid=')})
+  await page.addStyleTag({content:'.bubble[data-mid="2"]{position:absolute;top:-35px}'})
+  assert.deepEqual((await read()).channelPosts.map(p=>p.text),['Four','Three','Two'])
+  await setup({messages:post(3,'Wrong feed')})
+  await page.evaluate(()=>{
+    const open=window.onhashchange
+    window.onhashchange=()=>{
+      open()
+      if(location.hash==='#-10'){
+        const area=document.querySelector('.bubbles-inner')
+        area.after(area.cloneNode(true))
+      }
+    }
+  })
+  assert.equal((await read()).channelState,'unknown')
   await setup({user:''})
   await page.evaluate(()=>setTimeout(()=>{window.abortScan=true},2200))
   assert.deepEqual(await read(null),{status:'cancelled'})

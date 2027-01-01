@@ -571,6 +571,13 @@ pub async fn telegram_web_profile(
             lane.unwrap_or(0),
             generation,
         )
+        .map_err(|e| {
+            if e == REOPEN {
+                "Не удалось обновить вкладку Telegram. Нажмите «Продолжить».".into()
+            } else {
+                e
+            }
+        })
     })
     .await
     .map_err(|_| RETRY)?

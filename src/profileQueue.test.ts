@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { empty, keyFor, type Contact, type Data } from './model'
-import { collectProfiles, prepareProfiles, startProfiles, type ProfileReply } from './profileQueue'
+import { collectProfiles, enrich, prepareProfiles, startProfiles, type ProfileReply } from './profileQueue'
 import { processRun, remaining } from './batches'
 import { moveCard } from './review'
 import { portable } from './transfer'
@@ -29,6 +29,38 @@ function fixture(data:Data) {
 }
 
 describe('Telegram profiles to Codex',()=>{
+  const feed = { status:'ok', id:'42', bio:'', channel:'@news', linked:true, channelTitle:'News',
+    channelId:'-123', channelState:'available' } as const
+  const published = (n:number) => ({text:'Text '+n, date:new Date(1_700_000_000_000+n*1000).toISOString(),
+    target:'post:123:'+n, authored:true})
+  const before = () => enrich(card(42),{...feed,channelBio:'Work',channelPosts:[3,2,1].map(published)})
+  it('retains three local previews through an incomplete refresh of the same linked channel',()=>{
+    for(const channelPosts of [undefined,[]]) {
+      const update = enrich(before(),{...feed,channelBio:'',channelPosts})
+      expect(update.channelBio).toBe('Work')
+      expect(update.channelPosts?.map(p=>p.text)).toEqual(['Text 3','Text 2','Text 1'])
+      expect(update.channelPosts?.some(p=>p.authored)).toBe(false)
+    }
+    const update = enrich(before(),{...feed,channelPosts:[{...published(3),text:'Edited'},published(4)]})
+    expect(update.channelPosts?.map(p=>p.text)).toEqual(['Text 4','Edited','Text 2'])
+    expect(update.channelPosts?.map(p=>p.authored)).toEqual([true,true,false])
+  })
+  it('never transfers cached posts to a different or unverified peer sharing a name',()=>{
+    for(const other of [{channelId:'-124'}, {channelId:undefined}, {linked:false}]){
+      const update = enrich(before(),{...feed,...other,channelPosts:[]})
+      expect(update.channelPosts).toEqual([])
+      expect(update.channelBio).toBeUndefined()
+    }
+    const update = enrich(before(),{...feed,channelId:'-456',channelPosts:[published(3)]})
+    expect(update.channelPosts).toEqual([])
+    expect(enrich({...before(),manual:['channel']},{...feed,channelId:'-456'}).channelPosts).toEqual(before().channelPosts)
+  })
+  it('does not duplicate posts without a link, revive forwards or use stale authored text',()=>{
+    const first = before()
+    first.channelPosts![2].forwarded=true
+    const next = enrich(first,{...feed,channelPosts:[{...published(2),target:undefined}]})
+    expect(next.channelPosts?.map(p=>[p.text,p.authored])).toEqual([['Text 3',false],['Text 2',true]])
+  })
   it('retries confirmed old matches early without disturbing locked batches',async()=>{
     const state=fixture(fresh(9))
     const run=state.read().profileRun!

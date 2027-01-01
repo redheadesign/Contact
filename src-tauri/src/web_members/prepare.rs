@@ -200,6 +200,7 @@ pub async fn prepare(
                 Err(e) => return Err(e),
             };
             summary.limited_members += u32::from(roster["limited"] == true);
+            let before = summary.source_matches;
             for peer in roster["ids"]
                 .as_array()
                 .into_iter()
@@ -209,6 +210,12 @@ pub async fn prepare(
                 if targets.contains(peer) && missing.remove(peer) {
                     summary.source_matches += 1
                 }
+            }
+            if before == 0 && summary.source_matches > 0 {
+                let state = app.state::<WebAccess>();
+                let mut access = state.0.lock().map_err(|_| RETRY)?;
+                access.current(generation)?;
+                access.readers.remember_group(&run_id, &id);
             }
         }
         summary.restored = retry

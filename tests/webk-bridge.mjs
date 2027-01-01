@@ -185,6 +185,8 @@ try {
   // Only an idle, unblocked Web K document with a deep navigation stack
   // is eligible for renewal. No data may move into the pending next job.
   const renew = () => page.evaluate('(()=>{\n'+groups+'\n'+src('renew')+'\nreturn webkRenew();\n})()')
+  const trim = (id, start=true) => page.evaluate('(()=>{\n'+groups+'\n'+src('renew')+
+    '\nreturn webkTrim('+JSON.stringify(id)+','+start+');\n})()')
   const next = {...peer,recycle:true,measure:true}
   assert.equal(await renew(),'skip')
   await page.evaluate(()=>{
@@ -197,15 +199,41 @@ try {
     '<div class="toasts-container"><div class="toast is-visible">FLOOD_WAIT_30</div></div>'))
   assert.equal((await call('start','held',null,null,next)).status,'limited')
   assert.equal(await renew(),'limited')
+  assert.equal(await trim('-33'),'limited')
   await page.evaluate(()=>document.body.lastElementChild.remove())
   await page.evaluate(()=>history.replaceState(null,'','/k/?account=2#42'))
   assert.equal(await renew(),'skip')
+  assert.equal(await trim('-33'),'skip')
   await page.evaluate(()=>history.replaceState(null,'','/k/#42'))
   await call('start','busy',null,null,peer)
   assert.equal(await renew(),'skip')
+  assert.equal(await trim('-33'),'skip')
   await call('clear','busy')
   assert.equal(await renew(),'ready')
   assert.equal(page.url(),'https://web.telegram.org/k/#42')
+  assert.equal(await trim('-33'),'skip')
+  await page.evaluate(()=>{
+    // Take control of navigation here so the delayed transition and its
+    // completion are deterministic, even when the host is under load.
+    window.onhashchange=null
+    const root=document.querySelector('#column-center')
+    root.querySelector('.chat:not(.active)').innerHTML='<div class="topbar"><div class="chat-info"><span class="user-title">'+
+      '<span class="peer-title" data-peer-id="-33" data-thread-id="2">Test</span></span></div></div>'
+  })
+  for(const s of ['42','-33','-034','-33#hello']) assert.equal(await trim(s),'skip')
+  await page.evaluate(()=>{ document.querySelector('[data-peer-id="-33"]').dataset.threadId = '0' })
+  assert.equal(page.url(),'https://web.telegram.org/k/#42')
+  assert.equal(await trim('-33'),'waiting')
+  assert.equal(page.url(),'https://web.telegram.org/k/#-33')
+  assert.equal(await trim('-33',false),'waiting')
+  await page.evaluate(()=>{
+    const root=document.querySelector('#column-center')
+    const group=root.querySelector('[data-peer-id="-33"]').closest('.chat')
+    group.classList.add('active')
+    root.replaceChildren(group)
+  })
+  assert.equal(await trim('-33',false),'trimmed')
+  assert.equal(await trim('-33'),'skip')
   await page.reload()
   assert.equal((await call('start','reloaded','-42')).status,'stale')
   await page.goto('https://example.invalid/k/')

@@ -27,6 +27,17 @@ pub enum Stage {
     Refresh,
     Refreshed,
     RefreshFailure,
+    RefreshDeferred,
+    RefreshPressure,
+    ReusedAccount,
+    HistoryTrim,
+    HistoryMiss,
+    FeedIncomplete,
+    FeedSettled,
+    FeedMissing,
+    FeedOne,
+    FeedTwo,
+    FeedThree,
     PageFailure,
     RouteFailure,
     ValidationFailure,
@@ -84,6 +95,8 @@ pub struct WebReport {
     pub feed_header: Option<u32>,
     pub feed_panel: Option<u32>,
     pub feed_settle: Option<u32>,
+    pub feed_incomplete: bool,
+    pub feed_settled: bool,
     pub reopened: bool,
     pub missing_name: bool,
     pub no_active: bool,
@@ -259,6 +272,12 @@ pub fn profile(
     if trace.complete {
         record(CompletePanel, trace.settle.unwrap_or_default().into())
     }
+    if trace.feed_incomplete {
+        record(FeedIncomplete, wall)
+    }
+    if trace.feed_settled {
+        record(FeedSettled, trace.feed_settle.unwrap_or_default().into())
+    }
     if trace.wrong_pane {
         record(WrongPane, wall)
     }
@@ -297,6 +316,18 @@ pub fn profile(
         if let Some(v) = reply {
             if v["bio"] == "" && v["linked"] != true {
                 record(Empty, wall)
+            }
+            if trace.channel.is_some() {
+                let count = v["channelPosts"].as_array().map_or(0, Vec::len);
+                record(
+                    match count {
+                        0 => FeedMissing,
+                        1 => FeedOne,
+                        2 => FeedTwo,
+                        _ => FeedThree,
+                    },
+                    0,
+                )
             }
             if let Some(posts) = v["channelPosts"].as_array() {
                 for p in posts {

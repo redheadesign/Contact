@@ -15,7 +15,7 @@ const PROFILE: &str = include_str!("../webk_profile.js");
 const RENEW: &str = include_str!("../webk_renew.js");
 // Local pacing, not a Telegram quota. A slow read consumes its own
 // interval. Never queue another navigation while a reader is active.
-const PROFILE_INTERVAL: Duration = Duration::from_millis(850);
+const PROFILE_INTERVAL: Duration = Duration::from_millis(420);
 const ERROR_INTERVAL: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(85);
 
@@ -313,6 +313,7 @@ fn script(
 // change the hash of a tab with a pending grant or a Telegram blocker.
 fn renew(
     app: &AppHandle,
+    run: &str,
     lane: usize,
     window: &mut tauri::WebviewWindow,
     live: impl Fn() -> Reply<()>,
@@ -346,9 +347,122 @@ fn renew(
         s @ ("login" | "offline" | "limited" | "dialog") => return Ok(Some(json!({"status":s}))),
         _ => return Err(REOPEN.into()),
     }
+    let anchor = if window.label() == super::LABEL {
+        app.state::<WebAccess>()
+            .0
+            .lock()
+            .map_err(|_| RETRY)?
+            .readers
+            .group(run)
+    } else {
+        None
+    };
+    if let Some(group) = anchor.filter(|s| channel_id(s)) {
+        let started = Instant::now();
+        let mut first = true;
+        loop {
+            live()?;
+            let url = window.url().map_err(|_| REOPEN)?;
+            if !crate::web_login::allowed(&url)
+                || !matches!(url.path(), "/k/" | "/k")
+                || url.query().is_some()
+                || !matches!(window.is_visible(), Ok(false))
+            {
+                return Err(REOPEN.into());
+            }
+            let script =
+                format!("(()=>{{\n{GROUPS}\n{RENEW}\nreturn webkTrim('{group}',{first});\n}})()");
+            let mut budget = 128;
+            let status: String = evaluate(window, script, &mut budget)?;
+            match status.as_str() {
+                "trimmed" => {
+                    #[cfg(contact_debug)]
+                    crate::timings::sample(
+                        crate::timings::Stage::HistoryTrim,
+                        started.elapsed().as_millis() as u64,
+                    );
+                    return Ok(None);
+                }
+                "waiting" if started.elapsed() < Duration::from_millis(2600) => {
+                    first = false;
+                    std::thread::sleep(POLL)
+                }
+                "skip" | "waiting" => break,
+                s @ ("login" | "offline" | "limited" | "dialog") => {
+                    return Ok(Some(json!({"status":s})))
+                }
+                _ => return Err(REOPEN.into()),
+            }
+        }
+        #[cfg(contact_debug)]
+        crate::timings::sample(
+            crate::timings::Stage::HistoryMiss,
+            started.elapsed().as_millis() as u64,
+        );
+        match check(window)?.as_str() {
+            "skip" => return Ok(None),
+            "ready" => {}
+            s @ ("login" | "offline" | "limited" | "dialog") => {
+                return Ok(Some(json!({"status":s})))
+            }
+            _ => return Err(REOPEN.into()),
+        }
+    }
     #[cfg(contact_debug)]
     let _timer = crate::timings::watch(crate::timings::Stage::Refresh);
-    let next = pool::fresh(app, lane, window)?;
+    let since = Instant::now();
+    let next = loop {
+        live()?;
+        if let Some(next) = pool::fresh(app, lane, window)? {
+            break next;
+        }
+        // A spare temporarily doubles memory. Defer it without consuming
+        // the grant, marking a person unavailable or disabling other lanes.
+        // Stop growth at a hard limit and wait for pressure to subside.
+        #[cfg(contact_debug)]
+        crate::timings::sample(crate::timings::Stage::RefreshPressure, lane as u64);
+        match check(window)?.as_str() {
+            "skip" => return Ok(None),
+            "ready" => {}
+            s @ ("login" | "offline" | "limited" | "dialog") => {
+                return Ok(Some(json!({"status":s})))
+            }
+            _ => return Err(REOPEN.into()),
+        }
+        // The account tab was retained to own the shared session. If the
+        // first disposable reader is full, return to that healthy tab and
+        // free the disposable WebView before trying to allocate another.
+        if lane == 0 && window.label() != super::LABEL {
+            if let Some(main) = app.get_webview_window(super::LABEL) {
+                if matches!(main.is_visible(), Ok(false))
+                    && pool::state(&main).as_deref() == Ok("ready")
+                    && matches!(check(&main)?.as_str(), "skip" | "ready")
+                {
+                    live()?;
+                    window.destroy().map_err(|_| REOPEN)?;
+                    *window = main;
+                    #[cfg(contact_debug)]
+                    crate::timings::sample(crate::timings::Stage::ReusedAccount, 0);
+                    return Ok(None);
+                }
+            }
+        }
+        let mut budget = 128;
+        let depth: u32 = evaluate(
+            window,
+            "document.querySelectorAll('#column-center .chat').length".into(),
+            &mut budget,
+        )?;
+        if can_defer(depth) {
+            #[cfg(contact_debug)]
+            crate::timings::sample(crate::timings::Stage::RefreshDeferred, depth as u64);
+            return Ok(None);
+        }
+        if since.elapsed() >= Duration::from_secs(45) {
+            return Err("Мало свободной памяти. Очередь сохранена.".into());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    };
     let handover = || -> Reply<Option<Value>> {
         let started = Instant::now();
         loop {
@@ -378,10 +492,16 @@ fn renew(
     let result = handover();
     if matches!(result, Ok(None)) {
         *window = next;
+        #[cfg(contact_debug)]
+        crate::timings::sample(crate::timings::Stage::Refreshed, lane as u64);
     } else {
         let _ = next.destroy();
     }
     result
+}
+
+fn can_defer(depth: u32) -> bool {
+    depth < 48
 }
 
 pub(super) fn read(
@@ -467,14 +587,14 @@ pub(super) fn read(
             if page.status == "refresh" && !renewed {
                 renewed = true;
                 let live = || state.0.lock().map_err(|_| RETRY)?.readers.check(lane, key);
-                if let Some(reply) = renew(app, lane, &mut window, live).inspect_err(|_| {
-                    #[cfg(contact_debug)]
-                    crate::timings::sample(crate::timings::Stage::RefreshFailure, lane as u64);
-                })? {
+                if let Some(reply) =
+                    renew(app, run_id, lane, &mut window, live).inspect_err(|_| {
+                        #[cfg(contact_debug)]
+                        crate::timings::sample(crate::timings::Stage::RefreshFailure, lane as u64);
+                    })?
+                {
                     return Ok(reply);
                 }
-                #[cfg(contact_debug)]
-                crate::timings::sample(crate::timings::Stage::Refreshed, lane as u64);
                 first = true;
                 start = Instant::now();
                 continue;
@@ -531,6 +651,14 @@ pub(super) fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_low_memory_deferral_is_bounded_even_when_the_reader_is_alone() {
+        assert!(can_defer(24));
+        assert!(can_defer(47));
+        assert!(!can_defer(48));
+        assert!(!can_defer(500));
+    }
 
     fn example() -> Value {
         json!({

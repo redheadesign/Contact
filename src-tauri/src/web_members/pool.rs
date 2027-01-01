@@ -31,9 +31,24 @@ pub(super) struct Readers {
     run: Option<String>,
     setup: Option<u128>,
     limited: bool,
+    // A group we actually opened and matched during this run. Only the
+    // original hidden window may return to that already loaded chat.
+    anchor: Option<(String, String)>,
 }
 
 impl Readers {
+    pub fn remember_group(&mut self, run: &str, group: &str) {
+        if self.anchor.as_ref().is_none_or(|(id, _)| id != run) {
+            self.anchor = Some((run.to_owned(), group.to_owned()));
+        }
+    }
+
+    pub fn group(&self, run: &str) -> Option<String> {
+        self.anchor
+            .as_ref()
+            .filter(|(id, _)| id == run)
+            .map(|(_, group)| group.clone())
+    }
     pub fn multiple(&self) -> bool {
         self.width > 1
     }
@@ -41,6 +56,7 @@ impl Readers {
         self.setup.is_some() || self.jobs.iter().any(Option::is_some)
     }
     pub fn cancel(&mut self) {
+        self.anchor = None;
         self.setup = None;
         self.waiting.clear();
         self.jobs.fill_with(|| None);
@@ -143,9 +159,18 @@ pub(super) fn find(app: &AppHandle, lane: usize) -> Option<WebviewWindow> {
 
 // Only the account window stays alive across rotations. Prepared Web K
 // group state therefore has a live owner even with a single active reader.
-pub(super) fn fresh(app: &AppHandle, lane: usize, old: &WebviewWindow) -> Reply<WebviewWindow> {
-    if lane >= MAX || headroom().1 {
+pub(super) fn fresh(
+    app: &AppHandle,
+    lane: usize,
+    old: &WebviewWindow,
+) -> Reply<Option<WebviewWindow>> {
+    if lane >= MAX {
         return Err(REOPEN.into());
+    }
+    // Pressure is temporary. It is not a lost authorization or an invalid
+    // peer. Leave the healthy window attached until we have a replacement.
+    if headroom().1 {
+        return Ok(None);
     }
     let name = slots(lane)
         .into_iter()
@@ -154,7 +179,7 @@ pub(super) fn fresh(app: &AppHandle, lane: usize, old: &WebviewWindow) -> Reply<
     if app.get_webview_window(&name).is_some() {
         return Err(BUSY.into());
     }
-    build_webk(app, &name, Url::parse(ADDRESS).map_err(|_| REOPEN)?)
+    build_webk(app, &name, Url::parse(ADDRESS).map_err(|_| REOPEN)?).map(Some)
 }
 
 fn trim(app: &AppHandle, keep: usize) -> bool {
@@ -362,6 +387,19 @@ mod tests {
         let a = r.begin(0, "r", "1", scope.queued.remove("1").unwrap());
         let b = r.begin(1, "r", "2", scope.queued.remove("2").unwrap());
         (r, a, b)
+    }
+
+    #[test]
+    fn prepared_group_is_scoped_to_one_run_and_revoked_with_the_readers() {
+        let mut r = Readers::default();
+        r.remember_group("a", "-3");
+        r.remember_group("a", "-4");
+        assert_eq!(r.group("a").as_deref(), Some("-3"));
+        assert_eq!(r.group("b"), None);
+        r.remember_group("b", "-5");
+        assert_eq!(r.group("a"), None);
+        r.cancel();
+        assert_eq!(r.group("b"), None);
     }
 
     #[test]

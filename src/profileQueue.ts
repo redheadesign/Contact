@@ -91,6 +91,28 @@ export function profileProgress(run: ProfileRun): ProfileProgress {
   return meter
 }
 
+type Post = NonNullable<Contact['channelPosts']>[number]
+
+// A re-render can briefly return zero posts or only one post of a trio.
+// Only retain previews bound to the same numeric broadcast. A title or a
+// recycled username alone is not a channel identity. Cached-only text must
+// not silently become new evidence for a model request.
+function latestPosts(fresh: Post[] | undefined, previous: Post[] | undefined, peer: string | undefined) {
+  if (!fresh && !previous?.length) return undefined
+  const posts: Post[] = []
+  for (const [items, cached] of [[fresh,false],[previous,true]] as const) {
+    for (const p of items ?? []) {
+      if (p.forwarded || !p.text.trim() || !Number.isFinite(Date.parse(p.date))) continue
+      if (p.target && peer && !p.target.startsWith('post:' + peer.slice(1) + ':')) continue
+      if (posts.some(other => p.target && other.target ? p.target === other.target :
+        p.text === other.text && p.date === other.date)) continue
+      posts.push(cached ? {...p, authored:false} : p)
+    }
+  }
+  return posts.sort((a,b)=>Date.parse(b.date)-Date.parse(a.date) ||
+    (Number(b.target?.split(':')[2])||0) - (Number(a.target?.split(':')[2])||0)).slice(0,3)
+}
+
 // A collapsed panel or a temporarily missing field is not a request to
 // erase local notes. Never transfer an old preview to a different channel.
 export function enrich(card: Contact, result: Result): Contact {
@@ -108,8 +130,10 @@ export function enrich(card: Contact, result: Result): Contact {
       next.channelTitle = title
       next.channelPeerId = result.linked && /^-[1-9]\d{0,15}$/.test(result.channelId ?? '')
         ? result.channelId : undefined
-      next.channelBio = result.channelBio
-      next.channelPosts = result.channelPosts?.filter(p => !p.forwarded).slice(0,3)
+      const same = !!next.channelPeerId && card.channelPeerId === next.channelPeerId &&
+        card.channelSource.startsWith('Профиль')
+      next.channelBio = result.channelBio?.trim() || (same ? card.channelBio : undefined)
+      next.channelPosts = latestPosts(result.channelPosts, same ? card.channelPosts : undefined, next.channelPeerId)
     } else {
       next.channelState = card.channel || title ? 'unknown' : result.channelState
       if (!card.channel) next.channelSource = next.channelState === 'unknown' ? 'Не проверен' : ''
