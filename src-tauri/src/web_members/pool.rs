@@ -159,19 +159,23 @@ fn state(view: &WebviewWindow) -> Reply<String> {
 }
 
 #[cfg(windows)]
-fn memory_available() -> bool {
+pub(super) fn headroom() -> (bool, bool) {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     // Keep headroom for the main window, the OS and Codex. Check before
     // opening each extra view, without touching other processes.
     unsafe {
         let mut info: MEMORYSTATUSEX = std::mem::zeroed();
         info.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-        GlobalMemoryStatusEx(&mut info) != 0 && info.ullAvailPhys >= 2304 * 1024 * 1024
+        if GlobalMemoryStatusEx(&mut info) == 0 {
+            return (false, false);
+        }
+        let free = info.ullAvailPhys / (1024 * 1024);
+        (free >= 2304, free < 1280)
     }
 }
 #[cfg(not(windows))]
-fn memory_available() -> bool {
-    true
+pub(super) fn headroom() -> (bool, bool) {
+    (true, false)
 }
 
 fn capacity() -> usize {
@@ -250,7 +254,9 @@ pub(super) fn resize(
             let view = if let Some(view) = app.get_webview_window(&name) {
                 view
             } else {
-                if !memory_available() {
+                if !headroom().0 {
+                    #[cfg(contact_debug)]
+                    crate::timings::sample(crate::timings::Stage::MemoryCap, width as u64);
                     break;
                 }
                 let Ok(view) = build_webk(app, &name, Url::parse(ADDRESS).map_err(|_| REOPEN)?)
@@ -282,6 +288,10 @@ pub(super) fn resize(
         Ok(width)
     };
     let result = prepare();
+    #[cfg(contact_debug)]
+    if let Ok(actual) = &result {
+        crate::timings::sample(crate::timings::Stage::PoolWidth, *actual as u64);
+    }
     let width = {
         let mut a = access.0.lock().map_err(|_| RETRY)?;
         if a.readers.setup != Some(ticket) {

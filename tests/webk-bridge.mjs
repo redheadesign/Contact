@@ -182,7 +182,33 @@ try {
   assert.equal((await call('poll','hidden-cancel')).status,'unavailable')
   await page.evaluate(()=>{window.setTimeout = window.restoreClock})
   await page.clock.resume()
+  // Only an idle, unblocked Web K document with a deep navigation stack
+  // is eligible for renewal. No data may move into the pending next job.
+  const renew = () => page.evaluate('(()=>{\n'+groups+'\n'+src('renew')+'\nreturn webkRenew();\n})()')
+  const next = {...peer,recycle:true,measure:true}
+  assert.equal(await renew(),'skip')
+  await page.evaluate(()=>{
+    history.replaceState(null,'','/k/#42')
+    document.getElementById('column-center').insertAdjacentHTML('beforeend','<div class="chat"></div>'.repeat(23))
+  })
+  assert.equal((await call('start','deep',null,null,next)).status,'refresh')
+  assert.equal((await call('poll','deep')).status,'unavailable')
+  await page.evaluate(()=>document.body.insertAdjacentHTML('beforeend',
+    '<div class="toasts-container"><div class="toast is-visible">FLOOD_WAIT_30</div></div>'))
+  assert.equal((await call('start','held',null,null,next)).status,'limited')
+  assert.equal(await renew(),'limited')
+  await page.evaluate(()=>document.body.lastElementChild.remove())
+  await page.evaluate(()=>history.replaceState(null,'','/k/?account=2#42'))
+  assert.equal(await renew(),'skip')
+  await page.evaluate(()=>history.replaceState(null,'','/k/#42'))
+  await call('start','busy',null,null,peer)
+  assert.equal(await renew(),'skip')
+  await call('clear','busy')
+  assert.equal(await renew(),'ready')
+  assert.equal(page.url(),'https://web.telegram.org/k/')
+  assert.equal(await page.evaluate(()=>!!window[Symbol.for('contact.webk.renewing')]),true)
   await page.reload()
+  assert.equal(await page.evaluate(()=>!!window[Symbol.for('contact.webk.renewing')]),false)
   assert.equal((await call('start','reloaded','-42')).status,'stale')
   await page.goto('https://example.invalid/k/')
   assert.equal((await call('start','foreign')).status, 'unavailable')

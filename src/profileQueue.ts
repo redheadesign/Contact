@@ -125,6 +125,7 @@ export type ProfileRunner = {
   prepare?: (runId:string, group:(current:[number,number])=>void) => Promise<{restored?:number[]}|void>
   request: (runId:string, item:ProfileItem, lane:number) => Promise<ProfileReply>
   resize?: Resize
+  capacity?: import('./profileReaders').CheckCapacity
   progress: (value:ProfileProgress) => void
   signal: AbortSignal
   now?: () => number
@@ -144,7 +145,7 @@ const matches = (item: ProfileItem, c?:Contact) =>
 
 // One Web K navigation per lane. Never include sign-in or time spent
 // paused in the estimate. The samples live only for this invocation.
-export async function collectProfiles({read,commit,connect,prepare,request,progress,signal,resize,
+export async function collectProfiles({read,commit,connect,prepare,request,progress,signal,resize,capacity,
   checkpoint,now = () => performance.now()}: ProfileRunner) {
   const run = read().profileRun
   if (!run) return
@@ -215,7 +216,7 @@ export async function collectProfiles({read,commit,connect,prepare,request,progr
       ? run.items.filter((item,i)=>item.state==='queued' && restored.has(i)).concat(queued)
       : queued
     let finished = run.items.length - pending.length
-    const results=readQueue({runId,pending,resize,stats,live,now,
+    const results=readQueue({runId,pending,resize,capacity,stats,live,now,
       before:async item=>{ if(item.retry && buffer.has(item.id)) await flush() },
       change:workers=>{
         meter.workers=workers

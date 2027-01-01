@@ -417,6 +417,7 @@ export function Desk(props: {
           },
           request:(runId,item,lane)=>invoke('telegram_web_profile',{runId,id:item.tgId,channel:item.channel,lane}),
           resize:(runId,workers)=>invoke('telegram_web_pool',{runId,workers}),
+          capacity:()=>invoke('telegram_web_capacity'),
           cancelCodex:()=>{ void invoke('codex_cancel',{kind:'analyze'}).catch(()=>{}) },
           onCodexError:()=>{if (controller.current === handle) {
             showProgress(undefined)

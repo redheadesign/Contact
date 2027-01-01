@@ -522,6 +522,17 @@ pub async fn telegram_web_status(app: AppHandle) -> Reply<String> {
 }
 
 #[tauri::command]
+pub fn telegram_web_capacity(session: State<'_, Session>) -> Reply<Value> {
+    drop(session.guard()?);
+    #[cfg(contact_debug)]
+    let ceiling = crate::debug::reader_limit(&session.dir);
+    #[cfg(not(contact_debug))]
+    let ceiling = 0;
+    let (grow, pressure) = pool::headroom();
+    Ok(json!({"ceiling": ceiling, "grow": grow, "pressure": pressure}))
+}
+
+#[tauri::command]
 pub async fn telegram_web_pool(app: AppHandle, run_id: String, workers: usize) -> Reply<usize> {
     #[cfg(contact_debug)]
     let _timer = crate::timings::watch(crate::timings::Stage::Readers);

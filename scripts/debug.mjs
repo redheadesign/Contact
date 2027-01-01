@@ -14,14 +14,15 @@ if (
   process.platform !== 'win32' ||
   !(
     (args.length === 1 &&
-      ['audit', 'link', 'timings', 'trace', 'check', 'auto-on', 'auto-off'].includes(task)) ||
+      ['audit', 'link', 'timings', 'trace', 'check', 'auto-on', 'auto-off', 'readers'].includes(task)) ||
+    (args.length === 2 && task === 'readers' && /^(?:auto|1|2|4|6|8|10|12|16)$/.test(args[1])) ||
     (args.length === 2 &&
       ['probe', 'retry', 'source', 'rescue', 'sample'].includes(task) &&
       /^(?:[1-9]|[1-9]\d|100)$/.test(args[1]))
   )
 )
   throw Error(
-    'Windows only. Use [--installed] audit | timings | trace | check | auto-on | auto-off | link | probe 1..100 | retry 1..100 | source 1..100 | rescue 1..100 | sample 1..100',
+    'Windows only. Use [--installed] audit | timings | trace | readers [auto|1|2|4|6|8|10|12|16] | check | auto-on | auto-off | link | probe 1..100 | retry 1..100 | source 1..100 | rescue 1..100 | sample 1..100',
   )
 const app = installed
   ? join(process.env.LOCALAPPDATA, 'Contact', 'contact.exe')

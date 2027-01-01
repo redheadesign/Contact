@@ -6,6 +6,8 @@ export const parallelThreshold = 24
 export type Trial = {workers:number; received:number; attempts:number; ms:number}
 export type Throughput = {workers:number; trials:Trial[]}
 export type Resize = (runId:string, workers:number)=>Promise<number>
+export type ReaderCapacity = {ceiling:number; grow:boolean; pressure:boolean}
+export type CheckCapacity = ()=>Promise<ReaderCapacity>
 type Read = {card?:Contact; reply?:ProfileReply}
 type Result = {lane:number; item:ProfileItem; value:Read} | {lane:number; error:unknown}
 
@@ -13,9 +15,10 @@ const rate = (t:Trial)=>t.received / Math.max(t.ms,1)
 const reliable = (t:Trial, baseline?:Trial)=>!baseline || t.attempts<20 ||
   t.received/t.attempts >= baseline.received/baseline.attempts-0.15
 function record(trials:Trial[], sample:Trial) {
-  const previous=trials.at(-1)
-  if(previous?.workers===sample.workers) {
-    trials[trials.length-1]={
+  const index=trials.findIndex(t=>t.workers===sample.workers)
+  const previous=trials[index]
+  if(previous) {
+    trials[index]={
       workers:sample.workers,ms:previous.ms+sample.ms,
       attempts:previous.attempts+sample.attempts,received:previous.received+sample.received,
     }
@@ -35,6 +38,7 @@ type Options = {
   runId:string
   pending:ProfileItem[]
   resize?:Resize
+  capacity?:CheckCapacity
   stats:Throughput
   live:()=>boolean
   now:()=>number
@@ -45,7 +49,7 @@ type Options = {
 
 // Only an actual resize needs an empty pool. After calibration, monitor
 // completions in rolling blocks without draining all lanes every 120 cards.
-export async function* readQueue({runId,pending,resize,stats,live,now,before,read,change}:Options){
+export async function* readQueue({runId,pending,resize,capacity,stats,live,now,before,read,change}:Options){
   let cursor=0
   let width=1
   // Ten baseline reads plus a useful two-lane window. Smaller tails stay
@@ -55,6 +59,29 @@ export async function* readQueue({runId,pending,resize,stats,live,now,before,rea
   let blocked=false
   let capped=false
   let plateau=false
+  // The machine may be busy only during the initial group scan. Never
+  // strand a long queue on one reader because of that single observation.
+  const managed=!!resize && !!capacity && pending.length>=parallelThreshold
+  let ceiling=16, grow=true, checkAt=0, retryAt=Infinity, failures=0
+  const recheckLater=()=>{
+    retryAt=now()+Math.min(240000,30000*2**Math.min(3,failures++))
+  }
+  const pollCapacity=async()=>{
+    if(!managed || now()<checkAt || !live()) return false
+    checkAt=now()+5000
+    const info=await capacity!()
+    if(!info || !Number.isInteger(info.ceiling) || info.ceiling<0 || info.ceiling>16) return false
+    const previous=ceiling
+    ceiling=info.ceiling || 16
+    grow=info.grow && !info.pressure
+    if(info.pressure) ceiling=Math.min(ceiling,Math.max(1,Math.floor(width/2)))
+    if(ceiling>previous && width<ceiling) {
+      retryAt=now()
+      failures=0
+    }
+    return width>ceiling || (!testing && grow && width<ceiling && now()>=retryAt &&
+      pending.length-cursor>=parallelThreshold)
+  }
   const scores:Trial[]=[]
   const busy=new Map<number,Promise<Result>>()
   const adjust=async(n:number)=>{
@@ -63,18 +90,20 @@ export async function* readQueue({runId,pending,resize,stats,live,now,before,rea
     const actual=await resize(runId,n)
     if(!Number.isInteger(actual)||actual<1||actual>n) throw new Error('Telegram не смог подготовить окна.')
     width=actual
+    if(width<n) recheckLater()
     stats.workers=width
     change(width)
   }
   try {
+    await pollCapacity()
     while(live() && cursor<pending.length){
-      const size=Math.max(10,5*width)
+      const size=managed && width===1 && pending.length-cursor>=240 ? 5 : Math.max(10,5*width)
       const end=testing ? cursor+size : Infinity
       let started=now(), last=started, idle=0
       let turn=started, burst=0
       let received=0,attempts=0
-      let reduce=false
-      const hasWork=()=>!reduce && cursor<end && cursor<pending.length
+      let reduce=false, recalibrate=false
+      const hasWork=()=>!reduce && !recalibrate && cursor<end && cursor<pending.length
       while(live() && (hasWork() || busy.size)){
         for(let lane=0;lane<width && hasWork() && live() && !blocked;lane++){
           if(busy.has(lane)) continue
@@ -106,6 +135,7 @@ export async function* readQueue({runId,pending,resize,stats,live,now,before,rea
           if(value.reply.status==='ok') received++
         }
         yield {item,...value}
+        if(managed && !recalibrate && time>=checkAt) recalibrate=await pollCapacity()
         // A chain of immediately resolved local rows can starve pending
         // IPC callbacks and keep a complete Codex batch waiting. Normal
         // network starts are paced at 80 ms, far below this threshold.
@@ -126,8 +156,18 @@ export async function* readQueue({runId,pending,resize,stats,live,now,before,rea
         }
       }
       if(!live() || cursor>=pending.length) return
-      if(reduce){
-        await adjust(Math.max(1,Math.floor(width/2)))
+      if(reduce || recalibrate){
+        // All lanes have drained. A fresh comparison uses only pending
+        // cards and never replays a completed peer or changes a grant.
+        const target=Math.min(ceiling,reduce ? Math.max(1,Math.floor(width/2)) : width)
+        const shrinking=target<width
+        if(shrinking) await adjust(target)
+        testing=managed && !shrinking && pending.length-cursor>=parallelThreshold
+        if(testing) {
+          scores.length=0
+          capped=plateau=false
+          retryAt=Infinity
+        } else if(managed && shrinking) recheckLater()
         continue
       }
       const sample={workers:width,attempts,received,ms:Math.max(1,Math.round(now()-started))}
@@ -137,7 +177,7 @@ export async function* readQueue({runId,pending,resize,stats,live,now,before,rea
         record(scores,{...sample,ms:Math.max(1,Math.round(sample.ms-idle))})
       }
       const best=bestWidth(scores)
-      const next=widths.find(n=>n>width)
+      const next=widths.find(n=>n>width && n<=ceiling)
       // Confirm one weak sample using fresh cards, never a repeated read.
       if(!repeat && attempts && (!received || best!==width) && pending.length-cursor>=size) continue
       // One flat step need not be the limit. Try one more width only
@@ -145,9 +185,10 @@ export async function* readQueue({runId,pending,resize,stats,live,now,before,rea
       const current=scores.at(-1), peak=scores.find(t=>t.workers===best)
       const flat=!plateau && current && peak && rate(current)>=rate(peak)*0.93 &&
         reliable(current,scores.find(t=>t.attempts>=20 && t.received>0))
-      if(!attempts || capped || (!received && width>1) || !next || pending.length-cursor<next*6 || (best!==width && !flat)){
+      if(!attempts || capped || !grow || (!received && width>1) || !next || pending.length-cursor<next*6 || (best!==width && !flat)){
         testing=false
         await adjust(best)
+        if(managed && width<ceiling && !Number.isFinite(retryAt) && (!grow || width===1)) recheckLater()
       }else{
         plateau=best!==width
         const previous=width

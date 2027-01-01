@@ -510,6 +510,7 @@ fn main() {
         web_login::telegram_web_hide,
         web_members::telegram_web_status,
         web_members::telegram_web_prepare,
+        web_members::telegram_web_capacity,
         web_members::telegram_web_pool,
         web_members::telegram_web_profile,
         web_login::telegram_web_person,

@@ -105,6 +105,71 @@ describe('bounded parallel Web K reads',()=>{
     expect(overlapped).toBe(true)
     expect(new Set(seen).size).toBe(240)
   })
+  it('recovers from a single early capacity refusal on the running queue',async()=>{
+    vi.useFakeTimers()
+    const {options,seen,peak,sizes}=rig(450,4)
+    let first=true
+    const work=collectProfiles({...options,capacity:async()=>({ceiling:0,grow:true,pressure:false}),
+      resize:async(id,n)=>{
+        if(first && n===2){
+          first=false
+          return options.resize!(id,1)
+        }
+        return options.resize!(id,n)
+      }})
+    await vi.runAllTimersAsync()
+    await work
+    expect(sizes.slice(0,3)).toEqual([1,2,4])
+    expect(peak()).toBe(4)
+    expect(seen).toHaveLength(450)
+    expect(new Set(seen).size).toBe(450)
+    expect(options.read().profileRun?.throughput?.workers).toBe(4)
+  })
+  it('applies a live ceiling, drains before shrinking, and tests growth when cleared',async()=>{
+    vi.useFakeTimers()
+    const {options,seen,sizes}=rig(420,4)
+    const work=collectProfiles({...options,capacity:async()=>({
+      ceiling:seen.length>=80 && seen.length<120 ? 1 : 0,
+      pressure:false,grow:true,
+    })})
+    await vi.runAllTimersAsync()
+    await work
+    expect(sizes.join(',')).toContain('4,1,2,4')
+    expect(sizes.at(-1)).toBe(0)
+    expect(new Set(seen).size).toBe(420)
+    expect(seen).toHaveLength(420)
+    const trials=options.read().profileRun!.throughput!.trials
+    expect(new Set(trials.map(t=>t.workers)).size).toBe(trials.length)
+  })
+  it('does not open new Web K views under memory pressure then probes only pending cards',async()=>{
+    vi.useFakeTimers()
+    const {options,seen,peak}=rig(360,4)
+    const work=collectProfiles({...options,capacity:async()=>({
+      ceiling:16,pressure:seen.length<60,grow:true,
+    }),resize:async(id,n)=>{
+      if(n>1) expect(seen.length).toBeGreaterThanOrEqual(60)
+      return options.resize!(id,n)
+    }})
+    await vi.runAllTimersAsync()
+    await work
+    expect(peak()).toBe(4)
+    expect(new Set(seen).size).toBe(360)
+    expect(seen).toHaveLength(360)
+  })
+  it('stops without waking a new reader if paused during a capacity probe',async()=>{
+    vi.useFakeTimers()
+    const {options,seen,controller,lanes,sizes}=rig(350)
+    const work=collectProfiles({...options,capacity:async()=>{
+      if(seen.length>=52) controller.abort()
+      return {ceiling:1,grow:true,pressure:false}
+    }})
+    await vi.runAllTimersAsync()
+    await work
+    expect(seen.length).toBeLessThan(62)
+    expect(lanes.size).toBe(0)
+    expect(sizes).toEqual([])
+    expect(options.read().profileRun!.items.some(i=>i.state==='queued')).toBe(true)
+  })
   it('does not halve the pool because retries use a longer timeout',async()=>{
     vi.useFakeTimers()
     const {options,seen}=rig(680,4,i=>i.retry?8200:0)

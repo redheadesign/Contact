@@ -377,6 +377,7 @@ async function probe({ data, selected, source }: Snapshot, report: Counts) {
       now: () => performance.now(),
       before: async () => {},
       change: () => {},
+      capacity: () => invoke('telegram_web_capacity'),
       resize: (runId, workers) => invoke('telegram_web_pool', { runId, workers }),
       read: async (item, lane) => {
         const card = byId.get(item.id)

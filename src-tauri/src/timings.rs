@@ -21,6 +21,10 @@ pub enum Stage {
     Members,
     Connection,
     Readers,
+    MemoryCap,
+    PoolWidth,
+    StackDepth,
+    Refresh,
     Profile,
     Wait,
     Run,
@@ -63,6 +67,7 @@ pub enum Stage {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct WebReport {
+    pub depth: Option<u32>,
     pub header: Option<u32>,
     pub panel: Option<u32>,
     pub settle: Option<u32>,
@@ -177,6 +182,9 @@ impl Drop for Watch {
 pub fn watch(phase: Stage) -> Watch {
     Watch(phase, Instant::now())
 }
+pub fn sample(phase: Stage, value: u64) {
+    record(phase, value)
+}
 fn record(phase: Stage, value: u64) {
     if let Ok(mut book) = METRICS.lock() {
         book.series.entry(phase).or_default().record(value)
@@ -210,6 +218,7 @@ pub fn profile(
         record(Retry, wall)
     }
     for (stage, value) in [
+        (StackDepth, trace.depth),
         (Header, trace.header),
         (Panel, trace.panel),
         (Settle, trace.settle),

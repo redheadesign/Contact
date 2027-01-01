@@ -42,6 +42,17 @@ function webkJob(action, key, page, id, profile, idsOnly = false) {
     return job.result
   }
   if (id && window[marker] !== page) return { status: 'stale' }
+  // Web K can retain an entire previous chat for each hash navigation.
+  // Count shells only, never inspect their contents. Ask the host for a
+  // fresh document BEFORE starting this peer. A busy or blocked tab must
+  // never be reloaded, including during Telegram's own waiting periods.
+  const depth = profile ? document.querySelectorAll('#column-center .chat').length : 0
+  if (profile?.recycle && depth >= 24 && !window[slot] && !location.search &&
+      typeof SharedWorker === 'function') {
+    const issue = webkBlocker()
+    if (issue) return { status: issue }
+    return { status: 'refresh' }
+  }
   if (!id) delete window[marker]
   const job = {
     key,
@@ -68,7 +79,7 @@ function webkJob(action, key, page, id, profile, idsOnly = false) {
         job.wake = wake
       })
     if (profile) {
-      const metrics = profile.measure ? {} : undefined
+      const metrics = profile.measure ? { depth } : undefined
       const result = await webkProfile(profile.id, profile.channel, stop, wait, profile.retry, metrics)
       if (metrics) result.metrics = metrics
       const hash = location.hash

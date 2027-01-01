@@ -413,7 +413,53 @@ pub fn in_tray(app: &AppHandle) -> bool {
         && views.values().all(|w| matches!(w.is_visible(), Ok(false)))
 }
 
+// Narrow, short-lived ceiling for an already active reader pool. This is
+// never a command to start a job, open Telegram or accept a consent prompt.
+const READERS_FLAG: &str = "debug-readers-v1";
+const TUNING_WINDOW: Duration = Duration::from_secs(15 * 60);
+fn parse_limit(raw: &[u8]) -> Option<usize> {
+    match raw {
+        b"auto" => Some(0),
+        b"1" | b"2" | b"4" | b"6" | b"8" | b"10" | b"12" | b"16" => {
+            std::str::from_utf8(raw).ok()?.parse().ok()
+        }
+        _ => None,
+    }
+}
+
+pub fn reader_limit(dir: &std::path::Path) -> usize {
+    let read = || -> Option<usize> {
+        let path = dir.join(READERS_FLAG);
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        if !meta.is_file()
+            || meta.len() > 4
+            || meta.modified().ok()?.elapsed().ok()? >= TUNING_WINDOW
+        {
+            return None;
+        }
+        parse_limit(&std::fs::read(path).ok()?)
+    };
+    read().unwrap_or_default()
+}
+
 pub fn run(mut context: tauri::Context<tauri::Wry>, dir: PathBuf, args: Vec<String>) {
+    if args.first().is_some_and(|s| s == "readers") {
+        let limit = reader_limit(&dir);
+        let desired = match args.as_slice() {
+            [_] => Some(limit),
+            [_, arg] => parse_limit(arg.as_bytes()).filter(|_| {
+                dir.join("contacts.vault").is_file()
+                    && crate::write_atomic(&dir.join(READERS_FLAG), arg.as_bytes(), true).is_ok()
+            }),
+            _ => None,
+        };
+        let current = reader_limit(&dir);
+        output(
+            json!({"outcome":if desired == Some(current) {"Ok"} else {"InvalidSetting"},
+            "limit": current, "windowSeconds": TUNING_WINDOW.as_secs()}),
+        );
+        return;
+    }
     if args == ["check"] {
         output(crate::updates::debug_check());
         return;
@@ -462,6 +508,7 @@ pub fn run(mut context: tauri::Context<tauri::Wry>, dir: PathBuf, args: Vec<Stri
         debug_profile,
         debug_source,
         debug_finish,
+        web_members::telegram_web_capacity,
         web_members::telegram_web_pool,
         web_members::telegram_web_status,
         web_members::telegram_web_cancel
@@ -513,6 +560,27 @@ pub fn run(mut context: tauri::Context<tauri::Wry>, dir: PathBuf, args: Vec<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reader_ceiling_is_bounded_and_expires() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(READERS_FLAG);
+        assert_eq!(reader_limit(dir.path()), 0);
+        for bad in ["-1", "3", "02", "1\n", "99", "16x", "start", "", "AUTO"] {
+            assert_eq!(parse_limit(bad.as_bytes()), None);
+        }
+        for good in ["1", "2", "4", "6", "8", "10", "12", "16", "auto"] {
+            std::fs::write(&path, good).unwrap();
+            assert_eq!(reader_limit(dir.path()), good.parse().unwrap_or(0));
+        }
+        std::fs::write(&path, "2").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - TUNING_WINDOW)
+            .unwrap();
+        assert_eq!(reader_limit(dir.path()), 0);
+    }
     #[test]
     fn bounded_aggregates_and_selection() {
         let args = |line: &str| {
