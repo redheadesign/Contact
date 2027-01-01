@@ -2,7 +2,8 @@
 // A dry run executes production rules and batching, never a provider call.
 import { invoke } from '@tauri-apps/api/core'
 import { begin } from './batches'
-import { analyzeContact, hasCodexEvidence, identify, recentOriginalPost, makeBatch } from './evidence'
+import { canonicalCompany, companyKey } from './companies'
+import { analyzeContact, hasCodexEvidence, identify, recentOriginalPost, makeBatch, roleKey, employmentCue } from './evidence'
 import { keyFor, type Contact, type Data } from './model'
 import { enrich, type ProfileReply } from './profileQueue'
 import { readQueue, type Throughput } from './profileReaders'
@@ -99,6 +100,20 @@ export async function inspect(data: Data): Promise<Counts> {
     unknownChannel: 0,
     weakAccepted: 0,
     potentialMisses: 0,
+    flaggedClaims: 0,
+    unflaggedClaims: 0,
+    unsupportedUnflagged: 0,
+    unflaggedHistory: 0,
+    unflaggedExclusion: 0,
+    unflaggedContext: 0,
+    unflaggedPhrase: 0,
+    unflaggedDecision: 0,
+    companyMatches: 0,
+    companyConflicts: 0,
+    companyAbstentions: 0,
+    roleMatches: 0,
+    roleConflicts: 0,
+    roleAbstentions: 0,
     historicalOrClient: 0,
     unsupportedClaims: 0,
     directBio: 0,
@@ -110,6 +125,30 @@ export async function inspect(data: Data): Promise<Counts> {
     unresolvedContext: 0,
     unresolvedLine: 0,
   })
+  // Compare local decisions with nonblank corrections on Telegram cards.
+  // Never score a decision against itself, or count an empty field as "no".
+  // Drop both saved outcomes and the model vote only on the in-memory copy.
+  function compareWithEdits(c: Contact) {
+    if (!c.tgId || c.source === 'Пример' || c.source === 'Вручную') return
+    const company = c.manual.includes('company') && c.company.trim()
+    const role = c.manual.includes('role') && c.role.trim()
+    if (!company && !role) return
+    const predicted = analyzeContact({
+      ...c, proof: undefined, company: '', role: '',
+      manual: c.manual.filter(k => k !== 'company' && k !== 'role'),
+    })
+    const key = (v: string) => companyKey(canonicalCompany(v))
+    if (company) {
+      if (!predicted.company) m.companyAbstentions++
+      else if (key(company) === key(predicted.company)) m.companyMatches++
+      else m.companyConflicts++
+    }
+    if (role) {
+      if (!predicted.role) m.roleAbstentions++
+      else if (roleKey(role) === roleKey(predicted.role)) m.roleMatches++
+      else m.roleConflicts++
+    }
+  }
   for (const c of data.contacts) {
     const key = keyFor(c)
     const review = data.reviews?.[key]
@@ -128,6 +167,7 @@ export async function inspect(data: Data): Promise<Counts> {
       continue
     }
     active.push(c)
+    compareWithEdits(c)
     const row = analyzeContact(c)
     m.active++
     for (const source of c.conferences) sourceChats.add(source)
@@ -167,6 +207,17 @@ export async function inspect(data: Data): Promise<Counts> {
     m.historicalOrClient += count(excluded)
     m.potentialMisses += count(!excluded && claims && !row.company && !c.manual.includes('company'))
     if (!excluded && claims && !row.company && !c.manual.includes('company')) {
+      if (row.review) m.flaggedClaims++
+      else {
+        m.unflaggedClaims++
+        m.unsupportedUnflagged += count(!parts.has('bio'))
+        const cue = employmentCue(c.bio)
+        if (cue === 'past') m.unflaggedHistory++
+        else if (cue === 'other') m.unflaggedExclusion++
+        else if (cue === 'context') m.unflaggedContext++
+        else if (cue === 'absent') m.unflaggedPhrase++
+        else m.unflaggedDecision++
+      }
       m.unresolvedBrand += count(batch.companies.length && parts.has('bio'))
       m.unresolvedHandle += count(/@[a-z]/i.test(c.bio))
       m.unresolvedContext += count(/[|•·,;\n]/.test(c.bio))

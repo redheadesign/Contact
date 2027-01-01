@@ -13,6 +13,86 @@ const post = (text: string, days = 1) => ({
 })
 
 describe('current employment, synthetic controls', () => {
+  it.each([
+    ['Аналитик в Ozon. Ищу новые знакомства', 'Ozon', 'Аналитик'],
+    ['Я работаю в Альфа-Банке. Открыта для нетворкинга', 'Альфа-Банк', ''],
+    ['Продуктовый дизайнер в Т-Банке | Ищу единомышленников', 'Т-Банк', 'Продуктовый дизайнер'],
+    ['Аналитик в Сбере. Открыт для новых знакомств', 'Сбер', 'Аналитик'],
+    ['Designer at Avito. Open for networking', 'Авито', 'Designer'],
+  ])('keeps a separate networking note from obscuring a current job for %s', (bio, company, role) => {
+    const c = card({bio})
+    expect(analyzeContact(c)).toMatchObject({company, role, confidence:'high'})
+    const batch = makeBatch([c])
+    const ci = batch.companies.indexOf(company) + 1
+    const ri = batch.roles.indexOf(role) + 1
+    expect(ci).toBeGreaterThan(0)
+    expect(acceptRow(c, batch, [1,1,ci,ri,[1],ri ? [1] : []])).toMatchObject({company,role})
+  })
+  it.each([
+    "Аналитик в Альфа-Банке | это моя подруга",
+    "Дизайнер в Авито | проект завершён",
+    "Designer at Ozon. Project ended",
+    "Дизайнер в Т-Банке — это мой друг",
+    "UX/UI дизайнер в Т-Банке. Это про моего коллегу",
+    "Разработчик в Сбере | проект закончился",
+    "Я аналитик в Т-Банке. Открыта для работы в другой компании",
+    "Product Designer at Ozon. That's my friend",
+    "Дизайнер в Сбере. Ищу работу и новые знакомства",
+    "Я работаю в Авито. Открыт для проектов и нетворкинга",
+    "Я работаю в Ozon. Ищу новые знакомства для клиента",
+  ])('rejects misattributed and ambiguous claims in %s even with a model vote', bio => {
+    const c = card({bio})
+    expect(analyzeContact(c)).toMatchObject({company:'',role:''})
+    const batch = makeBatch([c])
+    expect(batch.companies.length).toBeGreaterThan(0)
+    const ri = Number(batch.roles.length > 0)
+    expect(acceptRow(c, batch, [1,1,1,ri,[1],ri ? [1] : []])).toMatchObject({company:'',role:''})
+  })
+  it('keeps job qualifiers visible in the masked fragments without restoring personal names', () => {
+    const rows = makeBatch([
+      card({bio:'Аналитик в Сбере. Открыта для нетворкинга'}),
+      card({bio:'Аналитик в Сбере. Это моя подруга Лидия'}),
+      card({bio:'Аналитик в Сбере. Проект завершён'}),
+    ]).people.map(p => p.fragments[0].text)
+    expect(rows[0]).toContain('нетворкинга')
+    expect(rows[1]).toMatch(/это моя подруга/iu)
+    expect(rows[1]).not.toContain('Лидия')
+    expect(rows[2]).toMatch(/проект завершён/iu)
+  })
+  it.each([
+    'Привет 👋 я работаю в небольшой студии интерфейсов',
+    'Сейчас работаю на местном производстве',
+    'Я работаю в небольшой студии. Для связи пишите в личку',
+    '🌀 Бренд-дизайнер в небольшой студии',
+    'Работаю в студии. Открыта для нетворкинга',
+  ])('flags an unresolved statement locally without guessing a logo for %s', bio => {
+    expect(analyzeContact(card({bio}))).toMatchObject({company:'',review:true})
+  })
+
+  it.each([
+    'Не работаю в студии',
+    'Работаю в Figma.',
+    'Работаю на себя',
+    'Работаю в свободное время',
+    'Я работаю в студии для клиентов',
+    'Ищу работу в студии',
+  ])('does not request a brand check for %s', bio => {
+    expect(analyzeContact(card({bio}))).toMatchObject({company:'',review:false})
+  })
+
+  it('only asks for review when a later topic hides an unresolved work cue', () => {
+    const c = card({bio:'Работаю в маленькой студии. Сейчас выступаю на встречах'})
+    expect(analyzeContact(c)).toMatchObject({company:'', role:'', review:true})
+    expect(makeBatch([c]).people).toEqual([])
+    for (const bio of ['Работаю в Figma. Сейчас изучаю типографику',
+      'Раньше работал в студии. Сейчас пишу заметки', 'Я не работаю в студии',
+      'Связь designer@example.org', 'Мой друг сейчас дизайнер в Сбере']) {
+      const row = card({bio})
+      expect(analyzeContact(row).company).toBe('')
+      if (!makeBatch([row]).people.length) expect(analyzeContact(row).review).toBe(false)
+    }
+  })
+
   it('keeps negative cues and distinguishes a third party or channel title from a direct claim',()=>{
     const batch=makeBatch([
       card({bio:'Дизайнер в Т-Банке ❌'}),

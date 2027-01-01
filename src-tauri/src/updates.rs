@@ -90,7 +90,7 @@ struct Manifest {
 // The stable updater still consumes only /latest. Diagnostic builds look
 // exclusively for public, signed Windows Debug pre-releases. Tags and assets
 // are matched locally; GitHub metadata can never supply an executable URL.
-fn version_for(s: &str, debug: bool) -> Reply<Version> {
+pub(crate) fn version_for(s: &str, debug: bool) -> Reply<Version> {
     let v = Version::parse(s).map_err(|_| INVALID)?;
     let allowed = if debug {
         v.pre.as_str().strip_prefix("debug.").is_some_and(|n| {

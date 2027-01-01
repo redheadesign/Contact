@@ -55,7 +55,12 @@ const clauses = /[\n;|!?•·,]+|\.\s+/
 // qualifiers, punctuation inside the claim, or the end of a long bio.
 const icon = /(?:💼|🎨|💻|🖌|📐|[👩👨🧑][🏻-🏿]?\u200d[💻🎨])\ufe0f?/u.source
 const professionIcon = new RegExp('^(?:' + icon + '\\s*){1,2}|(?:\\s*' + icon + '){1,2}$', 'gu')
-const veto = /[❌🚫]/u
+// A trailing attribution or an explicitly finished project can change what
+// looked like a declaration of employment. Do not recover it from a shorter
+// role + brand prefix or from a model vote for the same fragment.
+const attributed = /(?:^|[\n,;|•·.!?–—])\s*(?:это (?:про )?(?:(?:мой|моя|мою|моего) )?(?:друг(?:а)?|подруг[ау]|коллег[ау]|мужа?|жен[ау]|брат[а]?|сестр[ау]|ментор[а]?)|(?:that(?:['’]s| is)|this is) my (?:friend|colleague|mentor|partner))(?!\p{L})/iu
+const finishedProject = /(?:^|[\n,;|•·.!?–—])\s*(?:проект (?:уже )?(?:заверш[её]н|завершился|закончился|закончен|закрыт)|(?:the )?project (?:has |is )?(?:ended|finished|completed|over))(?=$|[\s,;|•·.!?])/iu
+const veto = (text: string) => /[❌🚫]/u.test(text) || attributed.test(text) || finishedProject.test(text)
 const move = /(?:^|[;.!?|\n]\s*)(?:я )?(?:переш[её]л|перешла|перехожу)\s+(?:из [^,;.\n]+? )?в (.+)$/iu
 const now = /(?:^|[,;.!?|\n]\s*)(?:а )?(я )?(?:теперь|сейчас|ныне|now|currently)\s+/iu
 const projectUpdate = /^(?:я )?(?:leading|building|working on|работаю над|развива(?:ю|ем)|занимаюсь|занимаемся|переводим|созда[её]м|делаем|разрабатываем|здесь|отвечаю за|проектирую|веду|пишу|руковожу) /iu
@@ -154,7 +159,7 @@ function workplace(input: string, context: 'label' | 'in' | 'claim') {
 
 function declarations(active: string, message = false) {
   const companies: string[] = [], roles: string[] = []
-  if (former(active) || veto.test(active)) return {companies, roles}
+  if (former(active) || veto(active)) return {companies, roles}
   const clients = new Set<string>()
   if (thirdParty.test(checkAudience(active))) {
     if (message) return {companies, roles}
@@ -221,19 +226,51 @@ export function identify(text: string, fromMessage = false) {
   return {company: companies.length === 1 ? companies[0] : '', role: roles.length === 1 ? roles[0] : ''}
 }
 
+// A work cue can occur before a focus change ("now speaking at …") or
+// inside a longer job title. Only surface these as review candidates. The
+// underlying fragments and the list of people eligible for Codex stay intact.
+function freeformEmployment(text: string) {
+  if (former(text) || veto(text) || thirdParty.test(checkAudience(text))) return false
+  if (/(?:^|[^\p{L}])(?:друг|подруга|коллега|он|она|he|she|friend|colleague|муж|жена|брат|сестра)(?!\p{L})/iu.test(text)) return false
+  const plain = text.replace(/(?:\S+@\S+\.\S+|(?:https?:\/\/|www\.|t\.me\/)\S+)/giu, ' ')
+  const cue = plain.match(/(?:^|[^\p{L}])(?:работаю (?:в|на) |i work (?:at|for) |(?:дизайнер|разработчик|аналитик|designer|manager|engineer)(?:\s+(?:at|в)\s+|\s*@\s*))([^\n|•·,;.!?]+)/iu)
+  const target = cue?.[1].trim()
+  return !!target && /\p{L}/u.test(target) && !ambiguous.test(target) && !tool.test(target)
+}
+
 // A job statement with an unrecognised ending can survive the local pass
 // without a dictionary entry. Flag it for review, never invent a company.
-function unresolvedEmployment(text:string) {
-  if (!text || text.length>4096) return false
-  const active=current(text)
-  if (former(active) || thirdParty.test(checkAudience(active))) return false
-  return active.split(clauses).some(part=>{
-    const line=part.trim().replace(professionIcon,'').replace(/^(?:я|i am)\s+(?:[—-]\s*)?/iu,'')
-    const explicit=line.match(/^(?:работаю в|i work at|i work for) (.+)$/iu)
-    const pair=line.match(/^(.{1,70}?)(?:\s+(?:в|at)\s+|\s+@\s+)(.+)$/iu)
-    const target=explicit?.[1] || (pair && title.test(pair[1]) && pair[2])
-    return !!target && !ambiguous.test(target) && !tool.test(target) && !target.startsWith('@')
-  })
+export function employmentCue(text: string): 'absent' | 'past' | 'other' | 'context' | 'review' {
+  if (!text || text.length > 4096) return 'absent'
+  let active = current(text)
+  if (former(active)) return 'past'
+  if (attributed.test(active) || /[❌🚫]/u.test(active)) return 'other'
+  if (thirdParty.test(checkAudience(active))) {
+    // Drop only the same standalone contact/networking notes allowed for
+    // direct claims. Do not ignore a client relationship to recover a hint.
+    const clients = new Set<string>()
+    active = profileClauses(active, clients)
+    if (clients.size || thirdParty.test(checkAudience(active))) return 'other'
+  }
+  let contextual = false
+  for (const part of active.split(clauses)) {
+    const line = part.trim().replace(professionIcon, '').replace(/^(?:я|i am)\s+(?:[—-]\s*)?/iu,'')
+    // Extra context, emojis and unfamiliar title modifiers should not make
+    // a first-person statement disappear. This path can only request review.
+    const explicit = line.match(/(?:^|[^\p{L}@./])(?:работаю (?:в|на)|i work (?:at|for))\s+(.+)$/iu)
+    const pair = line.match(/^(.{1,70}?)(?:\s+(?:в|at)\s+|\s+@\s+)(.+)$/iu)
+    const profession = pair && (title.test(pair[1]) ||
+      /(?:^|[^\p{L}])(?:дизайнер|разработчик|аналитик|designer|manager|engineer)$/iu.test(pair[1]))
+    const target = (explicit?.[1] || (pair && profession && pair[2]) || '').trim().replace(/\.$/, '')
+    if (!target) continue
+    if (ambiguous.test(target) || tool.test(target) || /^[@#]|^(?:себя|фрилансе|удал[её]нке|дому|найме|свободное время|выходных)$/iu.test(target)) {
+      contextual = true
+      continue
+    }
+    if (!/^(?:в |у )?(?:мо[йя]|друг|подруга|коллега|он|она|he|she|friend|colleague)\s/iu.test(line)) return 'review'
+  }
+  if (contextual) return 'context'
+  return freeformEmployment(text) ? 'review' : 'absent'
 }
 
 type Signal = {
@@ -329,7 +366,7 @@ function signals(c: Contact) {
     const masked = safeText(raw, companies, roles)
     const text = masked && label && source === 'channel' ? 'Название канала: ' + masked : masked
     const active = current(raw)
-    const ended = former(active), blocked = veto.test(active) || thirdParty.test(checkAudience(active))
+    const ended = former(active), blocked = veto(active) || thirdParty.test(checkAudience(active))
     if (!text || text.length > 240 ||
         !companies.length && !roles.length && !ended && !team.test(active) && !work.test(active)) return
     const key = normalize(masked.replace(/[^\p{L}❌🚫]+/gu, ' '))
@@ -406,7 +443,7 @@ const translatedRoles = new Map([
   ['product analyst', 'продуктовый аналитик'], ['recruiter', 'рекрутер'],
   ['developer', 'разработчик'], ['engineer', 'инженер'],
 ])
-function roleKey(role: string) {
+export function roleKey(role: string) {
   const key = normalize(role)
   return translatedRoles.get(key) || key
 }
@@ -526,7 +563,7 @@ function evaluate(c: Contact, list: Signal[]): Insight {
   const suggestion = !ended && (!proof || proof.relation === 5 || proof.relation === 7) &&
     (hints[0] || handleHint || channelHint) || ''
   const weak = list.some(s => !s.ended && !s.blocked && (s.roles.length && !roleManual && !role || s.team))
-  const uncertain = !ended && !proof && unresolvedEmployment(c.bio)
+  const uncertain = !ended && !proof && employmentCue(c.bio) === 'review'
   if (suggestion || weak || reason || uncertain) {
     const why = list.some(s => s.fragment.source === 'name') ? 'Метка в имени требует проверки.' :
       handleHint && !hints.length ? 'Сходство с ником требует проверки.' :

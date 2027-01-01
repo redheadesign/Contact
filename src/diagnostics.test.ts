@@ -39,9 +39,54 @@ describe('Offline diagnostics', () => {
       unassignedDirect: 0,
       historicalOrClient: 1,
       potentialMisses: 1,
+      flaggedClaims: 1,
+      unflaggedClaims: 0,
+      unsupportedUnflagged: 0,
       unsupportedClaims: 1,
     })
   })
+  it('measures agreement with edits without reading the saved answer as evidence', async () => {
+    const data: Data = {
+      contacts: [
+        card(1, { bio: 'Дизайнер в Сбере', company:'Сбер', role:'дизайнер', manual:['company','role'] }),
+        card(2, { bio: 'Аналитик в Сбере', company:'Т-Банк', role:'Разработчик', manual:['company','role'] }),
+        card(3, { company:'Авито', role:'Дизайнер', manual:['company','role'] }),
+        card(4, { bio: 'Дизайнер в Сбере', company:'', manual:['company','role'] }),
+        card(5, { source:'Пример', company:'Сбер', manual:['company'] }),
+        card(6, { bio: 'Работаю в Figma' }),
+      ],
+      deleted: {},
+    }
+    const before = structuredClone(data)
+    const result = await inspect(data)
+    expect(result).toMatchObject({
+      companyMatches: 1, companyConflicts: 1, companyAbstentions: 1,
+      roleMatches: 1, roleConflicts: 1, roleAbstentions: 1,
+      potentialMisses: 1, flaggedClaims: 0, unflaggedClaims: 1, unflaggedContext: 1,
+    })
+    expect(result.flaggedClaims + result.unflaggedClaims).toBe(result.potentialMisses)
+    expect(data).toEqual(before)
+    expect(JSON.stringify(result)).not.toMatch(/Дизайнер|Сбер|Т-Банк|Авито/)
+  })
+
+  it('separates deliberate exclusions from unrecognized employment phrasing', async () => {
+    const data: Data = {
+      contacts: [
+        card(1, { bio:'Работаю в Figma' }),
+        card(2, { bio:'Работаю в небольшом бюро по контракту' }),
+        card(3, { bio:'Я больше не работаю в студии' }),
+        card(4, { bio:'Я работаю в Figma. Написать в личку' }),
+      ],
+      deleted: {},
+    }
+    const result = await inspect(data)
+    expect(result).toMatchObject({
+      potentialMisses: 4, unflaggedClaims: 4,
+      unflaggedHistory:1, unflaggedContext:2, unflaggedExclusion:1,
+      unflaggedPhrase:0, unflaggedDecision:0,
+    })
+  })
+
   it('distinguishes hints, model answers, deferred peers, hidden contacts and unverified emptiness', async () => {
     const [expert, blank, unknown, hidden, personal, deleted] = [
       card(1, { bio: 'Продуктовый дизайнер в Т-Банке', telegram: '@private_name' }),

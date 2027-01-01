@@ -612,7 +612,7 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
 name = "contact"
-version = "0.17.0-debug.1"
+version = "0.17.0-debug.2"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -636,6 +636,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",
+ "winreg",
  "zeroize",
  "zip",
 ]

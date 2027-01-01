@@ -4,7 +4,7 @@ import { analyzeAll } from './review'
 import type { Batch, Effort, Row, Run, RunItem, RunProgress } from './batchTypes'
 
 export const batchSize = 500
-const versions = { rules: 2, dictionary: 2, decision: 1 }
+const versions = { rules: 3, dictionary: 3, decision: 1 }
 type Options = { cloud: boolean; effort: Effort; model?: string; instruction?: string; title?: string; notices?: string[]; profiles?: Run['profiles'] }
 
 const eligible = (data: Data, c: Contact) =>

@@ -60,6 +60,9 @@ export function workplaceDetail(text: string) {
 export function profileNote(part: string, followsClaim: boolean) {
   // Don't exempt a recruiting headline from the usual vacancy checks.
   if (!followsClaim) return false
+  // Match a whole, separate networking note. A job search or a client
+  // qualifier in the same clause must still veto automatic attribution.
+  if (/^(?:ищу (?:новые знакомства|единомышленников)|открыт[аы]? (?:к (?:общению|знакомствам|новым знакомствам|нетворкингу)|для (?:общения|(?:новых )?знакомств|нетворкинга))|(?:open (?:to|for)|looking for) (?:networking|new connections))[.!]?$/iu.test(part)) return true
   if (/^(?:ищу|(?:мы )?(?:ищем|нанимаем)) [\p{L} -]{2,50} в (?:(?:нашу|свою) )?команду(?: [\p{L} -]{1,45})?[.!]?$/iu.test(part) &&
       !/(?:работу|позицию|место|вакансию|клиент|подряд|аутсорс|агентств)/iu.test(part)) return true
   if (/^(?:we(?:'re| are) )?hiring for (?:our|my) [\p{L} -]{0,40}team(?:[ ,.].*)?$/iu.test(part) &&

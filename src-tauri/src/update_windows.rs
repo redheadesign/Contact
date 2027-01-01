@@ -251,8 +251,75 @@ fn leftovers(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+#[cfg(any(contact_debug, test))]
+// An in-place signed ZIP update does not rerun NSIS. Keep the existing
+// current-user uninstall entry accurate without creating keys or touching
+// another installation, a portable checkout or a newer version.
+fn stale_registration(
+    root: &Path,
+    icon: &str,
+    uninstall: &str,
+    previous: &str,
+    current: &str,
+) -> bool {
+    let (Ok(before), Ok(after)) = (
+        crate::updates::version_for(previous, true),
+        crate::updates::version_for(current, true),
+    ) else {
+        return false;
+    };
+    let matches = |value: &str, name: &str| {
+        let path = value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .unwrap_or(value);
+        let target = root.join(name);
+        let Some(expected) = target.to_str() else {
+            return false;
+        };
+        expected
+            .strip_prefix(r"\\?\")
+            .unwrap_or(expected)
+            .eq_ignore_ascii_case(path)
+    };
+    before < after && matches(icon, "contact.exe") && matches(uninstall, "uninstall.exe")
+}
+
+#[cfg(contact_debug)]
+fn refresh_installed_version(root: &Path) -> io::Result<()> {
+    use winreg::{
+        enums::{HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE},
+        RegKey,
+    };
+    if !ordinary(root, true) || !ordinary(&root.join("uninstall.exe"), false) {
+        return Ok(());
+    }
+    let entry = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
+        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Contact",
+        KEY_QUERY_VALUE | KEY_SET_VALUE,
+    )?;
+    if entry.get_value::<String, _>("DisplayName")? != "Contact"
+        || entry.get_value::<String, _>("MainBinaryName")? != "contact.exe"
+    {
+        return Ok(());
+    }
+    let version = env!("CARGO_PKG_VERSION");
+    if stale_registration(
+        root,
+        &entry.get_value::<String, _>("DisplayIcon")?,
+        &entry.get_value::<String, _>("UninstallString")?,
+        &entry.get_value::<String, _>("DisplayVersion")?,
+        version,
+    ) {
+        entry.set_value("DisplayVersion", &version)?;
+    }
+    Ok(())
+}
+
 pub fn cleanup() {
     let Ok(root) = app_dir() else { return };
+    #[cfg(contact_debug)]
+    let _ = refresh_installed_version(&root);
     let mut pending = leftovers(&root);
     if pending.is_empty() {
         return;
@@ -278,6 +345,24 @@ mod tests {
     use super::*;
     use std::{io::Write, os::windows::fs::OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    #[test]
+    fn only_refresh_older_debug_display_version_for_the_exact_installation() {
+        let root = Path::new(r"\\?\C:\Apps\Contact");
+        let icon = r#""C:\Apps\Contact\contact.exe""#;
+        let exe = r"C:\Apps\Contact\uninstall.exe";
+        let stale = |path: &str, uninstaller: &str, old: &str| {
+            stale_registration(root, path, uninstaller, old, "1.7.0-debug.10")
+        };
+        assert!(stale(icon, exe, "1.7.0-debug.9"));
+        for old in ["1.7.0-debug.10", "1.7.0-debug.11", "1.6.1", "invalid"] {
+            assert!(!stale(icon, exe, old));
+        }
+        assert!(!stale(icon, r"C:\Other\uninstall.exe", "1.7.0-debug.9"));
+        assert!(!stale(r"C:\Other\Contact.exe", exe, "1.7.0-debug.9"));
+        assert!(!stale(icon, &format!("{exe} /S"), "1.7.0-debug.9"));
+    }
+
     use zip::write::SimpleFileOptions;
 
     fn image(dll: bool, tag: u8) -> Vec<u8> {
