@@ -85,6 +85,35 @@ try {
   assert.deepEqual(await read('-11'), card)
   assert.deepEqual(await page.evaluate(() => window.opens), ['42'])
 
+  const resolvedRow = '<div class="row row-with-icon row-clickable hover-danger-effect">' +
+    '<div class="row-icon"></div><div class="row-title danger">Action</div></div>'
+  async function measured(user) {
+    await setup({user})
+    await page.evaluate(() => {
+      window.metrics = {}
+      window.pending = webkProfile('42',null,() => window.abortScan,undefined,true,window.metrics)
+    })
+    await page.clock.runFor(4500)
+    return page.evaluate(async () => ({result: await window.pending, metrics: window.metrics}))
+  }
+  const fast = await measured(resolvedRow)
+  assert.equal(fast.metrics.complete,true)
+  assert.ok(fast.metrics.settle>=420 && fast.metrics.settle<750)
+  assert.deepEqual(fast.result,{status:'ok',id:'42',bio:'',channelState:'unknown'})
+  for (const slow of [
+    '<div hidden>'+resolvedRow+'</div>',
+    '<div class="search-super">'+resolvedRow+'</div>',
+    '<div data-peer-id="91">'+resolvedRow+'</div>',
+    '<div class="row-title danger">Unrelated</div>',
+    resolvedRow+'<div class="personal-channel-name">Loading</div>',
+  ]) {
+    const observed=await measured(slow)
+    assert.ok(!observed.metrics.complete && observed.metrics.settle>=1800)
+  }
+  const full = await measured(personal+resolvedRow+info(card.bio))
+  assert.deepEqual(full.result,card)
+  assert.equal(full.metrics.complete,true)
+
   await setup({user:
     '<div class="search-super">' + info('Other bio') + '</div>' +
     '<div data-peer-id="100">' + info('Another peer') + '</div>' +

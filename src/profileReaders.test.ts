@@ -167,7 +167,7 @@ describe('bounded parallel Web K reads',()=>{
     await work
     expect(seen.length).toBeLessThan(62)
     expect(lanes.size).toBe(0)
-    expect(sizes).toEqual([])
+    expect(sizes).toEqual([0])
     expect(options.read().profileRun!.items.some(i=>i.state==='queued')).toBe(true)
   })
   it('does not halve the pool because retries use a longer timeout',async()=>{

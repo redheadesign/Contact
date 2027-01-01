@@ -130,21 +130,50 @@ pub(super) fn label(lane: usize) -> Reply<String> {
     }
 }
 
+fn slots(lane: usize) -> [String; 2] {
+    [
+        format!("telegram-reader-{lane}"),
+        format!("telegram-spare-{lane}"),
+    ]
+}
+
+pub(super) fn find(app: &AppHandle, lane: usize) -> Option<WebviewWindow> {
+    slots(lane).iter().find_map(|s| app.get_webview_window(s))
+}
+
+// Only the account window stays alive across rotations. Prepared Web K
+// group state therefore has a live owner even with a single active reader.
+pub(super) fn fresh(app: &AppHandle, lane: usize, old: &WebviewWindow) -> Reply<WebviewWindow> {
+    if lane >= MAX || headroom().1 {
+        return Err(REOPEN.into());
+    }
+    let name = slots(lane)
+        .into_iter()
+        .find(|s| s != old.label())
+        .ok_or(REOPEN)?;
+    if app.get_webview_window(&name).is_some() {
+        return Err(BUSY.into());
+    }
+    build_webk(app, &name, Url::parse(ADDRESS).map_err(|_| REOPEN)?)
+}
+
 fn trim(app: &AppHandle, keep: usize) -> bool {
     let mut ok = true;
-    for lane in keep.max(1)..MAX {
-        if let Some(view) = app.get_webview_window(&label(lane).unwrap()) {
-            ok &= view.destroy().is_ok();
+    for lane in keep..MAX {
+        for name in slots(lane) {
+            if let Some(view) = app.get_webview_window(&name) {
+                ok &= view.destroy().is_ok();
+            }
         }
     }
     ok
 }
 
 pub(crate) fn close_readers(app: &AppHandle) -> bool {
-    trim(app, 1)
+    trim(app, 0)
 }
 
-fn state(view: &WebviewWindow) -> Reply<String> {
+pub(super) fn state(view: &WebviewWindow) -> Reply<String> {
     let url = view.url().map_err(|_| REOPEN)?;
     if url.as_str() == "about:blank" {
         return Ok("loading".into());
@@ -199,7 +228,7 @@ pub(super) fn resize(
             }
             a.invalidate_readers();
         }
-        return if trim(app, 1) {
+        return if trim(app, 0) {
             Ok(0)
         } else {
             Err(REOPEN.into())
@@ -251,7 +280,7 @@ pub(super) fn resize(
                 return Err(CANCELLED.into());
             }
             let name = label(lane)?;
-            let view = if let Some(view) = app.get_webview_window(&name) {
+            let view = if let Some(view) = find(app, lane) {
                 view
             } else {
                 if !headroom().0 {
@@ -296,7 +325,7 @@ pub(super) fn resize(
         let mut a = access.0.lock().map_err(|_| RETRY)?;
         if a.readers.setup != Some(ticket) {
             drop(a);
-            trim(app, 1);
+            trim(app, 0);
             return Err(CANCELLED.into());
         }
         a.readers.setup = None;

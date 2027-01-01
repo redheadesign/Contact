@@ -204,7 +204,8 @@ export async function* readQueue({runId,pending,resize,capacity,stats,live,now,b
     }
   } finally {
     // Drop all native grants before waiting for late IPC responses.
-    try { if(opened) await resize!(runId,0) }
+    // A native lane may rotate even in single-reader mode.
+    try { if(opened || (capacity && resize)) await resize!(runId,0) }
     finally { await Promise.all(busy.values()) }
   }
 }

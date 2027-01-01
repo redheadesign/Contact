@@ -25,6 +25,14 @@ pub enum Stage {
     PoolWidth,
     StackDepth,
     Refresh,
+    Refreshed,
+    RefreshFailure,
+    PageFailure,
+    RouteFailure,
+    ValidationFailure,
+    ViewCancelled,
+    ReaderFailure,
+    CompletePanel,
     Profile,
     Wait,
     Run,
@@ -68,6 +76,7 @@ pub enum Stage {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct WebReport {
     pub depth: Option<u32>,
+    pub complete: bool,
     pub header: Option<u32>,
     pub panel: Option<u32>,
     pub settle: Option<u32>,
@@ -246,6 +255,9 @@ pub fn profile(
     }
     if trace.reopened {
         record(Reopened, wall)
+    }
+    if trace.complete {
+        record(CompletePanel, trace.settle.unwrap_or_default().into())
     }
     if trace.wrong_pane {
         record(WrongPane, wall)

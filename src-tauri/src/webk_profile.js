@@ -114,23 +114,33 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
           '.bubbles.scrolled-down .bubbles-inner.is-broadcast:not(.bubbles-remover)')
         const posts = tail && visible(tail)
           ? tail.querySelectorAll('.bubble.channel-post[data-peer-id][data-mid][data-timestamp]') : []
-        const snapshot = JSON.stringify([about, link?.channelId, link?.channelTitle,
+        // Web K's ContactActions renders this row only after the full
+        // stranger profile has resolved. Test presence, never click or
+        // read it. A username alone is available much earlier.
+        const complete = peer === id && !!row(pane,
+          '.row.row-with-icon.hover-danger-effect:has(.row-icon) .row-title.danger')
+        const channelPending = peer === id && !link &&
+          !!pane.querySelector('.personal-channel, .personal-channel-name')
+        const snapshot = JSON.stringify([about, link?.channelId, link?.channelTitle, complete, channelPending,
           posts.length, posts[posts.length - 1]?.dataset.mid])
         const busy = pane.querySelector('.profile-name[aria-busy="true"], .personal-channel[aria-busy="true"]')
         if (previous !== snapshot || busy) {
           previous = snapshot
           stableSince = now
         }
-        // A slow or empty pane gets the full grace period. When fields
-        // arrive separately, allow the last change to settle, too.
+        // An unconfirmed empty pane or incomplete channel keeps the long
+        // grace period. A late transition must settle independently.
         let delay = 900
         if (peer === id) {
-          if (!link && (!about || pane.querySelector('.personal-channel'))) delay = 1800
+          if (channelPending) delay = 1800
+          else if (complete) delay = 420
+          else if (!link && !about) delay = 1800
           else delay = about && link ? 550 : 700
         } else if (posts.length && about && posts[posts.length - 1].querySelector('.message')) {
           delay = 350
         }
         if (!busy && now - ready >= delay && now - stableSince >= 250) {
+          if (metrics && complete && !channelPending) metrics.complete = true
           if (metrics) metrics[peer === id ? 'settle' : 'feedSettle'] = now - ready
           return { pane, chat }
         }

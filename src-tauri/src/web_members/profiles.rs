@@ -2,7 +2,6 @@
 //! the requested peer and channel scope, never the address book or run ID.
 use super::{
     clean, evaluate, numeric_id, pool, Reply, Session, WebAccess, GROUPS, JOB, REOPEN, RETRY,
-    STATUS,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -309,63 +308,80 @@ fn script(
     format!("(()=>{{\n{GROUPS}\n{PROFILE}\n{JOB}\nreturn webkJob(...{params});\n}})()")
 }
 
-// Renew a deep Web K stack between navigations, never during a read.
-// Only one tab reloads at once, leaving the other readers' shared worker
-// alive. Cancellation can always revoke the grant, even during startup.
-fn renew(window: &tauri::WebviewWindow, live: impl Fn() -> Reply<()>) -> Reply<Option<Value>> {
+// Only one spare opens at a time. A successful handover leaves the
+// account window intact and closes the previous disposable tab. Never
+// change the hash of a tab with a pending grant or a Telegram blocker.
+fn renew(
+    app: &AppHandle,
+    lane: usize,
+    window: &mut tauri::WebviewWindow,
+    live: impl Fn() -> Reply<()>,
+) -> Reply<Option<Value>> {
     static REFRESH: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _turn = REFRESH.lock().map_err(|_| REOPEN)?;
-    live()?;
-    let eligible = || -> Reply<bool> {
-        let url = window.url().map_err(|_| REOPEN)?;
-        Ok(crate::web_login::allowed(&url)
-            && matches!(url.path(), "/k/" | "/k")
-            && url.query().is_none()
-            && matches!(window.is_visible(), Ok(false)))
+    let _turn = loop {
+        live()?;
+        match REFRESH.try_lock() {
+            Ok(permit) => break permit,
+            Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(POLL),
+            Err(_) => return Err(REOPEN.into()),
+        }
     };
-    if !eligible()? {
-        return Ok(None);
-    }
-    let mut budget = 8192;
     let prepare = format!("(()=>{{\n{GROUPS}\n{RENEW}\nreturn webkRenew();\n}})()");
-    let step: String = evaluate(window, prepare, &mut budget)?;
-    match step.as_str() {
+    let check = |old: &tauri::WebviewWindow| -> Reply<String> {
+        live()?;
+        let url = old.url().map_err(|_| REOPEN)?;
+        if !crate::web_login::allowed(&url)
+            || !matches!(url.path(), "/k/" | "/k")
+            || url.query().is_some()
+            || !matches!(old.is_visible(), Ok(false))
+        {
+            return Err(REOPEN.into());
+        }
+        let mut budget = 128;
+        evaluate(old, prepare.clone(), &mut budget)
+    };
+    match check(window)?.as_str() {
         "skip" => return Ok(None),
         "ready" => {}
-        "login" | "offline" | "limited" | "dialog" => return Ok(Some(json!({"status":step}))),
+        s @ ("login" | "offline" | "limited" | "dialog") => return Ok(Some(json!({"status":s}))),
         _ => return Err(REOPEN.into()),
-    }
-    live()?;
-    if !eligible()? {
-        return Err(REOPEN.into());
     }
     #[cfg(contact_debug)]
     let _timer = crate::timings::watch(crate::timings::Stage::Refresh);
-    window.reload().map_err(|_| REOPEN)?;
-    let started = Instant::now();
-    let check = format!(
-        "window[Symbol.for('contact.webk.renewing')] ? {{status:'loading'}} : (\n{STATUS}\n)"
-    );
-    while started.elapsed() < Duration::from_secs(18) {
-        std::thread::sleep(Duration::from_millis(160));
+    let next = pool::fresh(app, lane, window)?;
+    let handover = || -> Reply<Option<Value>> {
+        let started = Instant::now();
+        loop {
+            live()?;
+            match pool::state(&next)?.as_str() {
+                "ready" => break,
+                "loading" if started.elapsed() < Duration::from_secs(14) => {
+                    std::thread::sleep(Duration::from_millis(160))
+                }
+                "login" => return Ok(Some(json!({"status":"login"}))),
+                _ => return Err(REOPEN.into()),
+            }
+        }
+        match check(window)?.as_str() {
+            "ready" => {}
+            s @ ("login" | "offline" | "limited" | "dialog") => {
+                return Ok(Some(json!({"status":s})))
+            }
+            _ => return Err(REOPEN.into()),
+        }
         live()?;
-        if !eligible()? {
-            return Err(REOPEN.into());
+        if window.label() != super::LABEL {
+            window.destroy().map_err(|_| REOPEN)?;
         }
-        // The old document can disappear between eval and callback.
-        let page: super::ResultPage = match evaluate(window, check.clone(), &mut budget) {
-            Ok(page) => page,
-            Err(_) if started.elapsed() < Duration::from_secs(7) => continue,
-            Err(e) => return Err(e),
-        };
-        match page.status.as_str() {
-            "ready" => return Ok(None),
-            "loading" => continue,
-            "login" => return Ok(Some(json!({"status":"login"}))),
-            _ => break,
-        }
+        Ok(None)
+    };
+    let result = handover();
+    if matches!(result, Ok(None)) {
+        *window = next;
+    } else {
+        let _ = next.destroy();
     }
-    Err(REOPEN.into())
+    result
 }
 
 pub(super) fn read(
@@ -376,7 +392,10 @@ pub(super) fn read(
     lane: usize,
     generation: u64,
 ) -> Reply<Value> {
-    let window = app.get_webview_window(&pool::label(lane)?).ok_or(REOPEN)?;
+    let name = pool::label(lane)?;
+    let mut window = pool::find(app, lane)
+        .or_else(|| app.get_webview_window(&name))
+        .ok_or(REOPEN)?;
     let state = app.state::<WebAccess>();
     #[cfg(contact_debug)]
     let opened = Instant::now();
@@ -415,6 +434,8 @@ pub(super) fn read(
                 || !matches!(url.path(), "/k/" | "/k")
                 || (multiple && url.query().is_some())
             {
+                #[cfg(contact_debug)]
+                crate::timings::sample(crate::timings::Stage::RouteFailure, lane as u64);
                 return Err(REOPEN.into());
             }
             let code = if first {
@@ -430,7 +451,10 @@ pub(super) fn read(
                 poll.clone()
             };
             first = false;
-            let page: Profile = evaluate(&window, code, &mut budget)?;
+            let page: Profile = evaluate(&window, code, &mut budget).inspect_err(|_| {
+                #[cfg(contact_debug)]
+                crate::timings::sample(crate::timings::Stage::PageFailure, lane as u64);
+            })?;
             #[cfg(contact_debug)]
             let page = {
                 measurements.1 += 1;
@@ -443,15 +467,23 @@ pub(super) fn read(
             if page.status == "refresh" && !renewed {
                 renewed = true;
                 let live = || state.0.lock().map_err(|_| RETRY)?.readers.check(lane, key);
-                if let Some(reply) = renew(&window, live)? {
+                if let Some(reply) = renew(app, lane, &mut window, live).inspect_err(|_| {
+                    #[cfg(contact_debug)]
+                    crate::timings::sample(crate::timings::Stage::RefreshFailure, lane as u64);
+                })? {
                     return Ok(reply);
                 }
+                #[cfg(contact_debug)]
+                crate::timings::sample(crate::timings::Stage::Refreshed, lane as u64);
                 first = true;
                 start = Instant::now();
                 continue;
             }
             if page.status != "waiting" {
-                return checked(page, id, channel);
+                return checked(page, id, channel).inspect_err(|_| {
+                    #[cfg(contact_debug)]
+                    crate::timings::sample(crate::timings::Stage::ValidationFailure, lane as u64);
+                });
             }
             std::thread::sleep(if start.elapsed() < Duration::from_secs(3) {
                 POLL
@@ -460,6 +492,18 @@ pub(super) fn read(
             });
         }
     })();
+    #[cfg(contact_debug)]
+    if let Err(reason) = &result {
+        use crate::timings::{sample, Stage};
+        sample(
+            if reason == super::CANCELLED {
+                Stage::ViewCancelled
+            } else {
+                Stage::ReaderFailure
+            },
+            lane as u64,
+        );
+    }
     #[cfg(contact_debug)]
     crate::timings::profile(
         result.as_ref().ok(),
