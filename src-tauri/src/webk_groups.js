@@ -1,5 +1,5 @@
-// Runs in a short-lived closure in the Web K window. Only dialog titles in
-// the active folder and the selected chat's profile header are in scope.
+// Runs in a short-lived closure in the Web K window. Only dialog titles and
+// their rendered avatars in the active folder, plus the selected header.
 // Web K renders negative chat peer IDs and positive user IDs (dialogElement.ts).
 function webkGroupId(id) {
   return typeof id === 'string' && /^-[1-9]\d{0,15}$/.test(id) && Number(id) > -(2 ** 52)
@@ -32,8 +32,41 @@ function webkGroupFolder() {
   })
 }
 
+// A virtual row may still display the previous dialog's image. Check both
+// owners and the title. Never follow an image URL or read a message preview.
+function webkGroupPhoto(row, id) {
+  const root = row.querySelector('.dialog-avatar[data-peer-id="' + id + '"]')
+  const media = root?.querySelector('img.avatar-photo:not(.avatar-photo-thumbnail), canvas.avatar-photo:not(.avatar-photo-thumbnail)')
+  if (!media || media.closest('.chatlist-chat') !== row ||
+      media.closest('[data-peer-id]')?.dataset.peerId !== id ||
+      !webkGroupVisible(media) || getComputedStyle(media).opacity === '0') return
+  try {
+    let width = media.width, height = media.height
+    if (media instanceof HTMLImageElement) {
+      if (!media.complete || !media.currentSrc) return
+      if (!/^data:image\/(?:jpeg|png|webp);base64,/i.test(media.currentSrc)) {
+        const url = new URL(media.currentSrc)
+        if (!['https:', 'blob:'].includes(url.protocol) || url.origin !== 'https://web.telegram.org') return
+      }
+      width = media.naturalWidth
+      height = media.naturalHeight
+    }
+    const side = Math.min(width, height)
+    if (side < 16 || Math.max(width, height) > 8192) return
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 64
+    const ctx = canvas.getContext('2d', {alpha:false})
+    ctx.drawImage(media, (width - side)/2, (height - side)/2, side, side, 0, 0, 64, 64)
+    const avatar = canvas.toDataURL('image/jpeg', 0.68)
+    if (avatar.length <= 4096 && avatar.startsWith('data:image/jpeg;base64,')) return avatar
+  } catch {
+    // A cross-origin image or an unmounted row still has a usable title.
+  }
+}
+
 async function webkGroups(cancelled) {
   const found = new Map()
+  let photoBudget = 768 * 1024
   const missing = new Set()
   const end = Date.now() + 30000
   const finish = status => ({ status, groups: ['ok', 'partial'].includes(status) ? [...found.values()] : [] })
@@ -104,7 +137,17 @@ async function webkGroups(cancelled) {
         // Web K shares the same row template for broadcast channels and
         // groups. A forum is a group. Keep ambiguous candidates labelled.
         const forum = row.querySelector('.dialog-avatar.is-forum, .avatar.is-forum')
-        found.set(id, forum ? { id, title } : { id, title, uncertain: true })
+        const chat = forum ? { id, title } : { id, title, uncertain: true }
+        const previous = found.get(id)?.avatar
+        if (previous) chat.avatar = previous
+        else if (photoBudget >= 1024) {
+          const avatar = webkGroupPhoto(row, id)
+          if (avatar && avatar.length <= photoBudget) {
+            chat.avatar = avatar
+            photoBudget -= avatar.length
+          }
+        }
+        found.set(id, chat)
       }
       const max = folder.scrollHeight - folder.clientHeight
       if (folder.scrollTop >= max - 1) {

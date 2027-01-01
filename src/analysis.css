@@ -118,11 +118,13 @@
 }
 .analysis-run {
   display: grid;
-  justify-items: center;
-  text-align: center;
-  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  margin-top: 4px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
 }
-.analysis-run small { max-width: 46ch; text-wrap: balance; }
+.analysis-run > .link { justify-self: start; }
 .run-card {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -351,7 +353,6 @@
 .cloud-option [data-slot="disclosure-body"] > div { display: grid; gap: 8px; }
 .cloud-option textarea { width: 100%; resize: vertical; font-size: 13px; }
 .cloud-option .filter-select { gap: 6px; }
-.analysis-run { grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .analysis-body > section + .analysis-row { margin-top: -6px; }
 .analysis-summary small { overflow-wrap: anywhere; }
 .launch,
@@ -444,9 +445,10 @@
 .launch-config .filter-select .select__trigger, .launch-config textarea { background: var(--paper); }
 .launch-config textarea { width: 100%; resize: vertical; font-size: 14px; }
 .launch-config small { line-height: 1.45; color: var(--sub); }
-.launch .launch-go { width: 100%; height: 48px; font-size: 15px; }
-.launch-permission .check { font-size: 14px; font-weight: 510; }
-.launch-permission small { text-wrap: initial; line-height: 1.45; font-size: 13px; }
+.launch .launch-go, .analysis-run .resume-go { width: 100%; height: 48px; font-size: 15px; }
+.launch .check, .analysis-run .check { font-size: 14px; font-weight: 510; }
+.launch .cloud-option small, .analysis-run .cloud-option small { line-height: 1.45; font-size: 13px; }
+.analysis-run .check:not([data-selected]) .checkbox__control { background: var(--paper); }
 .launch-details { margin-top: -6px; }
 .analysis-body .launch-details > h3 [data-slot="disclosure-trigger"] {
   justify-content: center;
@@ -461,12 +463,5 @@
   .launch { gap: 16px; }
   .launch-total { padding-block: 4px; }
   .launch-config [data-slot="disclosure-trigger"], .launch-mode .filter-select [data-slot="label"] { font-size: 14px; }
-  .launch-permission small { font-size: 12px; }
-}
-.analysis-run .profile-notice {
-  text-align: left;
-  font-size: 12px;
-  line-height: 1.45;
-  max-width: none;
-  text-wrap: pretty;
+  .launch .cloud-option small, .analysis-run .cloud-option small { font-size: 12px; }
 }

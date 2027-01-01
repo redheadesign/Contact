@@ -9,16 +9,18 @@ import {
 import { siTelegram } from 'simple-icons'
 import { EmptyState, ListView } from '#contact-list'
 import { ContactName, Portrait } from './parts'
-import { normalize, type Contact, type Group } from './model'
+import { normalize, type Contact } from './model'
 import { reason, type Page } from './api'
 import { excludeDeleted, mergeMembers, webCard, type Member, type ImportOptions } from './telegramCards'
 import { ImportActions } from './ImportActions'
+import type { ChatList, WebChat as Chat } from './commonChats'
 import { collectPhotos, sourceChats } from './photos'
 import { ChatToolbar, SavedMark } from './Chats'
 import { connectWeb } from './webConnection'
 import './web-import.css'
 
 export type WebImportProps = ImportOptions & {
+  onChats?: (rows: Chat[]) => void
   add: () => void
   contacts: Contact[]
   save: (batch: Contact[]) => void
@@ -30,12 +32,10 @@ export type WebImportProps = ImportOptions & {
   }
 }
 
-type Chat = Group & { uncertain?: boolean }
-type ChatList = { state: 'loading' | 'login' | 'ready'; groups: Chat[]; limited?: boolean }
 type Roster = { members: Member[]; notices: string[] }
 type Progress = { title: string; index: number; total: number }
 
-export function WebImport({ contacts, save, add, direct, photoMode, analyze, deleted }: WebImportProps & { direct: () => void }) {
+export function WebImport({ contacts, save, add, direct, photoMode, analyze, deleted, onChats }: WebImportProps & { direct: () => void }) {
   const [chats, setChats] = useState<ChatList>()
   const [picked, pick] = useState(new Set<string>())
   const [progress, setProgress] = useState<Progress>()
@@ -153,6 +153,7 @@ export function WebImport({ contacts, save, add, direct, photoMode, analyze, del
     running.current = false
     setProgress(undefined)
     const members = excludeDeleted([...people.values()], deleted)
+    onChats?.(selected)
     if (members.length < people.size) notices.push('Пропущено удалённых контактов — ' + (people.size - members.length))
     if (analysis && analyze && members.length) {
       analyze(members.map(webCard), analysis.cloud, notices)

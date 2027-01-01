@@ -50,6 +50,7 @@ export interface Data {
   companyLogos?: Record<string, string>
   // Kept only in this device's encrypted vault. Never part of a portable card.
   avatars?: Record<string, string>
+  chatPhotos?: Record<string, string>
   desktopPosts?: Record<string, string>
   exportDir?: string
   mcp?: boolean

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { Batch, Row, RunProgress } from './batchTypes'
 import { begin, processRun, remaining } from './batches'
 import { empty, keyFor, type Contact, type Data } from './model'
@@ -29,6 +29,27 @@ async function fixture(size: number) {
 }
 
 describe('Первичная обработка', () => {
+  it('продолжает очередь после истечения срока поста без повторной отправки старого текста', async () => {
+    const now = Date.now()
+    const old = {...make(1), bio:'', channelState:'available' as const, channelPosts:[{
+      text:'Я аналитик в Сбере', date:new Date(now - 179 * 86400000).toISOString(), authored:true,
+    }]}
+    const group = await fixture(1)
+    group.replace(await start({contacts:[old,make(2)],deleted:{}}))
+    expect(remaining(group.read().analysis)).toBe(2)
+    const time = vi.spyOn(Date, 'now').mockReturnValue(now + 2 * 86400000)
+    try {
+      await group.run(async batch => {
+        expect(batch.people.map(p=>p.id)).toEqual([1])
+        expect(batch.companies).toEqual(['Т-Банк'])
+        return ok(batch)
+      })
+      expect(group.read().analysis?.items.map(i=>i.state)).toEqual(['changed','codex'])
+      expect(group.read().contacts[1].proof?.company?.value).toBe('Т-Банк')
+      expect(remaining(group.read().analysis)).toBe(0)
+    } finally { time.mockRestore() }
+  })
+
   it('исключает пустые карточки из прогресса и считает только проверенные ответы текущего запуска', async () => {
     const contacts = Array.from({length:3125}, (_,i) => ({
       ...make(i), bio: i < 3 || (i >= 500 && i < 522) ? 'Я дизайнер в Т-Банке' : '',
@@ -96,7 +117,7 @@ describe('Первичная обработка', () => {
     const date = new Date(Date.now() - 86400000).toISOString()
     const examples = [
       {bio:'Я дизайнер в Т-Банке'},
-      {bio:'Мы в Т-Банке развиваем платежи',
+      {bio:'Мы в Т-Банке развиваем платежи', channelState:'available' as const,
         channelPosts:[{date, text:'Наша команда Т-Банка запустила переводы',authored:true}]},
       {bio:'Дизайнер в Т-Банке, больше не работаю там'},
       {bio:'Наша команда сделала продукт для Т-Банка'},

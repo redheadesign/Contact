@@ -129,6 +129,8 @@ struct Group {
     title: String,
     #[serde(default)]
     uncertain: bool,
+    #[serde(default)]
+    avatar: Option<String>,
 }
 #[derive(Deserialize)]
 struct Member {
@@ -291,6 +293,7 @@ fn checked(data: ResultPage, roster: bool) -> Reply<(Value, Option<HashSet<Strin
         if data.groups.len() > 1000 || !data.members.is_empty() {
             return Err(RETRY.into());
         }
+        let mut photo_budget = 768 * 1024;
         for group in data.groups {
             let title = clean(&group.title);
             if !group.id.strip_prefix('-').is_some_and(numeric_id) || title.is_empty() {
@@ -298,7 +301,17 @@ fn checked(data: ResultPage, roster: bool) -> Reply<(Value, Option<HashSet<Strin
                 continue;
             }
             if ids.insert(group.id.clone()) {
-                rows.push(json!({"id":group.id,"title":title,"uncertain":group.uncertain}));
+                let mut row = json!({"id":group.id,"title":title,"uncertain":group.uncertain});
+                if let Some(photo) = group
+                    .avatar
+                    .as_deref()
+                    .and_then(thumbnail)
+                    .filter(|s| s.len() <= photo_budget)
+                {
+                    photo_budget -= photo.len();
+                    row["avatar"] = Value::String(photo);
+                }
+                rows.push(row);
             }
         }
         Ok((
@@ -537,6 +550,26 @@ mod tests {
     }
     fn page(value: Value) -> ResultPage {
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn groups_keep_only_valid_local_previews() {
+        let photo = format!("{PHOTO_PREFIX}{SAMPLE_JPEG}");
+        let (reply, ids) = checked(
+            page(json!({"status":"ok","groups":[
+                {"id":"-11","title":"Forum","avatar":photo},
+                {"id":"-12","title":"Forum","avatar":"https://example.invalid/photo.jpg"},
+                {"id":"-13","title":"Test","avatar":"data:image/svg+xml;base64,QQ=="},
+                {"id":"88","title":"Person","avatar":photo}
+            ]})),
+            false,
+        )
+        .unwrap();
+        assert_eq!(ids.unwrap().len(), 3);
+        assert_eq!(reply["groups"][0]["avatar"], photo);
+        assert!(reply["groups"][1].get("avatar").is_none());
+        assert!(reply["groups"][2].get("avatar").is_none());
+        assert!(reply["limited"].as_bool().unwrap());
     }
 
     #[test]

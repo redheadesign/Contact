@@ -196,6 +196,15 @@
   padding: 0;
   gap: 6px;
 }
+.profile-evidence .evidence-source {
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  font-weight: 480;
+  line-height: 1.45;
+}
+.profile-evidence .evidence-source:hover { text-decoration: underline; }
 .profile-decisions {
   display: flex;
   flex-wrap: wrap;
@@ -294,8 +303,7 @@
   flex: none;
   letter-spacing: -.01em;
 }
-.channel-card :is(.channel-heading, .channel-post) > svg,
-.profile-groups svg {
+.channel-card :is(.channel-heading, .channel-post) > svg {
   color: var(--sub);
 }
 .channel-post span {
@@ -355,19 +363,47 @@
   overflow-wrap: anywhere;
 }
 
+.profile-facts .common-chats {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  text-align: left;
+}
 .profile-groups {
-  display: grid;
-  gap: 7px;
-  justify-items: end;
-}
-.profile-fact .profile-groups > :is(span, .link) {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--ink);
+  flex-wrap: wrap;
+  gap: 7px;
 }
-.profile-fact .profile-groups > .link:hover {
-  color: var(--accent);
+.profile-groups .chat-bubble {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  max-width: 100%;
+  min-width: 0;
+  height: 34px;
+  padding: 4px 12px 4px 5px;
+  gap: 7px;
+  border-radius: 100px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 525;
+  letter-spacing: -.012em;
+  white-space: nowrap;
+}
+.profile-groups button.chat-bubble:is(:hover, [data-hovered]) {
+  background: var(--well);
+}
+.chat-bubble .avatar {
+  width: 24px;
+  height: 24px;
+  font-size: 10px;
+  font-weight: 640;
+}
+.chat-bubble .chat-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .profile-fact .link {

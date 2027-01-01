@@ -1,5 +1,5 @@
 import { canonicalCompany, companyBrand, knownCompanies } from './companies'
-import { normalize, title, workContext } from './text'
+import { normalize, title, workContext, workingTitle } from './text'
 import type { Batch, Fragment, Row } from './batchTypes'
 import type { Contact } from './model'
 
@@ -23,7 +23,7 @@ export type Proof = {
   basis?: Fragment[]
 }
 
-const past = /(?:^|[^\p{L}])(?:ex|former(?:ly)?|previously|left|quit|used to|no longer|бывш\p{L}*|экс|уш[её]л\p{L}*|ушл[аи]|увол\p{L}*|покинул[аи]?|был[аи]?|работал[аи]?|раньше|ранее|уход\p{L}*|не работаю|больше не|уже не|прошл\p{L}*)(?!\p{L})/iu
+const past = /(?:^|[^\p{L}])(?:ex|former(?:ly)?|previously|left|quit|worked|used to|no longer|бывш\p{L}*|экс|уш[её]л\p{L}*|ушл[аи]|увол\p{L}*|покинул[аи]?|был[аи]?|работал[аи]?|раньше|ранее|уход\p{L}*|не работаю|больше не|уже не|прошл\p{L}*)(?!\p{L})/iu
 function former(text: string) {
   const until = text.match(/(?:до\s+|until\s+|(?:19|20)\d\d\s*[-–—]\s*)((?:19|20)\d\d)(?!\d)/iu)
   return past.test(text) || !!until && Number(until[1]) <= new Date().getFullYear()
@@ -31,12 +31,14 @@ function former(text: string) {
 const thirdParty = /(?:^|[^\p{L}])(?:looking|hiring|job|vacanc\p{L}*|internships?|customer|client|contractor|consultant|agency|partner|repost|forwarded|ищу|ищем|нужен|нужна|требуется|ваканси\p{L}*|нанима\p{L}*|найм\p{L}*|клиент\p{L}*|подряд\p{L}*|аутсорс\p{L}*|агентств\p{L}*|консульт\p{L}*|партн[её]р\p{L}*|для|репост|переслан\p{L}*|реклам\p{L}*|фриланс\p{L}*|собеседовани\p{L}*|проект с|совместно с|мечтаю|хочу|не|not|never)(?!\p{L})/iu
 const ambiguous = /^(?:альф[аеыу]|alpha|alfa|москв[аые]|спб|санкт-петербург\p{L}*|росси[ия]|казан[ьи]|moscow|london|remote|IT|ИТ|fintech|банке|финтехе|команде|компании|офисе)$/iu
 const employerSlugs = new Set(['alfa','tbank','sber','yandex','ozon','wb','avito','mts','kaspersky','vk','headhunter','google','microsoft','jetbrains','revolut','amazon'])
+const tool = /^(?:figma|фигм[ае]|telegram|телеграмм?е?|notion|jira|slack|photoshop|illustrator|miro|excel|powerpoint|blender)$/iu
 
-function employer(input: string, label = false) {
+function employer(input: string, context: 'label' | 'in' | 'claim') {
   const name = input.trim().replace(/\.$/, '')
-  if (!name || name.length > 90 || ambiguous.test(name) || past.test(name) || thirdParty.test(name)) return ''
+  if (!name || name.length > 90 || ambiguous.test(name) || past.test(name) || thirdParty.test(name) ||
+      context === 'in' && tool.test(name)) return ''
   const brand = companyBrand(name)
-  if (label) return employerSlugs.has(brand.slug) ? canonicalCompany(name) : ''
+  if (context === 'label') return employerSlugs.has(brand.slug) ? canonicalCompany(name) : ''
   if (brand.mark || brand.icon) return canonicalCompany(name)
   return /^[«“"]?\p{Lu}[\p{L}\d&’'+-]*(?:\s+\p{Lu}[\p{L}\d&’'+-]*){0,3}[»”"]?$/u.test(name)
     ? canonicalCompany(name) : ''
@@ -45,50 +47,94 @@ function employer(input: string, label = false) {
 function unique(values: string[]) {
   return Array.from(new Map(values.filter(Boolean).map(s => [normalize(s), s])).values())
 }
+
+const clauses = /[\n;|!?•·,]+|\.\s+/
+const move = /(?:^|[;.!?|\n]\s*)(?:я )?(?:переш[её]л|перешла|перехожу)\s+(?:из [^,;.\n]+? )?в (.+)$/iu
+const now = /(?:^|[,;.!?|\n]\s*)(?:а )?(я )?(?:теперь|сейчас|ныне|now|currently)\s+/iu
+const oldJob = /^(?:ex|экс|former(?:ly)?|previously|ранее|раньше|работал[аи]?|(?:i )?worked)[-‑–—\s]/iu
+
+// Only drop a separate historical clause if it names a different employer.
+// A date range, anonymous departure or denial still invalidates the claim.
+function separateHistory(text: string) {
+  const parts = text.split(clauses).map(s => s.trim())
+  const old = parts.filter(s => oldJob.test(s))
+  if (!old.length) return text
+  const active = parts.filter(s => !oldJob.test(s)).join(' | ')
+  const currentNames: string[] = []
+  safeText(active, currentNames, [])
+  if (!currentNames.length) return text
+  for (const previous of old) {
+    const names: string[] = []
+    safeText(previous, names, [])
+    if (!names.length || names.some(name => currentNames.includes(name))) return text
+  }
+  return active
+}
+
 function current(input: string) {
   // A later departure invalidates the entire earlier job, including its title.
-  const text = input.trim().replace(/[^\S\n]+/g, ' ')
-  const moved = text.match(/(?:^|[\s,])(?:переш[её]л|перешла|перехожу|перешли)\s+(?:из [^,;.\n]+? )?в (.+)$/iu)
-  if (moved) return 'теперь в ' + moved[1]
-  const parts = text.split(/(?:^|[\s,;])(?:а )?(?:теперь|сейчас|ныне|now|currently)\s+/iu)
+  let text = input.trim().replace(/[^\S\n]+/g, ' ')
+  const moved = text.match(move)
+  if (moved) text = 'теперь в ' + moved[1]
+  const parts = text.split(now)
   if (parts.length > 1) {
-    const now = parts.at(-1)!
-    return /^в /i.test(now) ? 'теперь ' + now : now
+    const latest = parts.at(-1)!
+    // Keep an explicit «я» in authored posts. The captured subject is the
+    // penultimate split item, and may be absent.
+    text = /^(?:я )?в /i.test(latest) ? 'теперь ' + latest.replace(/^я /i, '') : (parts.at(-2) || '') + latest
   }
   const separate = text.split(/[,;.]\s+(?=(?:я )?работаю в |i work at )/i)
   if (separate.length > 1 && past.test(separate[0])) return separate.at(-1)!
-  return text
+  return past.test(text) && clauses.test(text) ? separateHistory(text) : text
 }
 
-function declarations(text: string, message = false) {
+function declarations(active: string, message = false) {
   const companies: string[] = [], roles: string[] = []
-  const active = current(text)
   if (former(active) || thirdParty.test(active)) return {companies, roles}
-  for (const raw of active.split(/[\n;|!?•·,]+|\.\s+/)) {
+  for (const raw of active.split(clauses)) {
     const phrase = raw.trim().replace(/^привет[!. ,]+/i, '').replace(/\.$/, '')
     const self = /^(?:я|i am|i'm)\s*[—,:-]?\s+/i
-    if (message && !self.test(phrase) && !/^(?:работаю в|i work at|теперь в) /i.test(phrase)) continue
+    if (message && !self.test(phrase) && !/^(?:работаю|i work at|теперь в) /i.test(phrase)) continue
     const line = phrase.replace(self, '')
     const statement = line.match(/^(?:работаю (?:в (?:(?:компании|команде) )?|на )|теперь в |(?:i )?work(?:ing)? (?:at|for) |(?:компания|employer|company)\s*[:=]\s*)(.+)$/i)
     if (statement) {
-      companies.push(employer(statement[1]))
+      let organization = statement[1]
+      if (/^работаю /i.test(line)) {
+        const words = organization.split(' ')
+        for (const size of [2, 1]) {
+          if (words.length <= size) continue
+          const role = workingTitle(words.slice(-size).join(' '))
+          if (!role) continue
+          roles.push(role)
+          organization = words.slice(0, -size).join(' ')
+          break
+        }
+      }
+      const bareIn = /^(?:работаю|теперь) в (?!компании |команде )/i.test(line)
+      companies.push(employer(organization, bareIn ? 'in' : 'claim'))
       continue
     }
     const pair = line.replace(/^теперь |^работаю /i, '')
       .match(/^(.{1,70}?)(\s+(?:в компании|в|из|at|from|—)\s+|\s*@\s*)(.{1,90})$/i)
-    const role = pair ? pair[1] : line.replace(/^теперь /i, '').replace(/\s*\([^()]+\)$/, '')
+    const rawRole = pair ? pair[1] : line.replace(/^(?:теперь|работаю) /i, '').replace(/\s*\([^()]+\)$/, '')
+    const role = /^работаю /i.test(line) ? workingTitle(rawRole) || rawRole : rawRole
     if (!title.test(role)) continue
     roles.push(role)
-    if (pair) companies.push(employer(pair[3], /из|from/i.test(pair[2])))
+    if (pair) {
+      const link = normalize(pair[2])
+      companies.push(employer(pair[3], link === 'из' || link === 'from' ? 'label' : link === 'в' ? 'in' : 'claim'))
+    }
   }
   return {companies: unique(companies), roles: unique(roles)}
 }
 export function identify(text: string, fromMessage = false) {
-  const {companies, roles} = declarations(text, fromMessage)
+  const {companies, roles} = declarations(current(text), fromMessage)
   return {company: companies.length === 1 ? companies[0] : '', role: roles.length === 1 ? roles[0] : ''}
 }
 
 type Signal = {
+  // Kept out of the Fragment that is sent to Codex.
+  target?: string
   fragment: Fragment
   companies: string[]
   roles: string[]
@@ -114,8 +160,9 @@ function safeText(input: string, companies: string[], roles: string[]) {
     let found = ''
     for (let n = Math.min(4, tokens.length - i); n > 0; n--) {
       const phrase = tokens.slice(i, i + n).join(' ')
-      if (title.test(phrase)) {
-        roles.push(phrase)
+      const role = title.test(phrase) ? phrase : n <= 2 && workingTitle(phrase)
+      if (role) {
+        roles.push(role)
         found = phrase
       } else if (n <= 3) {
         found = knownCompanies.get(phrase.toLowerCase().replace(/[‑–]/g, '-')) || ''
@@ -139,6 +186,10 @@ function recent(date: string) {
   return age >= 0 && age < 180 * 86400000
 }
 
+export function recentOriginalPost(post: NonNullable<Contact['channelPosts']>[number]) {
+  return post.authored === true && !post.forwarded && recent(post.date)
+}
+
 export function introduction(text: string) {
   if (past.test(text) && /(?:^|[\s,])(?:я|уш[её]л|ушла|переш[её]л|перешла|не работаю)\s+/iu.test(text)) {
     const safe = safeText(text, [], [])
@@ -152,17 +203,22 @@ export function introduction(text: string) {
   if ((companies.length || team.test(safe) && work.test(safe)) && safe.length <= 240) return safe
 }
 
-// Cache only undated text on the original card. Date validity must be checked
-// on each read and imported cards can be replaced while the queue runs.
+// Recheck dates and authorship on every read. Only reuse the costly text
+// analysis if the ordered eligible evidence on this exact card is unchanged.
 const texts = new WeakMap<Contact, {input: (string | undefined)[]; signals: Signal[]}>()
 function signals(c: Contact) {
-  const cacheable = !c.introDate && !c.channelPosts?.length
-  const input = [c.bio, c.intro, c.channelBio, c.channelTitle, c.channel, c.channelState, c.name]
-  const cached = cacheable && texts.get(c)
-  if (cached && input.every((value, i) => value === cached.input[i])) return cached.signals
+  const channelVisible = c.channelState !== 'unknown' && c.channelState !== 'none'
+  const posts: NonNullable<Contact['channelPosts']> = channelVisible
+    ? (c.channelPosts ?? []).filter(recentOriginalPost) : []
+  if (c.intro && c.introDate && recent(c.introDate)) posts.push({text: c.intro, date: c.introDate, target: 'intro'})
+  const input = [c.bio, c.intro, c.introDate, c.channelBio, c.channelTitle, c.channel, c.channelState, c.name]
+  for (const p of posts) input.push(p.text, p.date, p.target)
+  const cached = texts.get(c)
+  if (cached && input.length === cached.input.length &&
+      input.every((value, i) => value === cached.input[i])) return cached.signals
   const list: Signal[] = []
-  const seen = new Set<string>()
-  function add(source: string, raw?: string, date?: string, label = false) {
+  const seen = new Map<string, number>()
+  function add(source: string, raw?: string, date?: string, label = false, target?: string) {
     if (!raw?.trim() || list.length >= 8) return
     const companies: string[] = [], roles: string[] = []
     const text = safeText(raw, companies, roles)
@@ -171,34 +227,34 @@ function signals(c: Contact) {
     if (!text || text.length > 240 ||
         !companies.length && !roles.length && !ended && !team.test(active) && !work.test(active)) return
     const key = normalize(text.replace(/[^\p{L}]+/gu, ' '))
-    if (seen.has(key)) return
-    seen.add(key)
-    const fragment: Fragment = { id: list.length + 1, source, text, ...(date ? { date } : {}) }
-    const direct = label ? {companies: [], roles: []} : declarations(raw, source !== 'bio')
-    list.push({fragment, companies: unique(companies), roles: unique(roles), direct,
-      team: team.test(active), work: work.test(active), ended, blocked, label})
+    // A channel title can repeat a real author statement. Prefer the actual
+    // evidence but keep one citation so copies cannot corroborate each other.
+    const previous = seen.get(key)
+    if (previous !== undefined && (!list[previous].label || label)) return
+    const index = previous ?? list.length
+    seen.set(key, index)
+    const fragment: Fragment = { id: index + 1, source, text, ...(date ? { date } : {}) }
+    const direct = label ? {companies: [], roles: []} : declarations(active, source !== 'bio')
+    list[index] = {fragment, target, companies: unique(companies), roles: unique(roles), direct,
+      team: team.test(active), work: work.test(active), ended, blocked, label}
   }
   add('bio', c.bio)
   if (!c.introDate) add('intro', c.intro)
-  const channelVisible = c.channelState !== 'unknown'
   if (channelVisible) add('channel', c.channelBio || c.channelTitle || (!c.channel.startsWith('@') && c.channel || undefined),
     undefined, !c.channelBio)
-  const posts: NonNullable<Contact['channelPosts']> = channelVisible
-    ? (c.channelPosts ?? []).filter(p => p.authored === true && !p.forwarded && recent(p.date)) : []
-  if (c.intro && c.introDate && recent(c.introDate)) posts.push({text: c.intro, date: c.introDate, target: 'intro'})
   posts.sort((a, b) => Date.parse(b.date) - Date.parse(a.date))
   const ids = new Set<string>()
   for (const p of posts) {
     if (p.target && ids.has(p.target)) continue
     if (p.target) ids.add(p.target)
-    add(p.target === 'intro' ? 'intro' : 'post', p.text, p.date.slice(0, 10))
+    add(p.target === 'intro' ? 'intro' : 'post', p.text, p.date.slice(0, 10), false, p.target)
     // Older posts or introductions can only describe the previous job.
-    if (past.test(p.text) || /(?:^|\s)(?:переш[её]л|перешла|теперь в) /iu.test(p.text)) break
+    if (past.test(p.text) || move.test(p.text) || /(?:^|[,;.!?|\n]\s*)(?:я )?теперь в /iu.test(p.text)) break
   }
   const name = c.name.match(/(?:[|·,;(]|\s+[—–/-]\s+|\s+(?:из|@)\s+)(.+)$/i)?.[1] ||
     c.name.match(/\s((?:альфа|alfa|[тt])[- ‑–]?(?:банк|bank)(?:\s.*|$))/i)?.[1]
   if (name && !thirdParty.test(c.name) && !past.test(c.name)) add('name', name, undefined, true)
-  if (cacheable) texts.set(c, {input, signals: list})
+  texts.set(c, {input, signals: list})
   return list
 }
 
@@ -222,6 +278,20 @@ export function makeBatch(contacts: Contact[]): Batch {
 }
 
 const same = (a: string, b: string) => normalize(a) === normalize(b)
+// Compare translations only when checking for contradictions. Keep the exact
+// title and citation from each source in the model's dictionary and response.
+const translatedRoles = new Map([
+  ['product designer', 'продуктовый дизайнер'], ['designer', 'дизайнер'],
+  ['ux/ui designer', 'ux/ui дизайнер'], ['ui/ux designer', 'ux/ui дизайнер'],
+  ['ui/ux дизайнер', 'ux/ui дизайнер'], ['product manager', 'менеджер продукта'],
+  ['продакт-менеджер', 'менеджер продукта'], ['analyst', 'аналитик'],
+  ['product analyst', 'продуктовый аналитик'], ['recruiter', 'рекрутер'],
+  ['developer', 'разработчик'], ['engineer', 'инженер'],
+])
+function roleKey(role: string) {
+  const key = normalize(role)
+  return translatedRoles.get(key) || key
+}
 const has = (values: string[], value: string) => values.some(v => same(v, value))
 const sameFragment = (a: Fragment, b: Fragment) =>
   a.text === b.text && a.source === b.source && a.date === b.date
@@ -279,24 +349,25 @@ function evaluate(c: Contact, list: Signal[]): Insight {
   const companyManual = c.manual.includes('company') || saved && !!c.company.trim()
   const roleManual = c.manual.includes('role') || saved && !!c.role.trim()
   const manualValue = canonicalCompany(c.company)
-  const active = list.find(s => s.fragment.source === 'bio')?.direct || declarations(c.bio)
+  const bio = list.find(s => s.fragment.source === 'bio')
+  const active = bio?.direct || declarations(current(c.bio))
   const companies = unique([...active.companies, ...list.flatMap(s => s.direct.companies),
     live(list, proof?.company, 'companies', proof?.relation ?? 0)])
   const roles = unique([...active.roles, ...list.flatMap(s => s.direct.roles),
     live(list, proof?.role, 'roles', proof?.relation ?? 0)])
   const hints = unique(list.filter(s => !s.blocked && !s.ended &&
     (s.fragment.source === 'name' || s.team && !s.direct.companies.length)).flatMap(s => s.companies))
-  const ended = former(current(c.bio)) || list.some(s => s.ended &&
+  const ended = (bio?.ended ?? former(current(c.bio))) || list.some(s => s.ended &&
     (!s.companies.length || s.companies.some(v => has(companies, v))))
   const options = unique([...companies, ...hints])
   const conflict = options.length > 1 || !!companies.length && ended || proof?.relation === 6
-  const titleConflict = roles.length > 1
+  const titleConflict = roles.length > 1 && roles.some(v => roleKey(v) !== roleKey(roles[0]))
   const role = roleManual ? c.role.trim() : !titleConflict && (!ended || !!active.roles.length && !active.companies.length) &&
     (!proof?.basis || proof.role) ? roles[0] || '' : ''
   const nameRoles = list.find(s => s.fragment.source === 'name')?.roles
   const roleSuggestion = !role && !roleManual && !ended && !titleConflict
     ? (nameRoles?.length === 1 ? nameRoles[0] : proof?.review && roles[0]) || '' : ''
-  const roleChanged = roleManual && role && roles.some(v => !same(v, role))
+  const roleChanged = roleManual && role && roles.some(v => roleKey(v) !== roleKey(role))
   const answer = (confidence: Confidence, reason: string, company = '', suggestion = '', review = false): Insight => ({
     role, company, confidence, reason, suggestion,
     ...(roleSuggestion ? {roleSuggestion} : {}),
@@ -324,8 +395,11 @@ function evaluate(c: Contact, list: Signal[]): Insight {
     return answer('high', based, company, '', !!reason && !roleManual)
   }
   const token = c.telegram.match(/(?:^@?|_)(alfa_?bank|t_?bank|tinkoff|sberbank|sbertech|yandex|ozon|avito|wildberries|jetbrains)(?=_|$)/i)
-  const handleHint = token && employer(token[1].replace('_', ' '), true)
-  const channelHint = c.channelState !== 'unknown' && employer(c.channelTitle || c.channel, true)
+  const handleHint = token && employer(token[1].replace('_', ' '), 'label')
+  // A manually stored label may still warrant review when Telegram reports
+  // no linked channel. Do not recover a stale channel bio or posts from it.
+  const channelHint = c.channelState !== 'unknown' &&
+    employer(c.channelState === 'none' ? c.channel : c.channelTitle || c.channel, 'label')
   const suggestion = !ended && (!proof || proof.relation === 5 || proof.relation === 7) &&
     (hints[0] || handleHint || channelHint) || ''
   const weak = list.some(s => !s.ended && !s.blocked && (s.roles.length && !roleManual && !role || s.team))
@@ -397,21 +471,26 @@ export function evidenceDetails(c: Contact, field: 'company' | 'role' = 'company
     c.source === 'Пример' || c.source === 'Вручную' && !c.tgId && !!c.role)
   const key = field === 'company' ? 'companies' : 'roles'
   const value = row[field]
-  const direct = list.some(s => has(s.direct[key], value))
+  const direct = list.find(s => has(s.direct[key], value))
   const indirect = !direct && !!value && c.proof?.[field]?.value === value
+  const origin = direct?.fragment.source
+  const explicit = origin === 'post' ? 'В публикации' : origin === 'channel' ? 'В описании канала' :
+    origin === 'intro' ? 'В представлении' : 'Указано в профиле'
   const label = manual ? 'Подтверждено вами' : value
-    ? indirect ? 'По косвенным данным' : 'Указано в профиле'
+    ? indirect ? 'По косвенным данным' : explicit
     : row.review ? 'Нужно проверить' : 'Мало данных'
-  const lines = [field === 'company' ? row.reason :
+  const lines: {text:string; source?:string; target?:string}[] = []
+  if (!direct || manual || row.review) lines.push({text:field === 'company' ? row.reason :
     manual ? 'Должность указана вручную.' : !value ? 'Должность не подтверждена.' :
-    indirect ? 'Должность подтверждают независимые источники.' : 'Автор сам указал должность.']
+    indirect ? 'Должность подтверждают независимые источники.' : 'Автор сам указал должность.'})
   if (!manual) {
     for (const s of list) {
       const {source, date, text} = s.fragment
       if (value && !has(s.direct[key], value) &&
           !c.proof?.[field]?.grounds.some(g => sameFragment(g, s.fragment))) continue
       if (!value && field === 'role' && !s.roles.length) continue
-      lines.push([sourceLabels[source], date].filter(Boolean).join(', ') + ' — «' + text + '»')
+      lines.push({text:[sourceLabels[source], date].filter(Boolean).join(', ') + ' — «' + text + '»',
+        source, target:s.target})
     }
   }
   return {label, lines}

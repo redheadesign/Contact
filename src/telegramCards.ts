@@ -60,6 +60,12 @@ export function excludeDeleted<T extends { id: string }>(members: T[], deleted?:
   return members.filter(({ id }) => !Object.hasOwn(deleted, 'tg:' + id))
 }
 
+function postLink(target?: string, peer?: string) {
+  const parts = target?.match(/^post:([1-9]\d{0,15}):([1-9]\d{0,9})$/)
+  return parts && Number(parts[1]) < 2 ** 52 && Number(parts[2]) <= 2147483647 &&
+    (!peer || peer === '-' + parts[1]) ? parts[0] : ''
+}
+
 export function channelDetails(c: Contact) {
   const title = c.channelTitle?.trim() || c.channel.trim()
   if (!title) return
@@ -71,9 +77,24 @@ export function channelDetails(c: Contact) {
   const username = c.channel.startsWith('@') && c.channel !== c.channelTitle ? handle(c.channel) : ''
   const post = profile && c.channelState !== 'unknown' && c.channelState !== 'none'
     ? c.channelPosts?.[0] : undefined
-  const target = post?.target?.match(/^post:([1-9]\d{0,15}):([1-9]\d{0,9})$/)
-  const postTarget = target && Number(target[1]) < 2 ** 52 && Number(target[2]) <= 2147483647
-    ? target[0] : ''
+  const postTarget = postLink(post?.target, c.channelPeerId)
   const thumbnail = isPhoto(post?.thumbnail) ? post.thumbnail : ''
   return { title, label, username, post: post?.text.trim() || thumbnail ? post : undefined, postTarget, thumbnail }
+}
+
+// Telegram Web sometimes only supplies the channel, TDLib may also give an
+// exact message. Keep the two destinations distinct in the accessible label.
+export function citationLink(c: Contact, line: {source?:string; target?:string}) {
+  if (line.source !== 'post' && line.source !== 'channel') return
+  if (!['Профиль','Профиль и описание'].includes(c.channelSource) ||
+      c.channelState === 'unknown' || c.channelState === 'none') return
+  if (line.source === 'post' && line.target) {
+    const target = postLink(line.target, c.channelPeerId)
+    if (target && c.channelPosts?.some(p => p.target === target && p.authored && !p.forwarded))
+      return {label:'Открыть публикацию', target}
+    return
+  }
+  if (c.channelPeerId && isGroupId(c.channelPeerId)) return {label:'Открыть канал', peer:c.channelPeerId}
+  const username = channelDetails(c)?.username
+  if (username) return {label:'Открыть канал', target:username}
 }

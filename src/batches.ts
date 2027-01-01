@@ -1,4 +1,4 @@
-import { acceptRow, makeBatch } from './evidence'
+import { acceptRow, hasCodexEvidence, makeBatch } from './evidence'
 import { clock, keyFor, type Contact, type Data } from './model'
 import { analyzeAll } from './review'
 import type { Batch, Effort, Row, Run, RunItem, RunProgress } from './batchTypes'
@@ -140,8 +140,20 @@ export async function processRun({ read, commit, signal, request, onProgress, so
     if (!valid()) return
     // A user edit could have completed while the digests were being computed.
     if (data !== read()) return part(targets, batchNumber, retries, retry)
-    const cards = candidates.filter((c): c is Contact => !!c)
-    const inputs = cards.map(c => analysisInput(c,start))
+    const cards: Contact[] = []
+    const inputs: Contact[] = []
+    for (const card of candidates) {
+      if (!card) continue
+      const input = analysisInput(card, start)
+      // An authored post may have aged out while a queue was paused. Skip
+      // just that card and renumber before sending the surviving candidates.
+      if (!hasCodexEvidence(input)) {
+        stale.add(card.id)
+        continue
+      }
+      cards.push(card)
+      inputs.push(input)
+    }
     const batch = makeBatch(inputs)
     if (start.instruction) batch.instruction = start.instruction
     const updates = new Map<string, { before: Contact; after: Contact; hash: string }>()
@@ -175,7 +187,6 @@ export async function processRun({ read, commit, signal, request, onProgress, so
       await part(targets.slice(half), batchNumber, 0, retry)
     }
     if (!cards.length) return checkpoint()
-    if (batch.people.length !== cards.length) throw new Error('Материалы изменились. Начните новый разбор.')
     if (!enter('waiting', cards.length)) return
     let output: {rows: Row[]; tokens?: number}
     try {

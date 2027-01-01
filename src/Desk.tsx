@@ -53,9 +53,10 @@ import { hasCodexEvidence } from './evidence'
 import { WebImport } from './WebImport'
 import { connectWeb } from './webConnection'
 import { hasPeer, startProfiles, type ProfileProgress } from './profileQueue'
-import { runProfilePipeline, stopProfiles } from './profilePipeline'
+import { runProfilePipeline } from './profilePipeline'
 import { LocalPhotos } from './parts'
-import { collectPhotos } from './photos'
+import { collectPhotos, type Photo } from './photos'
+import { chatPhotos, type WebChat } from './commonChats'
 import { ArchiveList } from './Archive'
 import { begin, processRun, remaining, type BatchRunner } from './batches'
 import { labels, summarizeRun, type Scope } from './summary'
@@ -118,6 +119,10 @@ export function Desk(props: {
   const [problem, setProblem] = useState('')
   const controller = useRef<AbortController | null>(null)
   const latest = useRef(db)
+  const folderPhotos = useRef<Photo[]>([])
+  const rememberPhotos = (groups: WebChat[]) => {
+    folderPhotos.current = groups.filter(row => row.avatar).map(({id, avatar}) => ({id, avatar}))
+  }
   const summary = useMemo(() => summarizeRun(data), [data])
   const [scope, setScope] = useState<Scope>()
   const subset = scope && summary ? summary.groups[scope] : active
@@ -168,6 +173,8 @@ export function Desk(props: {
     if (next.reviews && next.contacts !== data.contacts) next = pruneReviews(next)
     if (next.avatars && next.contacts !== data.contacts)
       next = { ...next, avatars: collectPhotos(next).avatars }
+    if (folderPhotos.current.length || (next.chatPhotos && next.contacts !== data.contacts))
+      next = {...next, chatPhotos: chatPhotos(next, folderPhotos.current)}
     if (next.desktopPosts && next.contacts !== data.contacts) {
       const active = new Set(next.contacts.map((c) => c.tgId))
       next = {
@@ -183,6 +190,7 @@ export function Desk(props: {
     if (ownsLock) { working.current = true; wait(true) }
     try {
       await invoke('store_save', { data: next, backup })
+      folderPhotos.current = []
       latest.current = next
       write(next)
     } finally {
@@ -348,11 +356,6 @@ export function Desk(props: {
     selectScope()
     void task(() => save(startProfiles(data,{model,effort,instruction})), () => void resumeAnalysis())
   }
-  function discardProfiles() {
-    const run = data.profileRun
-    if (!run || controller.current) return
-    void task(() => save(stopProfiles(data)), () => setProblem(''))
-  }
   async function resumeAnalysis() {
     if (controller.current || demo || (!latest.current.profileRun && !remaining(latest.current.analysis))) return
     const handle = new AbortController()
@@ -400,12 +403,6 @@ export function Desk(props: {
         setRunning(false)
       }
     }
-  }
-  function finishLocal() {
-    if (!data.analysis || controller.current) return
-    const analysis = { ...data.analysis, stopped: true, instruction: undefined, items: data.analysis.items.map(item =>
-      item.state === 'waiting' ? {id:item.id,state:'local' as const} : item) }
-    void task(() => save({...data, analysis}), () => setProblem(''))
   }
   function selectScope(value?: Scope, f: Filters = {}) {
     setScope(value)
@@ -493,6 +490,11 @@ export function Desk(props: {
           (card.source === 'Telegram Web' && card.telegram && !local.telegram && !local.manual.includes('telegram'))) refreshed++
     }
     if (existing === cards.length && !linked && !refreshed) {
+      if (folderPhotos.current.some(r => r.avatar !== data.chatPhotos?.[r.id] &&
+          cards.some(c => c.chatRefs?.some(ref => ref.id === r.id)))) {
+        void task(() => save({...data}), () => { close(); notify('Фото чатов обновлены') })
+        return
+      }
       close()
       notify('Выбранные контакты и чаты уже есть в картотеке')
       return
@@ -508,6 +510,9 @@ export function Desk(props: {
   )
   const selectedId = current.id
   const saved = data.contacts.some((c) => c.id === selectedId)
+  // A paused run owns a fixed set of contacts. Manual saves may still be
+  // made, but a second analysis cannot replace the saved checkpoint.
+  const canAnalyzeSelection = !data.profileRun && !remaining(data.analysis)
   // Keep old local message links on saved cards only.
   const post = saved && data.desktopPosts?.[current.tgId]
   const fromChat = async (p: Hit, g: Group) => {
@@ -708,7 +713,7 @@ export function Desk(props: {
                 filter={() => navigate(page === 'filters' ? undefined : 'filters')}
                 add={() => {
                   if (!native) { navigate('add'); view(empty()); return }
-                  if (data.profileRun || remaining(data.analysis)) { navigate('analysis'); notify('Сначала завершите текущий разбор.'); return }
+                  if (running) { navigate('analysis'); notify('Сначала приостановите разбор.'); return }
                   jump('tg')
                 }}
                 inDemo={demo}
@@ -724,6 +729,7 @@ export function Desk(props: {
                   {pictures ? (
                     <WebImport
                       contacts={active}
+                      onChats={rememberPhotos}
                       photoMode={{
                         ...pictures, avatars: data.avatars, close: list,
                         commit: async (avatars, count) => {
@@ -736,7 +742,7 @@ export function Desk(props: {
                     />
                   ) : ready ? (
                     <Chats
-                      contacts={db.contacts} deleted={db.deleted} analyze={analyzeSelection}
+                      contacts={db.contacts} deleted={db.deleted} analyze={canAnalyzeSelection ? analyzeSelection : undefined}
                       add={() => { view({...empty(), exportable:false}); open('add') }}
                       open={(p, g) => void fromChat(p, g)}
                       save={saveSelection}
@@ -744,7 +750,8 @@ export function Desk(props: {
                     />
                   ) : (
                     <Telegram
-                      contacts={db.contacts} deleted={db.deleted} analyze={analyzeSelection}
+                      contacts={db.contacts} deleted={db.deleted} analyze={canAnalyzeSelection ? analyzeSelection : undefined}
+                      onChats={rememberPhotos}
                       save={saveSelection}
                       add={() => {
                         view({...empty(), exportable:false})
@@ -792,17 +799,20 @@ export function Desk(props: {
                   {page === 'loading' && <p className="muted">Получаем сведения профиля…</p>}
                   {page === 'analysis' && <Analysis run={active.length ? runAnalysis : undefined} index={index} photos={photoCount} total={totalTg}
                     profiles={!demo ? {queue:data.profileRun, live:profileMeter, count:active.filter(hasPeer).length,
-                      start:startProfileAnalysis, cancel:discardProfiles} : undefined}
+                      start:startProfileAnalysis} : undefined}
                     summary={summary} scope={scope} select={selectScope} missing={active.filter(profileMissing).length}
                     progress={progress} readiness={readiness}
-                    running={running} problem={problem} pause={pauseAnalysis} cancel={finishLocal}
+                    running={running} problem={problem} pause={pauseAnalysis}
                     resume={() => void resumeAnalysis()}
                     assistant={() => open('assistant')}
                     refresh={!demo && totalTg ? () => startPhotos() : undefined}
                     choose={f => { if (summary) selectScope('all', f); else { filter(f); close() } }} />}
                   {screen === 'profile' && (
                     <ProfilePane
+                      key={current.id}
                       c={current}
+                      chatPhotos={data.chatPhotos}
+                      collecting={running && !!data.profileRun}
                       demo={demo}
                       saved={saved}
                       insight={saved && !demo ? index.byId.get(current.id) ?? analyzeContact(current) : undefined}

@@ -5,7 +5,7 @@ const exact = (parts: string[]) => new RegExp('^(?:' + parts.join('|') + ')$', '
 export const title = exact([
   'CTO|CEO|CFO|CMO|COO|CPO|CIO|CISO|CDO|HRBP|HR BP|HRD?|PR|PO|PM|QA|co-?founder|founder',
   'head of (?:product design|product|design|growth|marketing|sales|engineering)',
-  '(?:senior |lead |junior )?(?:(?:IT|product|project|engineering|growth|marketing|sales|ux|ui|ui/ux|frontend|backend|fullstack|software|data|devops|web|ios|android|design|tech|team) )?(?:designer|manager|developer|engineer|scientist|analyst|lead|recruiter|researcher|owner)',
+  '(?:senior |lead |junior )?(?:(?:IT|product|project|engineering|growth|marketing|sales|ux|ui|ui/ux|ux/ui|frontend|backend|fullstack|software|data|devops|web|ios|android|design|tech|team) )?(?:designer|manager|developer|engineer|scientist|analyst|lead|recruiter|researcher|owner)',
   'talent acquisition(?: manager)?|технический директор|генеральный директор',
   'директор по маркетингу|основатель|сооснователь',
   '(?:старший |ведущий )?(?:продуктовый |UX[ /]UI |UI[ /]UX )?дизайнер',
@@ -14,6 +14,17 @@ export const title = exact([
   'продакт(?:-менеджер)?|рекрутер|тимлид|техлид|проджект|дизайн-лид|лид дизайна',
   'руководитель дизайна',
 ])
+
+// Keep the remote dictionary and local checks on the same form of a job title.
+// Only known titles may be recovered, never an arbitrary name ending in «ом».
+const workingTitles = new Map([
+  ['дизайнером', 'дизайнер'], ['продуктовым дизайнером', 'продуктовый дизайнер'],
+  ['аналитиком', 'аналитик'], ['продуктовым аналитиком', 'продуктовый аналитик'],
+  ['разработчиком', 'разработчик'], ['инженером', 'инженер'], ['рекрутером', 'рекрутер'],
+  ['менеджером продукта', 'менеджер продукта'], ['продактом', 'продакт'],
+  ['продакт-менеджером', 'продакт-менеджер'], ['тимлидом', 'тимлид'], ['техлидом', 'техлид'],
+])
+export const workingTitle = (phrase: string) => workingTitles.get(phrase.toLowerCase())
 
 // Only these words, recognized job titles and public organization names
 // may appear in a remote fragment. Keep denials, chronology and qualifiers.
@@ -28,7 +39,7 @@ export const workContext = exact([
   'аналитик[ау]|разработк[уе]|отдел[ае]?|последн[ийя]+|плат[её]ж[иай]|карты|перевод[ыа]?',
   'банк[ае]?|кредит[ыа]?|мобильн[а-я]+|помогаю|вместе|как|вместо|продуктов[а-я]+|нашими',
   'выпуск|запуск|pay|payments|since|until|20[012]\\d',
-  'ex|former(?:ly)?|previously|left|quit|looking|hiring|job|vacanc(?:y|ies)|internships?',
+  'ex|former(?:ly)?|previously|left|quit|worked|looking|hiring|job|vacanc(?:y|ies)|internships?',
   'customer|client|contractor|consultant|agency|partner|repost|forwarded|not|never',
   'бывш(?:ий|ая|его|ей)|экс|уш[её]л|ушл[аи]|уволил[аи]?с[ья]|покинул[аи]?|был[аи]?',
   'работал[аи]?|раньше|ранее|уход|ищу|ищем|нужен|нужна|требуется|ваканси[яию]|нанима(?:ю|ем)',

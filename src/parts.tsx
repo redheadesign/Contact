@@ -1,10 +1,12 @@
 import { Avatar, Button, Disclosure, Form, Input, Label, Meter, TextArea } from '@heroui/react'
-import { CheckField } from './Kit'
-import { createContext, useContext, useState, type ReactNode } from 'react'
+import { Button as ChipButton, CheckField } from './Kit'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { commonChats, lookupChat, type ChatList, type WebChat } from './commonChats'
+import { connectWeb } from './webConnection'
 import { isPhoto } from './photos'
 import type { Insight } from './insights'
 import { evidenceDetails } from './evidence'
-import { channelDetails, isGroupId } from './telegramCards'
+import { channelDetails, citationLink, isGroupId } from './telegramCards'
 import demoTransfer from './demo-transfer.svg'
 import {
   ArrowUpRight,
@@ -20,7 +22,6 @@ import {
   Heart,
   ArchiveRestore,
   Megaphone,
-  Lock,
   X,
 } from 'lucide-react'
 import { invoke } from '@tauri-apps/api/core'
@@ -422,34 +423,66 @@ function ChannelCard({ c, demo, fail }: { c: Contact; demo: boolean; fail: (mess
   )
 }
 
-function CommonChats({ c, demo, fail }: { c: Contact; demo: boolean; fail: (message: string) => void }) {
-  const chats = c.conferences.flatMap(title => {
-    const refs = c.chatRefs?.filter(ref => ref.title === title && isGroupId(ref.id))
-    return refs?.length ? refs : [{ title, id: '' }]
-  })
+function CommonChats({ c, demo, photos, collecting, fail }: {
+  c: Contact; demo: boolean; photos?: Record<string, string>; collecting?: boolean
+  fail: (message: string) => void
+}) {
+  const operation = useRef<AbortController | null>(null)
+  const [loading, setLoading] = useState('')
+  const [resolved, remember] = useState<Map<string, WebChat>>(() => new Map())
+  useEffect(() => () => { operation.current?.abort() }, [])
+  const chats = commonChats(c)
   if (!chats.length) return null
-  async function open(id: string) {
+  const telegram = !!(c.tgId || demo || c.chatRefs?.length)
+  const label = telegram ? chats.length > 1 ? 'Общие чаты' : 'Общий чат' : 'Конференции'
+  async function open(id: string, title: string) {
+    if (operation.current) return
+    const action = new AbortController()
+    operation.current = action
     fail('')
     try {
+      if (!id) {
+        if (collecting) return fail('Для этого чата нужно уточнить адрес. Откройте его после сбора профилей.')
+        setLoading(title)
+        await connectWeb(action.signal, () => {})
+        action.signal.throwIfAborted()
+        const list = await invoke<ChatList>('telegram_web_groups')
+        action.signal.throwIfAborted()
+        const chat = lookupChat(title, list)
+        if (!chat) return fail('Чат не найден или есть одноимённые группы. Повторно выберите чат через «+».')
+        remember(old => new Map(old).set(title, chat))
+        id = chat.id
+      }
       await invoke('telegram_web_group', { id })
     } catch {
-      fail('Не удалось открыть общий чат в Telegram Web.')
+      if (!action.signal.aborted) fail('Не удалось открыть общий чат в Telegram Web.')
+    } finally {
+      if (!action.signal.aborted) setLoading('')
+      operation.current = null
     }
   }
   return (
-    <div className="profile-fact">
-      <span>{c.tgId || demo || c.chatRefs?.length ? (chats.length > 1 ? 'Общие чаты' : 'Общий чат') : 'Конференции'}</span>
-      <div className="profile-groups">
-        {chats.map(({ id, title }) => id && !demo ? (
-          <Button key={id} className="link" variant="ghost" aria-label={'Открыть чат ' + title}
-            onPress={() => void open(id)}>
-            <span>{title}</span> <ArrowUpRight size={15} />
-          </Button>
-        ) : (
-          <span key={title}>
-            {demo && <Lock size={13} aria-hidden />}{title}{demo && <ArrowUpRight size={15} aria-hidden />}
-          </span>
-        ))}
+    <div className="profile-fact common-chats">
+      <span>{label}</span>
+      <div className="profile-groups" role="group" aria-label={label}>
+        {chats.map(row => {
+          const title = row.title
+          const chat = !row.id ? resolved.get(title) : undefined
+          const id = chat?.id ?? row.id
+          const avatar = chat?.avatar ?? photos?.[id]
+          const preview = <>
+            <Portrait c={{name:title.replace(/^[^\p{L}\p{N}]+/u,'') || title, avatar}} />
+            <span className="chat-name" dir="auto">{title}</span>
+          </>
+          const key = row.id ? 'peer:' + row.id : 'name:' + title
+          if (demo || (!id && !c.tgId)) return <span key={key} className="chat-bubble">{preview}</span>
+          return <ChipButton key={key} size="sm" variant="secondary" className="chat-bubble"
+            title={title.length > 30 ? title : undefined}
+            aria-label={'Открыть чат ' + title} isPending={loading === title}
+            onPress={() => void open(id, title)}>
+            {preview}
+          </ChipButton>
+        })}
       </div>
     </div>
   )
@@ -457,6 +490,8 @@ function CommonChats({ c, demo, fail }: { c: Contact; demo: boolean; fail: (mess
 
 export function ProfilePane({
   c,
+  chatPhotos,
+  collecting,
   demo,
   saved,
   edit,
@@ -475,6 +510,8 @@ export function ProfilePane({
   move,
 }: {
   c: Contact
+  chatPhotos?: Record<string,string>
+  collecting?: boolean
   review?: Review
   move?: (reason?: ArchiveReason) => void
   demo: boolean
@@ -636,7 +673,21 @@ export function ProfilePane({
             <strong>{suggested || (isRole ? 'Должность' : 'Компания')}</strong>
             <small data-level={isRole ? manual ? 'manual' : role ? 'high' : 'low' : insight.confidence}>{evidence.label}</small>
           </div>
-          {evidence.lines.map((line, i) => <small key={i}>{line}</small>)}
+          {evidence.lines.map((line, i) => {
+            const link = !demo && citationLink(c, line)
+            if (!link) return <small key={i}>{line.text}</small>
+            return <Button key={i} variant="ghost" className="link evidence-source"
+              aria-label={link.label + '. ' + line.text}
+              onPress={async () => {
+                setWebError('')
+                try {
+                  if (link.peer) await invoke('telegram_web_group', {id:link.peer})
+                  else await invoke('link', {target:link.target})
+                } catch { setWebError('Не удалось открыть источник в Telegram.') }
+              }}>
+              {line.text}
+            </Button>
+          })}
           <div className="profile-decisions">
             {suggested && !manual && confirm && (
               <Button className="link" variant="ghost" onPress={() => {
@@ -692,7 +743,7 @@ export function ProfilePane({
             </Button>
           </div>
         )}
-        <CommonChats c={c} demo={demo} fail={setWebError} />
+        <CommonChats key={c.id} c={c} demo={demo} photos={chatPhotos} collecting={collecting} fail={setWebError} />
         {openPost && (
           <div className="profile-fact">
             <span>Источник</span>

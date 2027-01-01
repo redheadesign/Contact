@@ -11,6 +11,7 @@ import { exerciseBattery } from './battery-flow.mjs'
 import { exerciseAssistant } from './assistant-flow.mjs'
 import { exerciseSummary } from './summary-flow.mjs'
 import { exerciseProfiles } from './profile-flow.mjs'
+import { exerciseSharedChats } from './shared-chat-flow.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
@@ -231,9 +232,9 @@ function installBridge(releaseVersion) {
           return {
             state: 'ready',
             groups: [
-              { id: '-71', title: 'Закрытый форум' },
+              { id: '-71', title: 'Закрытый форум', avatar: state.chatPhoto },
               { id: '-73', title: 'Дизайн' },
-              { id: '-77', title: 'Лишняя группа' },
+              { id: '-77', title: 'Лишняя группа', avatar: state.chatPhoto },
               { id: '-89', title: 'Скрытый состав', uncertain: true },
             ],
           }
@@ -356,7 +357,15 @@ async function exerciseWebGroups(page) {
   await button('Подключить Telegram').click()
   await button('Войти по QR-коду').click()
   await page.waitForFunction(() => window.fixture.webOpens === 1)
-  await page.evaluate(() => { window.fixture.webLogin = true })
+  await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 64
+    const context = canvas.getContext('2d')
+    context.fillStyle = '#dbedff'
+    context.fillRect(0,0,64,64)
+    window.fixture.chatPhoto = canvas.toDataURL('image/jpeg',.65)
+    window.fixture.webLogin = true
+  })
   await page.getByRole('heading', { name: 'Выберите чаты' }).waitFor()
   assert.equal(await page.evaluate(() => window.fixture.webVisible), false)
   await page.getByLabel('Найти чат').fill('форум')
@@ -403,6 +412,8 @@ async function exerciseWebGroups(page) {
   const result = await page.evaluate(() => window.fixture)
   assert.deepEqual(result.data.contacts.map(c=>c.tgId).sort(), ['36','48'])
   assert.deepEqual(result.data.contacts.find(c=>c.tgId==='36').conferences.sort(), ['Дизайн','Закрытый форум'])
+  assert.deepEqual(result.data.chatPhotos,{'-71':result.chatPhoto})
+  assert.ok(!JSON.stringify(result.data.contacts).includes('data:image/'))
   assert.ok(result.data.contacts.every(c=>!c.exportable && c.source==='Telegram Web'))
   assert.deepEqual([result.setups,result.profiles,result.logins], [0,0,0])
   assert.deepEqual(result.exports, [])
@@ -411,8 +422,14 @@ async function exerciseWebGroups(page) {
   await page.locator('.directory .roster .list-view__item').filter({ hasText: 'Егор Тестов' }).click()
   await button('Открыть в Telegram Web').click()
   assert.deepEqual(await page.evaluate(() => window.fixture.opened), ['web:48'])
-  await button('Открыть чат Закрытый форум').click()
+  const shared = button('Открыть чат Закрытый форум')
+  await shared.locator('img').waitFor()
+  assert.equal(await shared.locator('img').getAttribute('src'),result.chatPhoto)
+  await shared.press('Enter')
   assert.deepEqual(await page.evaluate(() => window.fixture.opened), ['web:48', 'group:-71'])
+  await page.locator('.directory .roster .list-view__item').filter({ hasText: 'Ирина Демо' }).click()
+  assert.equal(await page.locator('.profile-groups .chat-bubble').count(),2)
+  await snapshot(page,'shared-chats')
   console.log('OK: вход WebK, выбор групп, отмена, скрытые и частичные списки, дубли, сохранение, ID без ника')
 
   // Repeat with one existing and one new person. Changing selected groups
@@ -913,6 +930,8 @@ try {
     await exerciseWeb(page)
     await page.goto(origin + '/?picker#manual')
     await exerciseWebGroups(page)
+    await page.goto(origin + '/?shared-chats#manual')
+    await exerciseSharedChats(page,snapshot)
     await page.goto(origin + '/?index#manual')
     await exerciseInsights(page)
     await page.goto(origin + '/?assistant#manual')

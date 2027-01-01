@@ -36,16 +36,6 @@ async function appendGroup(data:Data, run:ProfileRun):Promise<Data> {
   return {...next,profileRun:updated,analysis}
 }
 
-export function stopProfiles(data:Data):Data {
-  const run = data.profileRun
-  if (!run) return data
-  const analysis = data.analysis
-  return {...data,profileRun:undefined,
-    analysisDraft:{instruction:run.instruction,effort:run.effort},
-    analysis:analysis && {...analysis,stopped:true,instruction:undefined,
-      items:analysis.items.map(item => item.state==='waiting' ? {...item,state:'local' as const} : item)}}
-}
-
 export async function runProfilePipeline(options:Options) {
   const {read,commit,signal,request,analyze,onProgress,cancelCodex,onCodexError} = options
   const initial = read().profileRun

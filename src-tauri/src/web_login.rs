@@ -7,6 +7,9 @@ use tauri::{
 
 pub(super) const ADDRESS: &str = "https://web.telegram.org/k/";
 pub(super) const LABEL: &str = "telegram-web";
+// Opening a person or a group is independent of the picker and the worker
+// pool. Reusing the picker's document would invalidate a live profile run.
+const VIEWER: &str = "telegram-peer";
 const UNAVAILABLE: &str = "Не удалось открыть Telegram Web в окне Contact.";
 
 pub(super) fn allowed(url: &Url) -> bool {
@@ -20,9 +23,11 @@ pub(super) fn allowed(url: &Url) -> bool {
 
 pub(super) fn dismiss(app: &AppHandle) -> bool {
     crate::web_members::reset(app);
-    let closed = crate::web_members::close_readers(app);
-    if let Some(window) = app.get_webview_window(LABEL) {
-        return window.destroy().or_else(|_| window.hide()).is_ok() && closed;
+    let mut closed = crate::web_members::close_readers(app);
+    for label in [LABEL, VIEWER] {
+        if let Some(window) = app.get_webview_window(label) {
+            closed &= window.destroy().or_else(|_| window.hide()).is_ok();
+        }
     }
     closed
 }
@@ -109,12 +114,14 @@ fn open(
     url.set_fragment(peer.as_deref());
     // Window creation can wait for the UI thread on Windows. Never hold the
     // session mutex during a window operation.
-    let window = if let Some(existing) = app.get_webview_window(LABEL) {
+    let label = if peer.is_some() { VIEWER } else { LABEL };
+    let window = if let Some(existing) = app.get_webview_window(label) {
         if peer.is_some() {
-            crate::web_members::reset(&app);
             existing.navigate(url).map_err(|_| UNAVAILABLE)?;
         }
         existing
+    } else if label == VIEWER {
+        build_webk(&app, VIEWER, url)?
     } else {
         crate::web_members::reset(&app);
         let new_window = build_webk(&app, LABEL, url)?;

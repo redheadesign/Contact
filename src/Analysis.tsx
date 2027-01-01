@@ -10,7 +10,7 @@ import { dialogMessage, type ProfileProgress, type ProfileRun } from './profileQ
 import { Segment } from '#contact-list'
 import { Button, CheckField } from './Kit'
 import { Disclosure, TextArea } from '@heroui/react'
-import { Play, Clock, ListRestart, ChevronRight, UsersRound, BriefcaseBusiness, Building2, Camera, CircleHelp, Archive, ScanSearch, Sparkles, Monitor, FileQuestion, CircleCheck } from 'lucide-react'
+import { Clock, ListRestart, ChevronRight, UsersRound, BriefcaseBusiness, Building2, Camera, CircleHelp, Archive, ScanSearch, Sparkles, Monitor, FileQuestion, CircleCheck } from 'lucide-react'
 import { CompanyLogo } from './CompanyLogo'
 import { type ContactIndex, type Facet } from './insights'
 import { type Filters } from './model'
@@ -139,15 +139,17 @@ function Terms() {
   </Button>
 }
 
-export function AnalysisConsent({ cloud, change, resume }: {
-  cloud: boolean; change: (value: boolean) => void; resume?: boolean
+export function AnalysisConsent({ cloud, change, resume, collection = false }: {
+  cloud: boolean; change: (value: boolean) => void; resume?: boolean; collection?: boolean
 }) {
   const prefs = useContext(Preferences)
   return <div className="cloud-option">
     <CheckField isSelected={cloud} onChange={change}>
-      Разрешаю разбор в Codex через OpenAI
+      {collection ? 'Разрешаю отправить данные в Codex через OpenAI' : 'Разрешаю разбор в Codex через OpenAI'}
     </CheckField>
-    <small>Только с согласия авторов. В OpenAI уйдут фрагменты текста, даты и инструкция.{' '}
+    <small>{collection
+      ? 'Фрагменты профиля, канала и до трёх постов, даты и инструкция. Только с разрешения Telegram и авторов. Чаты могут стать прочитанными. '
+      : 'Только с согласия авторов. В OpenAI уйдут фрагменты текста, даты и инструкция. '}
       <Terms />
     </small>
     {cloud && prefs && !resume && <Disclosure defaultExpanded={!!prefs.instruction}>
@@ -160,7 +162,7 @@ export function AnalysisConsent({ cloud, change, resume }: {
 }
 
 type Readiness = { eligible: number; unchecked: number }
-type ProfileAction = {queue?:ProfileRun; live?:ProfileProgress; start:()=>void; cancel:()=>void; count:number}
+type ProfileAction = {queue?:ProfileRun; live?:ProfileProgress; start:()=>void; count:number}
 const plurals = new Intl.PluralRules('ru')
 const peopleLabel = (n:number) => {
   const form = plurals.select(n)
@@ -172,14 +174,18 @@ function Launch({size, readiness, run, profiles, repeat}: {
 }) {
   const prefs = useContext(Preferences)
   const [mode, choose] = useState(profiles?.count ? 'web' : 'saved')
-  const [cloud, grant] = useState(false)
   const source = mode === 'web' && !profiles?.count ? 'saved' : mode
   const local = source === 'local', deep = source === 'web'
+  // A collection is still started only by its explicit primary action. Never
+  // carry this default over to an unrelated analysis of saved cards.
+  const [collect, allowCollection] = useState(true)
+  const [saved, allowSaved] = useState(false)
+  const cloud = deep ? collect : saved
   const modes:[string,string][] = [['saved','Только Codex'],['local','На устройстве']]
   if (profiles?.count) modes.unshift(['web','Telegram и Codex'])
   const start = () => {
     if (!local && !cloud) return
-    grant(false)
+    if (!deep) allowSaved(false)
     if (deep) profiles?.start()
     else run(!local)
   }
@@ -191,7 +197,7 @@ function Launch({size, readiness, run, profiles, repeat}: {
     <div className="launch-settings">
       <div className="launch-mode">
         <FilterSelect label="Режим" options={modes} value={source}
-          onChange={value => { if (value !== source) { grant(false); choose(value) } }} />
+          onChange={value => { if (value !== source) { allowSaved(false); choose(value) } }} />
       </div>
       {!local && prefs && <Disclosure className="launch-config">
         <Disclosure.Heading>
@@ -202,14 +208,11 @@ function Launch({size, readiness, run, profiles, repeat}: {
         <Disclosure.Content><Disclosure.Body><AnalysisOptions prefs={prefs}/></Disclosure.Body></Disclosure.Content>
       </Disclosure>}
     </div>
-    {local ? <small>Проверим сохранённые карточки без отправки в OpenAI.</small> :
-      <div className="cloud-option launch-permission">
-        <CheckField isSelected={cloud} onChange={grant}>Есть согласие каждого автора на разбор в OpenAI</CheckField>
-        <small>
-          {deep ? <>По мере сбора в Codex уйдут фрагменты профиля, канала и до трёх постов. Диалоги могут стать прочитанными. </> :
-            <>В Codex уйдут сохранённые фрагменты и даты. </>}
-          <Terms/>
-        </small>
+    {local ? <small>Проверим сохранённые карточки без отправки в OpenAI.</small> : deep ?
+      <AnalysisConsent cloud={collect} change={allowCollection} collection resume /> :
+      <div className="cloud-option">
+        <CheckField isSelected={saved} onChange={allowSaved}>Есть согласие каждого автора на разбор в OpenAI</CheckField>
+        <small>В Codex уйдут сохранённые фрагменты, даты и инструкция. <Terms/></small>
       </div>}
     {source === 'saved' && readiness && <small role="status">С данными для Codex {number(readiness.eligible)} из {number(size)}</small>}
     {deep && profiles && profiles.count !== size && <small>С профилем Telegram {number(profiles.count)} из {number(size)}</small>}
@@ -301,43 +304,38 @@ function Results({ summary, choose, scope, select }: {
   </>
 }
 
+function Resume({collection, dialog, resume}: {
+  collection: boolean; dialog: boolean; resume: () => void
+}) {
+  const [cloud, grant] = useState(collection)
+  return <div className="analysis-run">
+    {dialog && <Button variant="ghost" className="link"
+      onPress={()=>void invoke('telegram_web').catch(()=>{})}>Открыть Telegram Web</Button>}
+    <AnalysisConsent cloud={cloud} change={grant} collection={collection} resume />
+    <Button variant="primary" className="primary resume-go" isDisabled={!cloud}
+      onPress={() => { if (cloud) resume() }}>
+      Продолжить
+    </Button>
+  </div>
+}
+
 export function Analysis({ index, choose, photos, total, refresh, summary, missing, assistant, run, profiles,
-  scope, select, running, resume, pause, cancel, problem, progress, readiness }: {
+  scope, select, running, resume, pause, problem, progress, readiness }: {
   index: ContactIndex; choose: FilterAction; photos: number; total: number; refresh?: () => void
   summary?: Summary; missing: number; assistant: () => void; run?: (cloud: boolean) => void
   scope?: Scope; select: (key: Scope) => void; running: boolean; resume: () => void
-  pause: () => void; cancel: () => void; problem: string
+  pause: () => void; problem: string
   progress?: RunProgress; readiness?: Readiness
   profiles?: ProfileAction
 }) {
-  const [cloud, grant] = useState(false)
   const pending = remaining(summary?.run)
-  const profileNotice = <small className="profile-notice">
-    Запускай только с разрешением Telegram и отдельным согласием каждого автора на обработку профиля, связанного канала и трёх последних публикаций в OpenAI. Диалоги могут стать прочитанными.
-  </small>
   if (profiles?.queue) return <div className="analysis-body">
     <ProfileMeter queue={profiles.queue} live={profiles.live} running={running} pause={pause} problem={problem}
-      summary={summary} progress={progress}/>
-    {!running && <div className="analysis-run">
-      {problem === dialogMessage && <Button variant="ghost" className="link"
-        onPress={()=>void invoke('telegram_web').catch(()=>{})}>Открыть Telegram Web</Button>}
-      <AnalysisConsent cloud={cloud} change={grant} resume />
-      {cloud && profileNotice}
-      <Button variant="primary" className="primary" isDisabled={!cloud} onPress={() => {grant(false); resume()}}>
-        <Play size={16}/> Продолжить
-      </Button>
-      <Button variant="ghost" className="link" onPress={() => { grant(false); profiles.cancel() }}>
-        {summary ? 'Завершить разбор' : 'Остановить без отправки'}
-      </Button>
-    </div>}
+      summary={summary} progress={progress}>
+      {!running && <Resume collection dialog={problem === dialogMessage} resume={resume} />}
+    </ProfileMeter>
   </div>
-  const actions = pending ? <div className="analysis-run">
-    <AnalysisConsent cloud={cloud} change={grant} resume />
-    <Button variant="primary" className="primary" isDisabled={!cloud} onPress={() => { grant(false); resume() }}>
-      <Play size={16}/> Продолжить
-    </Button>
-    <Button variant="ghost" className="link" onPress={() => { grant(false); cancel() }}>Завершить без Codex</Button>
-  </div> : run && <Launch size={index.byId.size} readiness={readiness} run={run} profiles={profiles} repeat={!!summary} />
+  const actions = run && <Launch size={index.byId.size} readiness={readiness} run={run} profiles={profiles} repeat={!!summary} />
   const tools = <>
     {!!index.byId.size && <Button variant="secondary" className="secondary analysis-ask" onPress={assistant}>
       <Sparkles size={16}/> Спросить Codex
@@ -349,11 +347,12 @@ export function Analysis({ index, choose, photos, total, refresh, summary, missi
   return (
     <div className="analysis-body">
       {summary ? <>
-        <ProgressCard summary={summary} running={running} pause={pause} progress={progress} problem={problem}/>
+        <ProgressCard summary={summary} running={running} pause={pause} progress={progress} problem={problem}>
+          {!!pending && !running && <Resume collection={!!summary.run.profiles} dialog={false} resume={resume} />}
+        </ProgressCard>
         {summary.run.notices.map((text,i) => <small key={i}>{text}</small>)}
-        {!!pending && !running && actions}
         <Results summary={summary} select={select} scope={scope} choose={choose} />
-        {tools}
+        {!pending && tools}
         {!pending && run && <div className="run-again">{actions}</div>}
       </> : <>
         {run ? actions : <div className="launch-total"><strong>0</strong><span>контактов</span></div>}

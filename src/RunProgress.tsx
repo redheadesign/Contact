@@ -1,4 +1,5 @@
 import { Card, ProgressBar, Spinner } from '@heroui/react'
+import type { ReactNode } from 'react'
 import { CircleAlert, CircleCheck, CirclePause, Pause } from 'lucide-react'
 import type { RunProgress } from './batchTypes'
 import { codexProgress, type Summary } from './summary'
@@ -31,9 +32,9 @@ const profilePhases = {
   pausing: 'Сохраняем очередь',
 }
 
-export function ProfileMeter({queue, live, running, problem, pause, summary, progress}: {
+export function ProfileMeter({queue, live, running, problem, pause, summary, progress, children}: {
   queue: ProfileRun; live?: ProfileProgress; running:boolean; problem:string; pause:()=>void
-  summary?: Summary; progress?: RunProgress
+  summary?: Summary; progress?: RunProgress; children?: ReactNode
 }) {
   const {done, total, loaded, unavailable, phase, etaMinutes} = live ?? profileProgress(queue)
   const eta = running && phase === 'reading' && etaMinutes
@@ -47,11 +48,12 @@ export function ProfileMeter({queue, live, running, problem, pause, summary, pro
   const batch = Math.ceil((queue.prepared ?? 0) / batchSize)
   const pending = summary?.groups.pending.length ?? 0
   const stage = running && !problem && pending && progress?.runId === queue.id ? progress : undefined
-  const status = !running || problem ? 'Codex на паузе' :
+  const status = !running ? 'Ответы Codex' :
     stage ? phaseLabels[stage.phase] : pending ? 'Готовим запрос для Codex' :
     batch === batches ? 'Codex' : 'Codex ждёт партию ' + number(batch + 1)
-  const deferred = queue.items.filter(i=>i.state==='queued' && i.retry).length
-  return <Card className="run-card" data-state={problem ? 'error' : running ? 'active' : 'paused'}>
+  const deferred = queue.items.reduce((n,i) => n + (i.state==='queued' && i.retry ? 1 : 0), 0)
+  const showModel = (running && !problem && (!!stage || !!pending || batches > 1)) || !!answered
+  return <Card className="run-card" data-state={running ? 'active' : problem ? 'error' : 'paused'}>
     <div className="run-heading">
       <div className="run-status" role="status">
         {running ? <Spinner size="sm" aria-hidden /> : problem ? <CircleAlert /> : <CirclePause />}
@@ -65,7 +67,7 @@ export function ProfileMeter({queue, live, running, problem, pause, summary, pro
       value={done} maxValue={total || 1}>
       <div className="run-amount">
         <ProgressBar.Output>{done && !percent ? '<0,1' : number(percent)}%</ProgressBar.Output>
-        <span className="profile-count">{ratio}
+        <span className="profile-count" title={running && live?.workers ? 'Потоков Telegram ' + live.workers : undefined}>{ratio}
           {eta && <small title="До завершения проверки Telegram">≈ {eta}</small>}
         </span>
       </div>
@@ -73,18 +75,15 @@ export function ProfileMeter({queue, live, running, problem, pause, summary, pro
     </ProgressBar>
     <div className="run-caption">
       <span>Получено {number(loaded)}</span>
+      {running && phase==='reading' && total>=60 && !!live?.perMinute && <span>{number(live.perMinute)} проф./мин</span>}
       {!!deferred && <span>На повтор {number(deferred)}</span>}
       {!!unavailable && <span>Недоступно {number(unavailable)}</span>}
     </div>
-    {running && phase==='reading' && !!live?.workers && total>=60 &&
-      <div className="run-caption"><span>Потоков {live.workers}</span>
-        {live.perMinute!==undefined && <span>{number(live.perMinute)} проф./мин</span>}
-      </div>}
-    <div className="run-caption pipeline-model" role="status">
-      <span>{status}</span>
+    {showModel && <div className="run-caption pipeline-model" role="status">
+      <span>{problem ? 'Ответы Codex' : status}</span>
       {stage ? <span>Партия {number(stage.batch)} из {number(batches)}</span> :
-        <span>Ответов {number(answered)}</span>}
-    </div>
+        !!answered && <span>{running && !problem ? 'Ответов ' : ''}{number(answered)}</span>}
+    </div>}
     {stage && <ProgressBar className="pipeline-progress" aria-label="Разбор в Codex"
       aria-valuetext={number(answered)+' ответов'} isIndeterminate>
       <ProgressBar.Track><ProgressBar.Fill /></ProgressBar.Track>
@@ -92,10 +91,12 @@ export function ProfileMeter({queue, live, running, problem, pause, summary, pro
     {stage && <div className="run-caption"><span>Ответов {number(answered)}</span>
       <span>В запросе {number(stage.size)}</span></div>}
     {problem && <p className="error" role="alert">{problem}</p>}
+    {children}
   </Card>
 }
 
 type Props = {
+  children?: ReactNode
   summary: Summary
   progress?: RunProgress
   running: boolean
@@ -103,7 +104,7 @@ type Props = {
   problem: string
 }
 
-export function ProgressCard({ summary, progress, running, pause, problem }: Props) {
+export function ProgressCard({ summary, progress, running, pause, problem, children }: Props) {
   const { run, counts } = summary
   const queue = codexProgress(run)
   const live = progress?.runId === run.id && running ? progress : undefined
@@ -156,5 +157,6 @@ export function ProgressCard({ summary, progress, running, pause, problem }: Pro
       <span>На устройстве {number(run.items.length)}</span>
     </div>}
     {problem && <p className="error" role="alert">{problem}</p>}
+    {children}
   </Card>
 }

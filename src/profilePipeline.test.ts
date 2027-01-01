@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Batch, Row } from './batchTypes'
 import { empty, keyFor, type Data } from './model'
 import { startProfiles, type ProfileItem, type ProfileReply } from './profileQueue'
-import { runProfilePipeline, stopProfiles } from './profilePipeline'
+import { runProfilePipeline } from './profilePipeline'
 import { remaining } from './batches'
 
 const profile = (id:string):ProfileReply=>({status:'ok',id,bio:'Product Designer в Т-Банке',channelState:'none'})
@@ -133,7 +133,7 @@ describe('Telegram and Codex overlap',()=>{
     expect(s.cancelCodex).toHaveBeenCalledTimes(1)
     expect(s.read().profileRun?.items.filter(i=>i.state==='ready')).toHaveLength(529)
     expect(remaining(s.read().analysis)).toBe(500)
-    expect(remaining(stopProfiles(s.read()).analysis)).toBe(0)
+    expect(s.read().analysis?.stopped).not.toBe(true)
     s.update(structuredClone(s.read()))
     s.history.length=0
     await runProfilePipeline({...s,signal:new AbortController().signal})

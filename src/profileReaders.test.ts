@@ -4,7 +4,7 @@ import {bestWidth, widths} from './profileReaders'
 import {collectProfiles,startProfiles,type ProfileItem,type ProfileReply,type ProfileRunner} from './profileQueue'
 import {runProfilePipeline} from './profilePipeline'
 
-function rig(n:number,cap=16) {
+function rig(n:number,cap=16,delay:(item:ProfileItem)=>number=()=>0) {
   const contacts=Array.from({length:n},(_,i)=>({...empty(),name:'Demo',tgId:String(i+1)}))
   let db=startProfiles({contacts,deleted:{}},{effort:'auto',instruction:''})
   const lanes=new Set<number>()
@@ -30,7 +30,7 @@ function rig(n:number,cap=16) {
       lanes.add(lane)
       peak=Math.max(peak,lanes.size)
       seen.push(+item.tgId)
-      await new Promise(resolve=>setTimeout(resolve,1000 + (Number(item.tgId)%7)*10))
+      await new Promise(resolve=>setTimeout(resolve,1000 + (Number(item.tgId)%7)*10 + delay(item)))
       lanes.delete(lane)
       return {id:item.tgId,status:'ok',channelState:'none',bio:'Profile '+item.tgId}
     },
@@ -63,15 +63,59 @@ describe('bounded parallel Web K reads',()=>{
     expect(db.profileRun?.throughput?.workers).toBe(16)
     expect(Date.now()-start).toBeLessThan(318000)
   },30000)
-  it.each([1,2,4])('respects native capacity %i without creating duplicate requests',async cap=>{
+  it.each([1,2,3,4,5])('respects native capacity %i without creating duplicate requests',async cap=>{
     vi.useFakeTimers()
     const {options,peak,seen,sizes}=rig(240,cap)
     const run=collectProfiles(options)
     await vi.runAllTimersAsync()
     await run
     expect(peak()).toBe(cap)
+    expect(options.read().profileRun?.throughput?.workers).toBe(cap)
     expect(sizes.at(-1)).toBe(0)
     expect(seen).toHaveLength(240)
+  })
+  it('uses the spare lanes while a slow channel straddles the 120-result boundary',async()=>{
+    vi.useFakeTimers()
+    // 40 ends the 4-reader trial and 160 ends the first monitoring block.
+    const {options,seen}=rig(240,4,i=>['40','160'].includes(i.tgId)?8200:0)
+    let completed=false, overlapped=false
+    const run=collectProfiles({...options,request:async(...args)=>{
+      if(args[1].tgId==='161') overlapped=!completed
+      const profile=await options.request(...args)
+      if(args[1].tgId==='160')completed=true
+      return profile
+    }})
+    await vi.runAllTimersAsync()
+    await run
+    const throughput=options.read().profileRun?.throughput
+    expect(throughput?.workers).toBe(4)
+    expect(throughput?.trials.find(t=>t.workers===4)?.ms).toBeGreaterThan(12000)
+    expect(overlapped).toBe(true)
+    expect(new Set(seen).size).toBe(240)
+  })
+  it('does not halve the pool because retries use a longer timeout',async()=>{
+    vi.useFakeTimers()
+    const {options,seen}=rig(680,4,i=>i.retry?8200:0)
+    const run=collectProfiles({...options,request:async(...args)=>{
+      const profile=await options.request(...args)
+      if(+args[1].tgId%5!==0)return profile
+      return {status:args[1].retry?'unavailable':'deferred'}
+    }})
+    await vi.runAllTimersAsync()
+    await run
+    const queue=options.read().profileRun
+    expect(queue?.throughput?.workers).toBe(4)
+    expect(queue?.items.filter(i=>i.state==='unavailable')).toHaveLength(136)
+    expect(seen).toHaveLength(680+136)
+  })
+  it('drains once before reducing the pool on sustained first-pass slowdown',async()=>{
+    vi.useFakeTimers()
+    const {options,sizes,seen}=rig(260,4,i=>+i.tgId>50?2100:0)
+    const run=collectProfiles(options)
+    await vi.runAllTimersAsync()
+    await run
+    expect(sizes.slice(-2)).toEqual([2,0])
+    expect(new Set(seen).size).toBe(260)
   })
   it('continues calibration after an empty first sample and never reopens those cards for the test',async()=>{
     vi.useFakeTimers()
@@ -108,6 +152,25 @@ describe('bounded parallel Web K reads',()=>{
     expect(sizes).toEqual([2,4,6,4,0])
     expect(seen).toHaveLength(480)
     expect(options.read().profileRun?.throughput?.workers).toBe(4)
+  })
+  it.each([false,true])('tests one width beyond a flat result only at stable quality (loss: %s)',async loss=>{
+    vi.useFakeTimers()
+    const {options,seen,sizes}=rig(320,8)
+    const run=collectProfiles({...options,request:async(...args)=>{
+      const trial=sizes.at(-1)===6
+      // 6 readers with 50% longer requests match the 4-reader rate.
+      // Alternatively, 6 quick readers losing a third of the profiles
+      // show the same useful rate but should stop the ramp immediately.
+      if(trial && !loss)await new Promise(r=>setTimeout(r,510))
+      const profile=await options.request(...args)
+      return trial && loss && +args[1].tgId%3===0 ? {status:'unavailable'} : profile
+    }})
+    await vi.runAllTimersAsync()
+    await run
+    expect(sizes.includes(8)).toBe(!loss)
+    expect(options.read().profileRun?.throughput?.workers).toBe(loss?4:8)
+    expect(new Set(seen).size).toBe(320)
+    expect(seen).toHaveLength(320)
   })
   it.each(['limited','pause','wrong ID'] as const)('closes readers and leaves unfinished profiles queued on %s',async reason=>{
     vi.useFakeTimers()

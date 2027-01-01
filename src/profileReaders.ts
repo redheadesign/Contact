@@ -9,13 +9,23 @@ type Read = {card?:Contact; reply?:ProfileReply}
 type Result = {lane:number; item:ProfileItem; value:Read} | {lane:number; error:unknown}
 
 const rate = (t:Trial)=>t.received / Math.max(t.ms,1)
+const reliable = (t:Trial, baseline?:Trial)=>!baseline || t.attempts<20 ||
+  t.received/t.attempts >= baseline.received/baseline.attempts-0.15
+function record(trials:Trial[], sample:Trial) {
+  const previous=trials.at(-1)
+  if(previous?.workers===sample.workers) {
+    trials[trials.length-1]={
+      workers:sample.workers,ms:previous.ms+sample.ms,
+      attempts:previous.attempts+sample.attempts,received:previous.received+sample.received,
+    }
+  } else trials.push(sample)
+}
 // Prefer the smallest pool within 7% of the fastest observed useful rate.
 // Do not reward a reader that returns many fast misses instead of profiles.
 export function bestWidth(trials:Trial[]) {
   if (!trials.length) return 1
   const baseline = trials.find(t=>t.attempts>=20 && t.received>0)
-  const usable = trials.filter(t=>!baseline || t.attempts<20 ||
-    t.received/t.attempts >= baseline.received/baseline.attempts-0.15)
+  const usable = trials.filter(t=>reliable(t,baseline))
   const peak = Math.max(...usable.map(rate))
   return usable.find(t=>rate(t)>=peak*0.93)?.workers ?? 1
 }
@@ -32,14 +42,17 @@ type Options = {
   change:(workers:number)=>void
 }
 
-// One completion releases exactly its own lane. No barrier between waves
-// of readers: a slow channel cannot block the next profile in another view.
+// Only an actual resize needs an empty pool. After calibration, monitor
+// completions in rolling blocks without draining all lanes every 120 cards.
 export async function* readQueue({runId,pending,resize,stats,live,now,before,read,change}:Options){
   let cursor=0
   let width=1
   let testing=!!resize && pending.length>=60
   let opened=false
   let blocked=false
+  let capped=false
+  let plateau=false
+  const scores:Trial[]=[]
   const busy=new Map<number,Promise<Result>>()
   const adjust=async(n:number)=>{
     if(!resize || width===n || !live()) return
@@ -52,12 +65,15 @@ export async function* readQueue({runId,pending,resize,stats,live,now,before,rea
   }
   try {
     while(live() && cursor<pending.length){
-      const size=testing ? Math.max(10,5*width) : 120
-      const end=Math.min(cursor+size,pending.length)
-      const started=now()
+      const size=Math.max(10,5*width)
+      const end=testing ? cursor+size : Infinity
+      let started=now(), last=started, idle=0
+      let turn=started, burst=0
       let received=0,attempts=0
-      while(live() && (cursor<end || busy.size)){
-        for(let lane=0;lane<width && cursor<end && live() && !blocked;lane++){
+      let reduce=false
+      const hasWork=()=>!reduce && cursor<end && cursor<pending.length
+      while(live() && (hasWork() || busy.size)){
+        for(let lane=0;lane<width && hasWork() && live() && !blocked;lane++){
           if(busy.has(lane)) continue
           const item=pending[cursor++]
           await before(item)
@@ -70,51 +86,75 @@ export async function* readQueue({runId,pending,resize,stats,live,now,before,rea
           },(error):Result=>{blocked=true;return {lane,error}})
           busy.set(lane,task)
         }
-        if(!live())return
+        if(!live() || !busy.size)return
         const result=await Promise.race(busy.values())
+        // The slowest channel at the end of a calibration block is only
+        // occupying its own lane. Count its cost, not the idle time of
+        // every other view waiting to resize. Keep raw wall time for UI.
+        const time=now()
+        if(testing && cursor>=end) idle+=(time-last)*(width-busy.size)/width
+        last=time
         busy.delete(result.lane)
         if(!live())return
         if('error' in result)throw result.error
         const {item,value}=result
-        if(value.reply){
+        if(value.reply && (testing || !item.retry)){
           attempts++
           if(value.reply.status==='ok') received++
         }
         yield {item,...value}
+        // A chain of immediately resolved local rows can starve pending
+        // IPC callbacks and keep a complete Codex batch waiting. Normal
+        // network starts are paced at 80 ms, far below this threshold.
+        if(++burst===32){
+          if(busy.size && live() && time-turn<1000) await new Promise(r=>setTimeout(r,0))
+          turn=time
+          burst=0
+        }
+        if(!testing && width>1 && attempts===120) {
+          // A deferred peer's second attempt has its own longer timeout.
+          // It is not representative of the normal first-pass workload.
+          const measured=scores.find(t=>t.workers===width)
+          const elapsed=Math.max(1,time-started)
+          if(measured && (received/attempts < measured.received/measured.attempts-0.25 ||
+            received/elapsed < rate(measured)*0.55)) reduce=true
+          started=time
+          received=attempts=0
+        }
       }
       if(!live() || cursor>=pending.length) return
-      if(!resize) continue
+      if(reduce){
+        await adjust(Math.max(1,Math.floor(width/2)))
+        continue
+      }
       const sample={workers:width,attempts,received,ms:Math.max(1,Math.round(now()-started))}
-      const trials=stats.trials
-      if(testing){
-        const previous=trials.at(-1)
-        if(attempts && previous?.workers===width){
-          trials[trials.length-1]={workers:width,ms:previous.ms+sample.ms,
-            attempts:previous.attempts+attempts,received:previous.received+received}
-        }else if(attempts) trials.push(sample)
-        const best=bestWidth(trials)
-        const next=widths.find(n=>n>width)
-        // A short streak of private profiles must not lock a long queue
-        // to one lane. Confirm a weak first sample on fresh contacts.
-        if(attempts && (!received || best!==width) && (trials.at(-1)?.attempts??0)<20 &&
-           pending.length-cursor>=size) continue
-        // No repeated profiles for calibration. Stop at a plateau, a drop
-        // in quality, the machine's limit or a short remainder.
-        if(!attempts || (!received && width>1) || !next || pending.length-cursor<next*6 || best!==width){
+      const repeat=scores.at(-1)?.workers===width
+      if(attempts){
+        record(stats.trials,sample)
+        record(scores,{...sample,ms:Math.max(1,Math.round(sample.ms-idle))})
+      }
+      const best=bestWidth(scores)
+      const next=widths.find(n=>n>width)
+      // Confirm one weak sample using fresh cards, never a repeated read.
+      if(!repeat && attempts && (!received || best!==width) && pending.length-cursor>=size) continue
+      // One flat step need not be the limit. Try one more width only
+      // if useful throughput and profile quality stayed close to peak.
+      const current=scores.at(-1), peak=scores.find(t=>t.workers===best)
+      const flat=!plateau && current && peak && rate(current)>=rate(peak)*0.93 &&
+        reliable(current,scores.find(t=>t.attempts>=20 && t.received>0))
+      if(!attempts || capped || (!received && width>1) || !next || pending.length-cursor<next*6 || (best!==width && !flat)){
+        testing=false
+        await adjust(best)
+      }else{
+        plateau=best!==width
+        const previous=width
+        await adjust(next)
+        // A native pool of e.g. 14 readers deserves its own sample even
+        // when the requested width was 16.
+        capped=width<next
+        if(width<=previous) {
           testing=false
-          await adjust(best)
-        }else{
-          await adjust(next)
-          if(width!==next) {
-            testing=false
-            await adjust(Math.min(width,best))
-          }
-        }
-      } else if(width>1 && attempts>=40 && trials.length) {
-        const measured=trials.find(t=>t.workers===width)
-        if(measured && (received/attempts < measured.received/measured.attempts-0.25 ||
-            rate(sample) < rate(measured)*0.55)) {
-          await adjust(Math.max(1,Math.floor(width/2)))
+          await adjust(Math.min(width,best))
         }
       }
     }

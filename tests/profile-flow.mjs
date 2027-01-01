@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 // The Telegram and model replies are both synthetic. No external traffic or actual vault.
 export async function exerciseProfiles(page, snapshot) {
   const button = name => page.getByRole('button',{name,exact:true})
-  const consent = page.getByText('Есть согласие каждого автора на разбор в OpenAI')
+  const consent = page.getByText('Разрешаю отправить данные в Codex через OpenAI')
+  const option = page.getByRole('checkbox', {name:'Разрешаю отправить данные в Codex через OpenAI'})
   await page.evaluate(() => {
     const s = window.fixture
     const contacts = ['Мария', 'Антон', 'Дарья', 'Максим', 'Алёна'].map((name,i) => ({
@@ -36,7 +37,11 @@ export async function exerciseProfiles(page, snapshot) {
   await page.getByLabel('Пароль',{exact:true}).fill('fixture-vault')
   await button('Открыть').click()
   await button('Разбор контактов').click()
-  assert.equal(await button('Обновить и разобрать все').isDisabled(),true)
+  assert.ok(await option.isChecked())
+  assert.ok(await button('Обновить и разобрать все').isEnabled())
+  await consent.click()
+  assert.ok(await button('Обновить и разобрать все').isDisabled())
+  assert.deepEqual(await page.evaluate(()=>window.fixture.reads),[])
   await consent.click()
   await snapshot(page,'telegram-start')
   await page.evaluate(()=>{window.fixture.consent=true})
@@ -49,8 +54,22 @@ export async function exerciseProfiles(page, snapshot) {
   await button('Пауза').click()
   await page.getByText('Обновление на паузе').waitFor()
   assert.deepEqual(await page.evaluate(()=>[window.fixture.batches.length, window.fixture.data.profileRun.items[0].state]),[0,'ready'])
-  assert.equal(await button('Продолжить').isDisabled(),true)
-  await page.getByText('Разрешаю разбор в Codex через OpenAI').click()
+  assert.ok(await option.isChecked())
+  const resume = page.locator('.run-card').getByRole('button',{name:'Продолжить',exact:true})
+  assert.ok(await resume.isEnabled())
+  assert.ok(await resume.evaluate(button=>{
+    const card=button.closest('.run-card')
+    const style=getComputedStyle(card)
+    return Math.abs(button.getBoundingClientRect().width - card.clientWidth +
+      parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)) < 2
+  }))
+  assert.equal(await page.getByRole('button',{name:/Остановить без отправки|Завершить разбор/}).count(),0)
+  assert.equal(await page.getByText('Codex на паузе').count(),0)
+  await snapshot(page,'telegram-paused')
+  await consent.click()
+  assert.ok(await resume.isDisabled())
+  assert.equal(await page.evaluate(()=>window.fixture.batches.length),0)
+  await consent.click()
   await button('Продолжить').click()
   await page.getByText('Ответы Codex получены').waitFor()
   await snapshot(page,'telegram-finish')

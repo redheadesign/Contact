@@ -78,6 +78,32 @@ try {
   assert.equal(await open('-81'), 'unavailable')
   assert.equal(await page.evaluate(() => location.hash), '')
 
+  await setup(row('-12','Group A') + row('-13','Group B') + row('-14','Group C'))
+  await page.evaluate(() => {
+    const addPhoto = (row, peer, target) => {
+      const owner = document.createElement('div')
+      owner.className = 'dialog-avatar'
+      owner.dataset.peerId = peer
+      owner.style.float = 'left'
+      const canvas = document.createElement('canvas')
+      canvas.className = 'avatar-photo'
+      canvas.width = canvas.height = 32
+      canvas.getContext('2d').fillRect(0,0,32,32)
+      owner.append(canvas)
+      const item = document.querySelector('#rows > [data-peer-id="' + row + '"]')
+      ;(target ? item.querySelector(target) : item).prepend(owner)
+    }
+    addPhoto('-12','-12')
+    addPhoto('-13','-12') // recycled avatar from the preceding row
+    addPhoto('-14','-900','.dialog-subtitle') // nested message sender
+  })
+  const withPhotos = (await list()).groups
+  assert.match(withPhotos[0].avatar, /^data:image\/jpeg;base64,\/9j\//)
+  assert.ok(withPhotos[0].avatar.length <= 4096)
+  assert.equal(withPhotos[1].avatar, undefined)
+  assert.equal(withPhotos[2].avatar, undefined)
+  assert.deepEqual(await page.evaluate(() => window.presses), [])
+
   await setup(row('-12', 'Prototype'))
   await page.evaluate(() => {
     const root = document.getElementById('rows')

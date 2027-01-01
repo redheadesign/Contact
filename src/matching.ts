@@ -1,4 +1,5 @@
 import { canonicalCompany, companyBrand, companyKey, companySearchTerms } from './companies'
+import { recentOriginalPost } from './evidence'
 import type { ContactIndex, Insight } from './insights'
 import { completeness, handle, normalize, type Contact } from './model'
 
@@ -37,15 +38,19 @@ const roleOf = (text: string) => roles.find(([, pattern]) => pattern.test(text))
 const design = (role: string) => ['Лид дизайна', 'Продуктовый дизайнер', 'Дизайнер'].includes(role)
 
 function findCompany(text: string) {
-  // Longest names first so e.g. Яндекс Маркет stays distinct from Яндекс.
+  // An explicit employer outranks an earlier tool or other brand. Within each
+  // group, check longer names first so Яндекс Маркет stays distinct from Яндекс.
   const tokens = text.replace(/[?!,;«»"()]/g, ' ').trim().split(/\s+/)
+  let first = ''
   for (let size = 3; size > 0; size--) {
     for (let i = 0; i + size <= tokens.length; i++) {
       const source = tokens.slice(i, i + size).join(' ').replace(/\.$/, '')
-      if (source.length > 1 && (companySearchTerms(source) || companyBrand(source).icon))
-        return canonicalCompany(source)
+      if (source.length <= 1 || !(companySearchTerms(source) || companyBrand(source).icon)) continue
+      if (/^(?:из|в|компании|at|from)$/i.test(tokens[i-1])) return canonicalCompany(source)
+      first ||= canonicalCompany(source)
     }
   }
+  if (first) return first
   const named = text.match(/(?:^|\s)(?:в компании|из компании|из|в|at|from)\s+[«"]?([\p{Lu}\d][\p{L}\d&+.-]*(?: [\p{Lu}][\p{L}\d&+.-]*){0,2})/u)
   return named ? named[1].replace(/\.$/, '') : ''
 }
@@ -108,6 +113,9 @@ export function recommend(contacts: readonly Contact[], index: ContactIndex, int
 
     const search = terms.length ? words([
       contact.name, contact.telegram, label, insight.company, contact.bio, contact.channel,
+      ...(contact.channelState === 'unknown' || contact.channelState === 'none' ? [] : [
+        contact.channelTitle, contact.channelBio, ...(contact.channelPosts ?? []).filter(recentOriginalPost).map(p => p.text),
+      ]),
     ].join(' ')) : ''
     const hits = terms.filter(term => contains(search, term)).length
     if (!company && !role && !group && hits < terms.length) continue
