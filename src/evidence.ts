@@ -1,6 +1,6 @@
 import { canonicalCompany, companyBrand, companyKey, knownCompanies } from './companies'
 import { normalize, title, workContext, workingTitle } from './text'
-import { claimedWorkplace, continuedEmployment, profileNote, responsibility, workplaceDetail } from './workplaceDetails'
+import { checkAudience, claimedWorkplace, continuedEmployment, profileNote, responsibility, workplaceDetail } from './workplaceDetails'
 import type { Batch, Fragment, Row } from './batchTypes'
 import type { Contact } from './model'
 
@@ -51,7 +51,8 @@ function unique(values: string[]) {
 
 const clauses = /[\n;|!?•·,]+|\.\s+/
 const move = /(?:^|[;.!?|\n]\s*)(?:я )?(?:переш[её]л|перешла|перехожу)\s+(?:из [^,;.\n]+? )?в (.+)$/iu
-const now = /(?:^|[,;.!?|\n]\s*)(?:а )?(я )?(?:теперь|сейчас|ныне|now|currently)\s+(?!(?:leading|building|working on|работаю над|развиваю|занимаюсь|здесь) )/iu
+const now = /(?:^|[,;.!?|\n]\s*)(?:а )?(я )?(?:теперь|сейчас|ныне|now|currently)\s+/iu
+const projectUpdate = /^(?:я )?(?:leading|building|working on|работаю над|развива(?:ю|ем)|занимаюсь|занимаемся|переводим|созда[её]м|делаем|разрабатываем|здесь|отвечаю за|проектирую|веду|пишу|руковожу) /iu
 const oldJob = /^(?:ex|экс|former(?:ly)?|previously|before (?:this|that) i was|до этого|ранее|раньше|работал[аи]?|(?:i )?worked)[-‑–—\s]/iu
 
 // Only drop a separate historical clause if it names a different employer.
@@ -89,11 +90,18 @@ function current(input: string) {
   if (tenure && employer(tenure[1], 'label')) text = 'теперь в ' + tenure[2]
   const parts = text.split(now)
   if (parts.length > 1) {
+    const latest = parts.at(-1)!
+    // Keep an earlier job alongside an update about an ongoing project.
+    // If the update names an employer, the more recent clause takes priority.
+    if (projectUpdate.test(latest)) {
+      const names: string[] = []
+      safeText(latest, names, [])
+      if (!names.length) return past.test(text) && clauses.test(text) ? separateHistory(text) : text
+    }
     // Don't detach a job from a third-person subject before a comma.
     const subject = parts.at(-3) ?? ''
     if (!parts.at(-2) && !/^(?:я |i |работаю )/iu.test(parts.at(-1)!) &&
         /(?:^|\s)(?:друг|подруга|коллега|брат|сестра|сын|дочь|муж|жена|он|она|he|she|friend|colleague)$/iu.test(subject.trim())) return ''
-    const latest = parts.at(-1)!
     // Keep an explicit «я» in authored posts. The captured subject is the
     // penultimate split item, and may be absent.
     text = /^(?:я )?в /i.test(latest) ? 'теперь ' + latest.replace(/^я /i, '') : (parts.at(-2) || '') + latest
@@ -142,10 +150,10 @@ function declarations(active: string, message = false) {
   const companies: string[] = [], roles: string[] = []
   if (former(active)) return {companies, roles}
   const clients = new Set<string>()
-  if (thirdParty.test(active)) {
+  if (thirdParty.test(checkAudience(active))) {
     if (message) return {companies, roles}
     active = profileClauses(active, clients)
-    if (thirdParty.test(active)) return {companies, roles}
+    if (thirdParty.test(checkAudience(active))) return {companies, roles}
   }
   const parts = active.replace(/\([^()\n]{1,80}\)/gu, note => note.replace(/,\s*/g,' ')).split(clauses)
   for (const raw of parts) {
@@ -154,6 +162,11 @@ function declarations(active: string, message = false) {
     const self = /^(?:я|i(?: am|['’]m)(?: an?)?)\s*[—,:-]?\s+/i
     if (message && !self.test(phrase) && !/^(?:работаю|i work at|теперь в) /i.test(phrase)) continue
     const line = phrase.replace(self, '')
+    const payroll = line.match(/^(?:работаю |теперь )?в штате (.{1,90})$/iu)
+    if (payroll) {
+      companies.push(employer(payroll[1], 'label'))
+      continue
+    }
     const team = responsibility(line) ||
       (self.test(phrase) && line.match(/^(?:building|designing|leading|developing) [\p{L} -]{2,45} at (.{1,90})$/iu)?.[1])
     if (team) {
@@ -294,7 +307,7 @@ function signals(c: Contact) {
     const companies: string[] = [], roles: string[] = []
     const text = safeText(raw, companies, roles)
     const active = current(raw)
-    const ended = former(active), blocked = thirdParty.test(active)
+    const ended = former(active), blocked = thirdParty.test(checkAudience(active))
     if (!text || text.length > 240 ||
         !companies.length && !roles.length && !ended && !team.test(active) && !work.test(active)) return
     const key = normalize(text.replace(/[^\p{L}]+/gu, ' '))
@@ -309,7 +322,7 @@ function signals(c: Contact) {
     const names = unique(companies)
     let modelClaim: string | undefined
     if (!label && !blocked && !ended && names.length && !direct.companies.length && (source !== 'intro' || date)) {
-      const claim = employer(claimedWorkplace(active), 'label')
+      const claim = employer(claimedWorkplace(active, source === 'bio'), 'label')
       if (claim && names.includes(claim)) {
         // Keep the full masked text on the wire, but an explicitly separated
         // former employer must never receive credit for the current claim.

@@ -264,6 +264,79 @@ describe('a cited Codex decision and local validation', () => {
   })
 })
 
+describe('job claims across profile clauses', () => {
+  function resolve(bio: string, value: string) {
+    const c = card({bio})
+    const batch = makeBatch([c])
+    const index = batch.companies.indexOf(value) + 1
+    expect(index).toBeGreaterThan(0)
+    return {
+      local:analyzeContact(c).company,
+      approved:acceptRow(c,batch,[1,1,index,0,[1],[]])?.company,
+      rejected:acceptRow(c,batch,[1,5,index,0,[1],[]])?.company,
+      wire:JSON.stringify(batch),
+    }
+  }
+
+  it.each([
+    ['Работаю в Авито, веду исследования для команды доставки', 'Авито'],
+    ['Аналитик в Сбере. Сейчас отвечаю за удержание клиентов.', 'Сбер'],
+    ['Дизайнер в Ozon. Проектирую приложение для малого бизнеса.', 'Ozon'],
+    ['С января 2023 года работаю в Альфа-Банке тимлидом', 'Альфа-Банк'],
+    ['С апреля работаю в МТС аналитиком', 'МТС'],
+    ['Сейчас в штате Т-Банка, рисую интерфейсы для продавцов', 'Т-Банк'],
+    ['Разработчик в Яндексе. Пишу сервисы для логистики на Go.', 'Яндекс'],
+  ])('keeps the existing employment in %s', (bio,value) => {
+    const decision = resolve(bio,value)
+    expect(decision.local).toBe(value)
+    expect(decision.approved).toBe(value)
+  })
+
+  it.each([
+    ['В Авито я руковожу командой разработки, сейчас переводим сервисы на Go', 'Авито'],
+    ['Недавно перешла в Сбер на позицию аналитика', 'Сбер'],
+    ['Отвечаю за аналитику продукта в МТС', 'МТС'],
+    ['Уже второй год работаю в Сбере инженером по тестированию', 'Сбер'],
+    ['У меня в Т-Банке команда из двух инженеров', 'Т-Банк'],
+    ['Работаю с данными в Ozon. Пишу про отток клиентов.', 'Ozon'],
+    ['Я в Яндексе на должности инженера по тестированию', 'Яндекс'],
+    ['Недавно устроился в МТС, сейчас развиваю приложение', 'МТС'],
+    ['Тестовоеимя из VK, работаю UX-редактором в группе подписок', 'VK'],
+    ['Делаю приложение для покупателей в Авито, я там аналитик', 'Авито'],
+  ])('accepts a source-backed model vote without guessing a title in %s', (bio,value) => {
+    const decision = resolve(bio,value)
+    expect(decision).toMatchObject({local:'',approved:value,rejected:''})
+    expect(decision.wire).not.toContain('Тестовоеимя')
+  })
+
+  it('distinguishes a new workplace from a project update', () => {
+    const bio = 'Дизайнер в Сбере. Сейчас отвечаю за дизайн в Ozon'
+    expect(resolve(bio,'Сбер')).toMatchObject({local:'',approved:''})
+    expect(resolve(bio,'Ozon').approved).toBe('Ozon')
+  })
+
+  it.each([
+    ['Работаю в агентстве, делаю интерфейсы для Т-Банка', 'Т-Банк'],
+    ['В штате Сбера до 2020 года', 'Сбер'],
+    ['С апреля 2099 года работаю в Яндексе', 'Яндекс'],
+    ['В Яндексе я руковожу командой подрядчика', 'Яндекс'],
+    ['В VK я занимаюсь спортом', 'VK'],
+    ['У меня в VK группа по интересам', 'VK'],
+    ['Клиент из МТС, работаю аналитиком', 'МТС'],
+    ['Делаю сайт для Авито, я там гость', 'Авито'],
+    ['Учу аналитику на курсе в Яндексе', 'Яндекс'],
+    ['Я в Сбере на позиции разработчика по договору', 'Сбер'],
+    ['Моя сестра недавно перешла в Ozon на позицию аналитика', 'Ozon'],
+    ['Уже третий год работаю в Т-Банке инженером по договору', 'Т-Банк'],
+    ['Недавно устроился в МТС, но уже уволился', 'МТС'],
+    ['Хочу в команду аналитиков Сбера, сейчас делаю сайт для продавцов', 'Сбер'],
+    ['Дизайнер в Ozon. Проектирую интерфейсы для команды Сбера', 'Ozon'],
+    ['Я в VK, веду свой канал для дизайнеров', 'VK'],
+  ])('blocks a misplaced vote in %s', (bio,value) => {
+    expect(resolve(bio,value)).toMatchObject({local:'',approved:''})
+  })
+})
+
 describe('local discovery', () => {
   it('uses the cited publication, never another post or a remote URL, and keeps IDs off the wire', () => {
     const c = card({
