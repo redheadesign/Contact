@@ -216,6 +216,17 @@ describe('Первичная обработка', () => {
     expect(remaining(stopped.read().analysis)).toBe(2)
   })
 
+  it('отмечает пропуск работодателя, даже если для модели нет фрагментов',async()=>{
+    const c={...make(1),bio:'Я работаю в небольшой студии интерфейсов'}
+    const db=await begin({contacts:[c],deleted:{}},new Set([keyFor(c)]),{cloud:true,effort:'auto'})
+    const summary=summarizeRun(db)!
+    expect(summary.groups.review.map(row=>row.id)).toEqual([c.id])
+    expect(summary.groups.empty).toHaveLength(0)
+    expect(summary.groups.checked).toHaveLength(0)
+    expect(summary.groups.pending).toHaveLength(0)
+    expect(db.contacts[0].company).toEqual('')
+    expect(db.reviews?.[keyFor(c)]?.codexRevision).toBeUndefined()
+  })
   it('отделяет неполный профиль от пустого и не относит локальные выводы к Codex', async () => {
     const [a,b,c,d,e] = [1,2,3,4,5].map(make)
     const db = await begin({contacts:[a,{...b,bio:'',name:'Ира | Дизайнер',profileState:'unavailable'},

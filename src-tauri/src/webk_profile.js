@@ -1,7 +1,7 @@
 // One authorized profile per job. Use only Web K's rendered profile pane and,
 // when separately allowed, its own PersonalChannel row (peerProfile.tsx).
 // Opening #peer may mark that dialog read. Never inspect a user's chat body.
-async function webkProfile(id, channel, stop, wait = () => new Promise(resolve => setTimeout(resolve, 120)), retry = true) {
+async function webkProfile(id, channel, stop, wait = () => new Promise(resolve => setTimeout(resolve, 120)), retry = true, metrics) {
   const isHandle = value => typeof value === 'string' && /^@[a-z][a-z0-9_]{2,31}$/i.test(value)
   if (typeof id !== 'string' || !/^[1-9]\d{0,15}$/.test(id) || Number(id) >= 2 ** 52 ||
       !(channel === null || channel === 'linked' || webkGroupId(channel) || isHandle(channel)))
@@ -15,15 +15,7 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
   // pane and its matching header must both be on screen first.
   const rendered = el => !!el?.getClientRects().length && getComputedStyle(el).visibility === 'visible' &&
     !el.closest('[hidden], [inert], [aria-hidden=true], .hide, .search-super, .search-super-ghost')
-  const blocked = () => {
-    if (stop()) return 'cancelled'
-    if (webkGroupsLocked()) return 'login'
-    const alert = document.querySelector('.toasts-container .toast.is-visible, .popup-container .popup-description')
-    if (visible(alert) && /flood[_\s-]*wait|too (?:many|often)|try again (?:later|in)|слишком (?:много|часто)|повторите (?:попытку )?(?:позже|через)/i.test(alert.innerText))
-      return 'limited'
-    if (navigator.onLine === false && location.origin === 'https://web.telegram.org') return 'offline'
-    if (visible(document.querySelector('.popup-container'))) return 'dialog'
-  }
+  const blocked = () => stop() ? 'cancelled' : webkBlocker(metrics)
   const same = (el, peer) => visible(el) && el.dataset.peerId === peer &&
     (!el.dataset.threadId || el.dataset.threadId === '0')
   const header = peer => {
@@ -34,7 +26,9 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
     if (!document.body.classList.contains('is-right-column-shown')) return
     const panes = document.querySelectorAll('#column-right .shared-media-container.active')
     if (panes.length !== 1 || !visible(panes[0])) return
-    const names = panes[0].querySelectorAll('.profile-content .profile-name .peer-title[data-peer-id]')
+    // Hidden transition clones can coexist with the active profile in Web K.
+    // Two rendered identities, even if only one fits the viewport, are ambiguous.
+    const names = Array.from(panes[0].querySelectorAll('.profile-content .profile-name .peer-title[data-peer-id]')).filter(rendered)
     if (names.length === 1 && same(names[0], peer)) return names[0].closest('.profile-content')
   }
   const row = (pane, selector) => Array.from(pane.querySelectorAll(selector)).find(el => {
@@ -52,6 +46,20 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
     const title = clean((name.querySelector('.peer-title-inner') || name).innerText, 128)
     if (title) return { channelId: peer, channelTitle: title, linked: true }
   }
+  const profileHandle = pane => {
+    // A public username is the short title of the user's own QR row.
+    // The bio, phone, shared members, linked channel and suggestions may
+    // all contain other people's usernames. Never search free-form text.
+    const found = []
+    for (const el of pane.querySelectorAll('.row.row-with-icon:has(.row-right button, .row-right .btn-icon):has(.row-subtitle) .row-title:not(.pre-wrap)')) {
+      if (!rendered(el) || el.closest('.profile-unofficial-warning, .chatlist, .personal-channel, .row-subtitle')) continue
+      const owner = el.closest('[data-peer-id]')
+      if (owner && owner.dataset.peerId !== id) continue
+      const match = el.innerText.trim().match(/^@?([a-z][a-z0-9_]{2,31})$/i)
+      if (match) found.push('@' + match[1])
+    }
+    return found.length === 1 ? found[0] : undefined
+  }
   const publicHandle = pane => {
     // The channel's public link has a QR button. Never copy invite links.
     const title = row(pane, '.row.row-with-icon:has(.row-right) .row-title:not(.pre-wrap)')
@@ -65,21 +73,37 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
     if (!header(peer)) location.hash = '#' + peer
     const started = Date.now()
     const end = started + 12000
-    let clicked, pressed, ready, pane, previous, stableSince, seen = false
+    let clicked, pressed, ready, pane, previous, stableSince, titleAt, reopened
+    let seen = false
     while (Date.now() < end) {
       const error = blocked()
       if (error) return { status: error }
       const title = header(peer)
-      if (title) seen = true
+      if (metrics && title && !seen) metrics[peer === id ? 'header' : 'feedHeader'] = Date.now() - started
+      if (metrics && peer === id && !title) {
+        const old = document.querySelectorAll('#column-center .chat.active .topbar .chat-info .user-title .peer-title[data-peer-id]')
+        metrics.oldHeader = old.length === 1 && old[0].dataset.peerId !== peer
+        metrics.wrongRoute = location.hash !== '#' + peer
+      }
+      if (title) {
+        seen = true
+        titleAt ??= Date.now()
+      } else {
+        titleAt = undefined
+      }
       // Share the original 12s missing-header budget between both passes.
       // A visible header or a linked channel always gets the full window.
       if (peer === id && !seen && Date.now() - started >= (retry ? 9800 : 2200))
         return retry ? { status: 'unavailable', issue: 'peer' } : { status: 'deferred' }
       const current = title && profile(peer)
-      if ((pane && current !== pane) || (clicked && !title)) return { status: 'unavailable', issue: 'changed' }
+      if ((pane && current !== pane) || ((clicked || reopened) && !title)) return { status: 'unavailable', issue: 'changed' }
       if (current) {
         pane = current
         const now = Date.now()
+        if (metrics && ready === undefined) {
+          const prior = metrics[peer === id ? 'header' : 'feedHeader'] ?? 0
+          metrics[peer === id ? 'panel' : 'feedPanel'] = Math.max(0, now - started - prior)
+        }
         ready ??= now
         const chat = title.closest('.chat.active')
         const about = bio(pane)
@@ -106,9 +130,37 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
         } else if (posts.length && about && posts[posts.length - 1].querySelector('.message')) {
           delay = 350
         }
-        if (!busy && now - ready >= delay && now - stableSince >= 250)
+        if (!busy && now - ready >= delay && now - stableSince >= 250) {
+          if (metrics) metrics[peer === id ? 'settle' : 'feedSettle'] = now - ready
           return { pane, chat }
-      } else if (title && !document.body.classList.contains('is-right-column-shown')) {
+        }
+      } else if (title && document.body.classList.contains('is-right-column-shown')) {
+        // A group roster can leave the right sidebar open with stale
+        // content. Only use the exact verified topbar, once. Never read
+        // an unrelated profile, or change a pane once accepted.
+        if (Date.now() - titleAt >= 1200 && !reopened) {
+          const names = document.querySelectorAll('#column-right .shared-media-container.active .profile-content .profile-name .peer-title[data-peer-id]')
+          if (metrics && peer === id) {
+            const scope = '#column-right .shared-media-container.active'
+            metrics.noActive = !document.querySelector(scope)
+            metrics.noProfile = !document.querySelector(scope + ' .profile-content')
+            metrics.selfPanel = !!document.querySelector(scope + ' .profile-content.is-me')
+            metrics.multipleNames = names.length > 1
+            metrics.noIdentity = names.length === 0
+            metrics.missingName = names.length !== 1
+            metrics.wrongPane = names.length === 1 && names[0].dataset.peerId !== peer
+            metrics.clipped = names.length === 1 && names[0].dataset.peerId === peer && !visible(names[0])
+            metrics.reopened = true
+          }
+          reopened = true
+          clicked = pressed = undefined
+          if (names.length === 1 && names[0].dataset.peerId === peer && rendered(names[0]) && !visible(names[0])) {
+            names[0].scrollIntoView({block:'nearest',behavior:'instant'})
+          } else {
+            title.closest('.chat-info').click()
+          }
+        }
+      } else if (title) {
         const info = title.closest('.chat-info')
         if (!clicked) {
           clicked = Date.now()
@@ -130,15 +182,19 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
   const user = await open(id)
   if (user.status) return user
   if (!header(id) || profile(id) !== user.pane) return { status: 'unavailable' }
+  const username = profileHandle(user.pane)
+  if (metrics) metrics.hasUsername = !!username
   const link = linked(user.pane)
   const about = bio(user.pane)
   // An empty/incomplete Web K panel does not prove that the profile
   // is blank. Keep it out of automatic archival until confirmed.
-  const result = { status: 'ok', id, bio: about, ...link,
+  const result = { status: 'ok', id, bio: about, ...(username ? { username } : {}), ...link,
     channelState: link ? 'available' : !about || user.pane.querySelector('.personal-channel') ? 'unknown' : 'none' }
   if (!link || channel === null || (webkGroupId(channel) && channel !== link.channelId)) return result
   const target = link.channelId
+  const feedStarted = Date.now()
   const feed = await open(target)
+  if (metrics) metrics.channel = Date.now() - feedStarted
   if (feed.status) return feed.status === 'unavailable' ? { ...result, channelState: 'unknown' } : feed
   const valid = () => header(target)?.closest('.chat.active') === feed.chat && profile(target) === feed.pane
   if (!valid()) return { status: 'unavailable' }
@@ -181,7 +237,13 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
       // posts and truncated text are previews only, never employment evidence.
       const author = body.querySelector(':scope > .name[data-peer-id]')
       const authored = same(author, id) && same(author.querySelector('.peer-title'), id) && text === raw
-      posts.set(bubble.dataset.mid, { text, date: new Date(stamp * 1000).toISOString(), authored })
+      // Web K represents regular channel messages as 2^32 + server ID.
+      // Keep fractional, temporary, ephemeral and unrecognised IDs unlinked.
+      const mid = bubble.dataset.mid
+      const serverId = Number(mid) - 0x100000000
+      const exact = /^[1-9]\d{9}$/.test(mid) && serverId > 0 && serverId <= 0x7fffffff
+      posts.set(mid, { text, date: new Date(stamp * 1000).toISOString(), authored,
+        ...(exact ? { serverId } : {}) })
     }
   }
   result.channelPosts = [...posts.values()].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 3)

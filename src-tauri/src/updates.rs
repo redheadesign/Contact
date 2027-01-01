@@ -59,7 +59,12 @@ pub fn cleanup() {
 }
 
 pub fn info(doc: &Value) -> Value {
-    json!({"version": VERSION, "automatic": doc["autoUpdate"].as_bool().unwrap_or(true)})
+    #[cfg(contact_debug)]
+    let unattended = crate::debug::opted_in();
+    #[cfg(not(contact_debug))]
+    let unattended = false;
+    json!({"version": VERSION, "automatic": doc["autoUpdate"].as_bool().unwrap_or(true),
+        "debug":cfg!(contact_debug),"unattended":unattended})
 }
 
 #[tauri::command]
@@ -82,12 +87,95 @@ struct Manifest {
     sha256: String,
 }
 
-fn stable(s: &str) -> Reply<Version> {
+// The stable updater still consumes only /latest. Diagnostic builds look
+// exclusively for public, signed Windows Debug pre-releases. Tags and assets
+// are matched locally; GitHub metadata can never supply an executable URL.
+fn version_for(s: &str, debug: bool) -> Reply<Version> {
     let v = Version::parse(s).map_err(|_| INVALID)?;
-    if !v.pre.is_empty() || !v.build.is_empty() || v.to_string() != s {
+    let allowed = if debug {
+        v.pre.as_str().strip_prefix("debug.").is_some_and(|n| {
+            n.len() <= 9
+                && !n.starts_with('0')
+                && n.parse::<u32>().is_ok_and(|p| p.to_string() == n)
+        })
+    } else {
+        v.pre.is_empty()
+    };
+    if !allowed || !v.build.is_empty() || v.to_string() != s {
         return Err(INVALID.into());
     }
     Ok(v)
+}
+
+fn current_channel(s: &str) -> Reply<Version> {
+    version_for(s, cfg!(contact_debug))
+}
+
+#[cfg(any(contact_debug, test))]
+fn newest_debug(releases: &[Value]) -> Option<Version> {
+    releases
+        .iter()
+        .filter_map(|release| {
+            if release["draft"] != false || release["prerelease"] != true {
+                return None;
+            }
+            let version =
+                version_for(release["tag_name"].as_str()?.strip_prefix('v')?, true).ok()?;
+            let files = release["assets"].as_array()?;
+            for ext in ["json", "json.sig", "zip"] {
+                let wants = format!("Contact-windows-x86_64.{ext}");
+                if files
+                    .iter()
+                    .filter(|a| a["name"] == wants && a["state"] == "uploaded")
+                    .count()
+                    != 1
+                {
+                    return None;
+                }
+            }
+            Some(version)
+        })
+        .max()
+}
+
+#[cfg(contact_debug)]
+fn published_debug(http: &Client) -> Reply<Option<Version>> {
+    const INDEX: &str = "https://api.github.com/repos/redheadesign/Contact/releases?per_page=20";
+    let response = http
+        .get(INDEX)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .map_err(|_| OFFLINE)?
+        .error_for_status()
+        .map_err(|_| OFFLINE)?;
+    let mut buffer = Vec::new();
+    const MAX: u64 = 2 * 1024 * 1024;
+    response
+        .take(MAX + 1)
+        .read_to_end(&mut buffer)
+        .map_err(|_| OFFLINE)?;
+    if buffer.len() as u64 > MAX {
+        return Err(INVALID.into());
+    }
+    let releases: Vec<Value> = serde_json::from_slice(&buffer).map_err(|_| INVALID)?;
+    Ok(newest_debug(&releases))
+}
+
+#[cfg(contact_debug)]
+fn resolve_update(http: &Client) -> Reply<Option<String>> {
+    let installed = current_channel(VERSION)?;
+    Ok(published_debug(http)?
+        .filter(|v| v > &installed)
+        .map(|v| v.to_string()))
+}
+
+#[cfg(contact_debug)]
+pub fn debug_check() -> Value {
+    let result = check(&Updater::default());
+    match result {
+        Ok(next) => json!({"version":VERSION,"outcome":"Ok","update":next}),
+        Err(_) => json!({"version":VERSION,"outcome":"Unavailable"}),
+    }
 }
 
 fn decoded(input: &[u8]) -> Reply<String> {
@@ -100,7 +188,7 @@ fn signed(bytes: &[u8], signature: &[u8], target: &str, version: &str) -> Reply<
     let sig = Signature::decode(&decoded(signature)?).map_err(|_| INVALID)?;
     key.verify(bytes, &sig, false).map_err(|_| INVALID)?;
     let manifest: Manifest = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
-    stable(version)?;
+    current_channel(version)?;
     if manifest.version != version
         || target.is_empty()
         || manifest.asset != format!("{target}.zip")
@@ -129,6 +217,7 @@ fn client() -> Reply<Client> {
         .build()
         .map_err(|_| OFFLINE.into())
 }
+#[cfg(not(contact_debug))]
 fn release_tag(location: &str) -> Reply<Option<String>> {
     if location == RELEASES || location == format!("{RELEASES}/") {
         return Ok(None);
@@ -136,7 +225,7 @@ fn release_tag(location: &str) -> Reply<Option<String>> {
     let raw = location
         .strip_prefix(&format!("{RELEASES}/tag/v"))
         .ok_or(INVALID)?;
-    Ok((stable(raw)? > stable(VERSION)?).then(|| raw.to_owned()))
+    Ok((current_channel(raw)? > current_channel(VERSION)?).then(|| raw.to_owned()))
 }
 fn asset_url(raw: &str) -> Reply<Url> {
     let url = Url::parse(raw).map_err(|_| INVALID)?;
@@ -193,9 +282,8 @@ fn fetch(http: &Client, version: &str, name: &str, max: u64) -> Reply<Vec<u8>> {
     Ok(bytes)
 }
 
-fn check(state: &Updater) -> Reply<Option<String>> {
-    let mut pending = state.pending.try_lock().map_err(|_| BUSY)?;
-    let http = client()?;
+#[cfg(not(contact_debug))]
+fn resolve_update(http: &Client) -> Reply<Option<String>> {
     let response = http
         .get(format!("{RELEASES}/latest"))
         .header("Cache-Control", "no-cache")
@@ -209,7 +297,13 @@ fn check(state: &Updater) -> Reply<Option<String>> {
         .get(LOCATION)
         .and_then(|v| v.to_str().ok())
         .ok_or(INVALID)?;
-    let Some(version) = release_tag(tag)? else {
+    release_tag(tag)
+}
+
+fn check(state: &Updater) -> Reply<Option<String>> {
+    let mut pending = state.pending.try_lock().map_err(|_| BUSY)?;
+    let http = client()?;
+    let Some(version) = resolve_update(&http)? else {
         *pending = None;
         return Ok(None);
     };
@@ -233,20 +327,41 @@ pub async fn update_check(
         .await
         .map_err(|_| OFFLINE)?
 }
-fn install(app: &tauri::AppHandle, version: &str) -> Reply<()> {
+#[tauri::command]
+pub async fn update_idle(app: tauri::AppHandle, session: State<'_, Session>) -> Reply<bool> {
+    drop(session.guard()?);
+    Ok(check_background(&app, true).is_ok())
+}
+fn check_background(app: &tauri::AppHandle, background: bool) -> Reply<()> {
+    if !background {
+        return Ok(());
+    }
+    #[cfg(contact_debug)]
+    if crate::debug::in_tray(app) {
+        return Ok(());
+    }
+    let _ = app;
+    Err("Автообновление отложено.".into())
+}
+fn install(app: &tauri::AppHandle, version: &str, background: bool) -> Reply<()> {
+    check_background(app, background)?;
     let state = app.state::<Updater>();
     let pending = state.pending.try_lock().map_err(|_| BUSY)?;
     let m = pending
         .as_ref()
         .filter(|m| m.version == version)
         .ok_or("Проверьте обновления ещё раз.")?;
-    if stable(&m.version)? <= stable(VERSION)? {
+    if current_channel(&m.version)? <= current_channel(VERSION)? {
         return Err(INVALID.into());
     }
     let bytes = fetch(&client()?, &m.version, &m.asset, m.size)?;
     verify_zip(m, &bytes)?;
+    check_background(app, background)?;
     let session = app.state::<Session>();
     let _guard = session.guard()?;
+    if background && crate::vault::load()?["autoUpdate"] == false {
+        return Err("Автообновление выключено.".into());
+    }
     #[cfg(any(windows, target_os = "macos"))]
     {
         platform::apply(&bytes)
@@ -259,6 +374,7 @@ pub async fn update_install(
     app: tauri::AppHandle,
     session: State<'_, Session>,
     version: String,
+    background: Option<bool>,
 ) -> Reply<()> {
     drop(session.guard()?);
     let state = app.state::<Updater>();
@@ -266,9 +382,11 @@ pub async fn update_install(
         return Err(BUSY.into());
     }
     let handle = app.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || install(&handle, &version))
-        .await
-        .unwrap_or_else(|_| Err("Не удалось установить обновление.".into()));
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        install(&handle, &version, background.unwrap_or(false))
+    })
+    .await
+    .unwrap_or_else(|_| Err("Не удалось установить обновление.".into()));
     if result.is_ok() {
         app.request_restart();
     } else {
@@ -280,6 +398,47 @@ pub async fn update_install(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn debug_channel_is_opt_in_and_never_uses_an_old_stable() {
+        let row = |tag: &str| {
+            json!({"tag_name":tag,"prerelease":true,"draft":false,"assets":[
+                {"name":"Contact-windows-x86_64.zip","state":"uploaded"},
+                {"name":"Contact-windows-x86_64.json","state":"uploaded"},
+                {"name":"Contact-windows-x86_64.json.sig","state":"uploaded"}
+            ]})
+        };
+        let mut incomplete = row("v9.0.0-debug.1");
+        incomplete["assets"][2]["state"] = json!("new");
+        let mut draft = row("v9.1.0-debug.1");
+        draft["draft"] = json!(true);
+        let mut release = row("v9.2.0-debug.1");
+        release["prerelease"] = json!(false);
+        assert!(newest_debug(&[draft, incomplete, release, row("v9.3.0")]).is_none());
+        for v in [
+            "1.0.0",
+            "1.0.0-debug",
+            "1.0.0-debug.1+build",
+            "1.0.0-debug.01",
+            "1.0.0-debug.0",
+            "1.0.0-debug.1000000000",
+            "1.0.0-debug.3/extra",
+            "1.0.0-other.1",
+        ] {
+            assert!(version_for(v, true).is_err());
+        }
+        let current = version_for("1.0.0-debug.2", true).unwrap();
+        assert!(version_for("1.0.0-debug.2", false).is_err());
+        assert_eq!(
+            newest_debug(&[
+                row("v1.0.0-debug.2"),
+                row("v1.0.0-debug.10"),
+                row("v1.0.0-debug.3")
+            ]),
+            Some(version_for("1.0.0-debug.10", true).unwrap())
+        );
+        assert!(version_for("1.0.0-debug.10", true).unwrap() > current);
+    }
+    #[cfg(not(contact_debug))]
     #[test]
     fn accept_only_stable_upgrades() {
         let tag = |v: &str| release_tag(&format!("{RELEASES}/tag/{v}"));
@@ -312,21 +471,32 @@ mod tests {
     #[ignore = "network check after publication, no installation"]
     fn verify_published_release() {
         let http = client().unwrap();
+        #[cfg(contact_debug)]
+        assert_eq!(
+            published_debug(&http).unwrap().unwrap().to_string(),
+            VERSION
+        );
+        #[cfg(not(contact_debug))]
         let response = http
             .get(format!("{RELEASES}/latest"))
             .header("Cache-Control", "no-cache")
             .send()
             .unwrap();
+        #[cfg(not(contact_debug))]
         assert_eq!(
             response.headers().get(LOCATION).unwrap().to_str().unwrap(),
             format!("{RELEASES}/tag/v{VERSION}")
         );
         assert!(check(&Updater::default()).unwrap().is_none());
-        for target in [
+        #[cfg(contact_debug)]
+        let platforms = ["Contact-windows-x86_64"];
+        #[cfg(not(contact_debug))]
+        let platforms = [
             "Contact-windows-x86_64",
             "Contact-macos-aarch64",
             "Contact-macos-x86_64",
-        ] {
+        ];
+        for target in platforms {
             let data = fetch(&http, VERSION, &format!("{target}.json"), 16384).unwrap();
             let sig = fetch(&http, VERSION, &format!("{target}.json.sig"), 8192).unwrap();
             let m = signed(&data, &sig, target, VERSION).unwrap();

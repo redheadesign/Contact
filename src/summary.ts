@@ -34,8 +34,8 @@ export function summarizeRun(data: Data) {
       if (archived) groups.archived.push(c)
       else {
         if (unavailable.has(c.id)) groups.unavailable.push(c)
-        else if (item.state === 'empty') groups.empty.push(c)
         else if (needsReview(c)) groups.review.push(c)
+        else if (item.state === 'empty') groups.empty.push(c)
         else groups[item.state === 'local' ? 'local' : 'checked'].push(c)
         groups.all.push(c)
       }

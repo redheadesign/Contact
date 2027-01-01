@@ -50,6 +50,12 @@ function unique(values: string[]) {
 }
 
 const clauses = /[\n;|!?•·,]+|\.\s+/
+// Decorative profession icons are common in profile headlines. Stay
+// conservative: never discard general emoji (e.g. ❌, 🚫 or 🤖), words,
+// qualifiers, punctuation inside the claim, or the end of a long bio.
+const icon = /(?:💼|🎨|💻|🖌|📐|[👩👨🧑][🏻-🏿]?\u200d[💻🎨])\ufe0f?/u.source
+const professionIcon = new RegExp('^(?:' + icon + '\\s*){1,2}|(?:\\s*' + icon + '){1,2}$', 'gu')
+const veto = /[❌🚫]/u
 const move = /(?:^|[;.!?|\n]\s*)(?:я )?(?:переш[её]л|перешла|перехожу)\s+(?:из [^,;.\n]+? )?в (.+)$/iu
 const now = /(?:^|[,;.!?|\n]\s*)(?:а )?(я )?(?:теперь|сейчас|ныне|now|currently)\s+/iu
 const projectUpdate = /^(?:я )?(?:leading|building|working on|работаю над|развива(?:ю|ем)|занимаюсь|занимаемся|переводим|созда[её]м|делаем|разрабатываем|здесь|отвечаю за|проектирую|веду|пишу|руковожу) /iu
@@ -148,7 +154,7 @@ function workplace(input: string, context: 'label' | 'in' | 'claim') {
 
 function declarations(active: string, message = false) {
   const companies: string[] = [], roles: string[] = []
-  if (former(active)) return {companies, roles}
+  if (former(active) || veto.test(active)) return {companies, roles}
   const clients = new Set<string>()
   if (thirdParty.test(checkAudience(active))) {
     if (message) return {companies, roles}
@@ -157,7 +163,7 @@ function declarations(active: string, message = false) {
   }
   const parts = active.replace(/\([^()\n]{1,80}\)/gu, note => note.replace(/,\s*/g,' ')).split(clauses)
   for (const raw of parts) {
-    const phrase = continuedEmployment(raw.trim().replace(/^привет[!. ,]+/i, '').replace(/\.$/, '')
+    const phrase = continuedEmployment(raw.trim().replace(professionIcon, '').replace(/^привет[!. ,]+/i, '').replace(/\.$/, '')
       .replace(/^i (?:currently|now|still) (?=work at )/i, 'I '))
     const self = /^(?:я|i(?: am|['’]m)(?: an?)?)\s*[—,:-]?\s+/i
     if (message && !self.test(phrase) && !/^(?:работаю|i work at|теперь в) /i.test(phrase)) continue
@@ -215,6 +221,21 @@ export function identify(text: string, fromMessage = false) {
   return {company: companies.length === 1 ? companies[0] : '', role: roles.length === 1 ? roles[0] : ''}
 }
 
+// A job statement with an unrecognised ending can survive the local pass
+// without a dictionary entry. Flag it for review, never invent a company.
+function unresolvedEmployment(text:string) {
+  if (!text || text.length>4096) return false
+  const active=current(text)
+  if (former(active) || thirdParty.test(checkAudience(active))) return false
+  return active.split(clauses).some(part=>{
+    const line=part.trim().replace(professionIcon,'').replace(/^(?:я|i am)\s+(?:[—-]\s*)?/iu,'')
+    const explicit=line.match(/^(?:работаю в|i work at|i work for) (.+)$/iu)
+    const pair=line.match(/^(.{1,70}?)(?:\s+(?:в|at)\s+|\s+@\s+)(.+)$/iu)
+    const target=explicit?.[1] || (pair && title.test(pair[1]) && pair[2])
+    return !!target && !ambiguous.test(target) && !tool.test(target) && !target.startsWith('@')
+  })
+}
+
 type Signal = {
   // Kept out of the Fragment that is sent to Codex.
   target?: string
@@ -238,7 +259,7 @@ function safeText(input: string, companies: string[], roles: string[]) {
   const tokens = input.replace(/(?:\S+@\S+|@\S+|(?:https?:\/\/|www\.|t\.me\/)\S+|\S+\.\p{L}{2,}\S*)/giu, ' … ')
     .replace(/(?<!\p{L})(ex|экс)[-‑–]/giu, '$1 ')
     .replace(/[\d_]+/g, n => /^20[012]\d$/.test(n) ? n : ' … ').replace(/[\r\n]/g, ' | ')
-    .match(/[\p{L}][\p{L}\-‑–/]*|20[012]\d|[.,!?:;|…()]/gu) ?? []
+    .match(/[\p{L}][\p{L}\-‑–/]*|20[012]\d|[.,!?:;|…()❌🚫]/gu) ?? []
   const out: string[] = []
   for (let i = 0; i < tokens.length; i++) {
     let found = ''
@@ -258,7 +279,7 @@ function safeText(input: string, companies: string[], roles: string[]) {
       }
     }
     const token = tokens[i]
-    out.push(found || (workContext.test(token) || /^[.,!?:;|()]$/.test(token) ? token : '…'))
+    out.push(found || (workContext.test(token) || /^[.,!?:;|()❌🚫]$/u.test(token) ? token : '…'))
   }
   return out.join(' ').replace(/…(?: …)+/g, '…').replace(/ +([.,!?:;])/g, '$1')
     .replace(/^[….,!?:;| ]+|[….,!?:;| ]+$/g, '')
@@ -305,12 +326,13 @@ function signals(c: Contact) {
   function add(source: string, raw?: string, date?: string, label = false, target?: string) {
     if (!raw?.trim() || list.length >= 8) return
     const companies: string[] = [], roles: string[] = []
-    const text = safeText(raw, companies, roles)
+    const masked = safeText(raw, companies, roles)
+    const text = masked && label && source === 'channel' ? 'Название канала: ' + masked : masked
     const active = current(raw)
-    const ended = former(active), blocked = thirdParty.test(checkAudience(active))
+    const ended = former(active), blocked = veto.test(active) || thirdParty.test(checkAudience(active))
     if (!text || text.length > 240 ||
         !companies.length && !roles.length && !ended && !team.test(active) && !work.test(active)) return
-    const key = normalize(text.replace(/[^\p{L}]+/gu, ' '))
+    const key = normalize(masked.replace(/[^\p{L}❌🚫]+/gu, ' '))
     // A channel title can repeat a real author statement. Prefer the actual
     // evidence but keep one citation so copies cannot corroborate each other.
     const previous = seen.get(key)
@@ -504,7 +526,8 @@ function evaluate(c: Contact, list: Signal[]): Insight {
   const suggestion = !ended && (!proof || proof.relation === 5 || proof.relation === 7) &&
     (hints[0] || handleHint || channelHint) || ''
   const weak = list.some(s => !s.ended && !s.blocked && (s.roles.length && !roleManual && !role || s.team))
-  if (suggestion || weak || reason) {
+  const uncertain = !ended && !proof && unresolvedEmployment(c.bio)
+  if (suggestion || weak || reason || uncertain) {
     const why = list.some(s => s.fragment.source === 'name') ? 'Метка в имени требует проверки.' :
       handleHint && !hints.length ? 'Сходство с ником требует проверки.' :
       channelHint && !hints.length ? 'Упоминание в названии канала не подтверждает место работы.' :

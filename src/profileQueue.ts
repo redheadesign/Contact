@@ -31,6 +31,7 @@ type Result = {
   status: 'ok'
   id: string
   bio: string
+  username?: string
   channel?: string
   channelId?: string
   linked?: boolean
@@ -42,12 +43,13 @@ type Result = {
 export type ProfileReply = Result | {status: 'unavailable'; issue?:ProfileItem['issue']} |
   {status: 'deferred' | 'login' | 'limited' | 'unsupported' | 'cancelled' | 'offline' | 'dialog'}
 export type ProfileProgress = {
-  phase: 'connecting' | 'login' | 'reading' | 'preparing' | 'pausing'
+  phase: 'connecting' | 'sources' | 'login' | 'reading' | 'preparing' | 'pausing'
   done: number
   total: number
   loaded: number
   unavailable: number
   etaMinutes?: number
+  group?: [number,number]
   workers?: number
   perMinute?: number
 }
@@ -91,8 +93,10 @@ export function profileProgress(run: ProfileRun): ProfileProgress {
 
 // A collapsed panel or a temporarily missing field is not a request to
 // erase local notes. Never transfer an old preview to a different channel.
-function enrich(card: Contact, result: Result): Contact {
+export function enrich(card: Contact, result: Result): Contact {
   const next = {...card, profileState:'checked' as const, updatedAt:clock()}
+  const username=handle(result.username)
+  if (username && !card.manual.includes('telegram')) next.telegram=username
   if (!card.manual.includes('bio') && result.bio.trim()) next.bio = result.bio.trim()
   const title = result.channelTitle?.trim()
   const usable = title && !/^(?:@|[a-z][a-z\d+.-]*:)/i.test(title) ? title : ''
@@ -118,6 +122,7 @@ export type ProfileRunner = {
   read: () => Data
   commit: (apply:(current:Data)=>Data) => Promise<void>
   connect: (signal:AbortSignal, login:()=>void) => Promise<void>
+  prepare?: (runId:string, group:(current:[number,number])=>void) => Promise<{restored?:number[]}|void>
   request: (runId:string, item:ProfileItem, lane:number) => Promise<ProfileReply>
   resize?: Resize
   progress: (value:ProfileProgress) => void
@@ -139,7 +144,7 @@ const matches = (item: ProfileItem, c?:Contact) =>
 
 // One Web K navigation per lane. Never include sign-in or time spent
 // paused in the estimate. The samples live only for this invocation.
-export async function collectProfiles({read,commit,connect,request,progress,signal,resize,
+export async function collectProfiles({read,commit,connect,prepare,request,progress,signal,resize,
   checkpoint,now = () => performance.now()}: ProfileRunner) {
   const run = read().profileRun
   if (!run) return
@@ -186,16 +191,29 @@ export async function collectProfiles({read,commit,connect,request,progress,sign
   let previous: Data | undefined
   let cards = new Map<string,Contact>()
   let misses = 0
+  const restored = new Set<number>()
   if (!live()) return
   if (meter.done < meter.total) {
     report('connecting')
     await connect(signal, () => report('login'))
+    if (live() && prepare && (meter.total-meter.done>=8 || run.items.some(i=>i.state==='queued' && i.retry))) {
+      report('sources')
+      const match = await prepare(runId,group=>{meter.group=group; report('sources')})
+      for(const i of match?.restored ?? []) if(run.items[i]?.retry) restored.add(i)
+      delete meter.group
+    }
   }
   let savedAt = now()
   let success=false
   try {
     if (live()) report('reading')
-    const pending = run.items.filter(item=>item.state==='queued')
+    // A resumed queue may have thousands of items before the old retries.
+    // Retry only confirmed matches early. Leave the persisted analysis order
+    // and all newly deferred items untouched.
+    const queued = run.items.filter((item,i)=>item.state==='queued' && !restored.has(i))
+    const pending = restored.size
+      ? run.items.filter((item,i)=>item.state==='queued' && restored.has(i)).concat(queued)
+      : queued
     let finished = run.items.length - pending.length
     const results=readQueue({runId,pending,resize,stats,live,now,
       before:async item=>{ if(item.retry && buffer.has(item.id)) await flush() },

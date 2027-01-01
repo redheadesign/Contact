@@ -4,7 +4,7 @@ import { analyzeAll } from './review'
 import type { Batch, Effort, Row, Run, RunItem, RunProgress } from './batchTypes'
 
 export const batchSize = 500
-const versions = { rules: 1, dictionary: 1, decision: 1 }
+const versions = { rules: 2, dictionary: 2, decision: 1 }
 type Options = { cloud: boolean; effort: Effort; model?: string; instruction?: string; title?: string; notices?: string[]; profiles?: Run['profiles'] }
 
 const eligible = (data: Data, c: Contact) =>
@@ -33,7 +33,9 @@ async function revision(c: Contact, run: Run) {
     channelPosts, ...values } = c
   const facts = { ...values, channelPosts: channelPosts?.map(({text, date, forwarded, authored, target}) =>
     ({text, date, forwarded, authored, target})) }
-  const bytes = new TextEncoder().encode(JSON.stringify(canonical([versions, run.model, run.effort, run.instruction, facts])))
+  // Preserve the revision contract of pending runs saved before a rule
+  // change. A new run uses the current dictionary and cannot reuse old votes.
+  const bytes = new TextEncoder().encode(JSON.stringify(canonical([run.versions, run.model, run.effort, run.instruction, facts])))
   try {
     const hash = await crypto.subtle.digest('SHA-256', bytes)
     return Array.from(new Uint8Array(hash), x => x.toString(16).padStart(2, '0')).join('')

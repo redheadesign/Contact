@@ -13,11 +13,27 @@ const post = (text: string, days = 1) => ({
 })
 
 describe('current employment, synthetic controls', () => {
+  it('keeps negative cues and distinguishes a third party or channel title from a direct claim',()=>{
+    const batch=makeBatch([
+      card({bio:'Дизайнер в Т-Банке ❌'}),
+      card({bio:'Моя подруга перешла из Сбера в Т-Банк'}),
+      card({channelTitle:'Я дизайнер в Сбере',channelSource:'Профиль',channelState:'available'}),
+    ])
+    const texts=batch.people.map(p=>p.fragments[0].text)
+    expect(texts[0]).toContain('❌')
+    expect(texts[1]).toContain('подруга')
+    expect(texts[2]).toMatch(/^Название канала: /)
+  })
   it.each([
     ['Работаю продуктовым дизайнером в Т-Банке', 'Т-Банк', 'продуктовый дизайнер'],
     ['Я работаю в Альфа-Банке аналитиком', 'Альфа-Банк', 'аналитик'],
     ['Я работаю в Сбере менеджером продукта', 'Сбер', 'менеджер продукта'],
     ['Я — UX/UI Designer at T-Bank', 'Т-Банк', 'UX/UI Designer'],
+    ['🎨 Product Designer в Т-Банке', 'Т-Банк', 'Product Designer'],
+    ['UX/UI-дизайнер в Альфа-Банке', 'Альфа-Банк', 'UX/UI-дизайнер'],
+    ['💼 Я работаю в Сбере аналитиком', 'Сбер', 'аналитик'],
+    ['👩‍💻 Senior Product Designer at T-Bank', 'Т-Банк', 'Senior Product Designer'],
+    ['Product Designer @ Т-Банк 🎨', 'Т-Банк', 'Product Designer'],
     ['Продуктовый дизайнер в Т-Банке. Ex-аналитик в Сбере', 'Т-Банк', 'Продуктовый дизайнер'],
     ['CTO at Ozon | ex-Yandex', 'Ozon', 'CTO'],
     ['CEO в Яндексе. Ранее работала в Т-Банке', 'Яндекс', 'CEO'],
@@ -37,6 +53,14 @@ describe('current employment, synthetic controls', () => {
 
   it.each([
     'Моя подруга перешла из Сбера в Т-Банк',
+    '❌ Дизайнер в Сбере',
+    '🎨 Вакансия — дизайнер в Т-Банке',
+    '💼 Экс-дизайнер в Т-Банке',
+    '👩‍💻 Ищу работу в Т-Банке',
+    '🎨 UX/UI-дизайнер для Альфа-Банка',
+    'Product Designer @unverified.handle',
+    'Дизайнер в Т-Банке ❌',
+    '💼 Не работаю в Сбере',
     'Коллега теперь CTO в Альфа-Банке',
     'Мой друг сейчас дизайнер в Сбере',
     'She now works at Ozon',

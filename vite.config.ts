@@ -3,6 +3,7 @@ import { logos } from './src/brandIcons'
 import react from '@vitejs/plugin-react'
 import tailwind from '@tailwindcss/vite'
 import { verifyKit } from './scripts/kit.mjs'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 // Public builds opt in explicitly. A missing or altered local kit must fail loudly.
@@ -11,6 +12,10 @@ const list = publicUI ? './src/ListView.tsx' : './src/ListView.pro.js'
 console.info('[Contact]', publicUI ? 'HeroUI · CONTACT_PUBLIC_UI=1' : verifyKit())
 
 export default defineConfig({
+  define: {
+    __CONTACT_DIAGNOSTICS__: JSON.stringify(/-debug\.[1-9]\d*$/.test(
+      JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version)),
+  },
   plugins: [
     react(),
     tailwind(),

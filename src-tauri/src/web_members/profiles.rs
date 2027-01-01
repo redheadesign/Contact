@@ -123,10 +123,13 @@ impl Scope {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Profile {
+    #[cfg(contact_debug)]
+    metrics: Option<crate::timings::WebReport>,
     status: String,
     issue: Option<String>,
     id: Option<String>,
     bio: Option<String>,
+    username: Option<String>,
     channel: Option<String>,
     channel_id: Option<String>,
     linked: Option<bool>,
@@ -139,6 +142,8 @@ struct Profile {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Post {
+    #[serde(rename = "serverId")]
+    server_id: Option<i32>,
     text: String,
     date: String,
     #[serde(default)]
@@ -184,6 +189,9 @@ fn checked(page: Profile, id: &str, channel: Option<&str>) -> Reply<Value> {
         "status":"ok", "id":id, "bio":text(page.bio.as_deref().ok_or(RETRY)?,256),
         "channelState":state
     });
+    if let Some(username) = page.username.as_deref().filter(|name| handle(name)) {
+        result["username"] = json!(username);
+    }
     if state == "none" {
         return Ok(result);
     }
@@ -232,7 +240,14 @@ fn checked(page: Profile, id: &str, channel: Option<&str>) -> Reply<Value> {
             let date = date
                 .to_utc()
                 .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            accepted.push(json!({"text":body,"date":date,"authored":post.authored}));
+            let mut item = json!({"text":body,"date":date,"authored":post.authored});
+            if let (Some(channel), Some(number)) = (
+                peer.and_then(|id| id.strip_prefix('-')),
+                post.server_id.filter(|v| *v > 0),
+            ) {
+                item["target"] = json!(format!("post:{channel}:{number}"));
+            }
+            accepted.push(item);
         }
         result["channelPosts"] = json!(accepted);
     }
@@ -281,8 +296,7 @@ fn script(action: &str, key: u128, id: &str, channel: Option<&str>, retry: bool)
     if action != "start" {
         return super::script(action, key, 0, None);
     }
-    let params =
-        json!([action, key.to_string(), null, null, {"id":id,"channel":channel,"retry":retry}]);
+    let params = json!([action, key.to_string(), null, null, {"id":id,"channel":channel,"retry":retry,"measure":cfg!(contact_debug)}]);
     format!("(()=>{{\n{GROUPS}\n{PROFILE}\n{JOB}\nreturn webkJob(...{params});\n}})()")
 }
 
@@ -296,6 +310,10 @@ pub(super) fn read(
 ) -> Reply<Value> {
     let window = app.get_webview_window(&pool::label(lane)?).ok_or(REOPEN)?;
     let state = app.state::<WebAccess>();
+    #[cfg(contact_debug)]
+    let opened = Instant::now();
+    #[cfg(contact_debug)]
+    let mut measurements = (crate::timings::WebReport::default(), 0);
     let (key, mut start, retry, multiple) = begin(app, run_id, id, channel, lane, generation)?;
     let result = (|| {
         let poll = script("poll", key, id, channel, retry);
@@ -337,6 +355,15 @@ pub(super) fn read(
             };
             first = false;
             let page: Profile = evaluate(&window, code, &mut budget)?;
+            #[cfg(contact_debug)]
+            let page = {
+                measurements.1 += 1;
+                let mut row = page;
+                if let Some(data) = row.metrics.take() {
+                    measurements.0 = data;
+                }
+                row
+            };
             if page.status != "waiting" {
                 return checked(page, id, channel);
             }
@@ -347,6 +374,16 @@ pub(super) fn read(
             });
         }
     })();
+    #[cfg(contact_debug)]
+    crate::timings::profile(
+        result.as_ref().ok(),
+        measurements.0,
+        lane,
+        retry,
+        opened,
+        start,
+        measurements.1,
+    );
     let _ = window.eval(script("clear", key, id, channel, retry));
     let session = app.state::<Session>();
     let _guard = session.guard()?;
@@ -468,6 +505,16 @@ mod tests {
             .unwrap();
             assert_eq!(reply, json!({"status":status}));
         }
+    }
+
+    #[test]
+    fn post_links_only_use_the_checked_broadcast_and_positive_post_number() {
+        let mut data = response();
+        data["channelPosts"][0]["serverId"] = json!(911);
+        data["channelPosts"][1]["serverId"] = json!(-1);
+        let accepted = checked(profile(data), "42", Some("linked")).unwrap();
+        assert_eq!(accepted["channelPosts"][0]["target"], "post:123:911");
+        assert!(accepted["channelPosts"][1].get("target").is_none());
     }
 
     #[test]

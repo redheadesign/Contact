@@ -2,6 +2,7 @@ import type { Contact } from './model'
 import type { ProfileItem, ProfileReply } from './profileQueue'
 
 export const widths = [1,2,4,6,8,10,12,16] as const
+export const parallelThreshold = 24
 export type Trial = {workers:number; received:number; attempts:number; ms:number}
 export type Throughput = {workers:number; trials:Trial[]}
 export type Resize = (runId:string, workers:number)=>Promise<number>
@@ -47,7 +48,9 @@ type Options = {
 export async function* readQueue({runId,pending,resize,stats,live,now,before,read,change}:Options){
   let cursor=0
   let width=1
-  let testing=!!resize && pending.length>=60
+  // Ten baseline reads plus a useful two-lane window. Smaller tails stay
+  // single-reader. Every subsequent width still needs six rows per lane.
+  let testing=!!resize && pending.length>=parallelThreshold
   let opened=false
   let blocked=false
   let capped=false

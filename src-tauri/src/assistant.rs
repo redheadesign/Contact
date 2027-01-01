@@ -280,6 +280,8 @@ pub async fn codex_ask(
     effort: Option<Effort>,
     model: Option<String>,
 ) -> Reply<Value> {
+    #[cfg(contact_debug)]
+    let _timer = crate::timings::watch(crate::timings::Stage::Codex);
     let effort = effort.unwrap_or_default();
     app.state::<Assistant>()
         .check_model(model.as_deref(), effort)?;
@@ -616,6 +618,7 @@ rel относится только к компании. 0 — нет данны
 Учитывай даты, смены работы и отрицания. Переход или уход автора отменяет старое место. Пометка ex относится к указанной в ней компании. Не приписывай автору работу коллег. Клиент и рабочий инструмент не доказывают трудоустройство. Уточнение отдела, дата начала и отдельная вакансия в команде не отменяют прямое заявление о текущей работе. При неразрешимом конфликте работодателей укажи rel=6, company=0, companyRefs=[]. Не угадывай.
 Для 1 нужно актуальное прямое заявление автора о своей работе, в том числе в описании профиля. Для 7 нужны минимум два независимых свежих свидетельства об одном работодателе, одно из них — слова автора, связывающие его с реальной командой. Хотя бы один фрагмент должен называть компанию. Второй может не повторять название, только если автор описывает собственную работу в команде над тем же конкретным проектом. Укажи оба ref. Копии, имя, ник, название канала, репосты, чужие слова, вакансии, поиск работы и интерес к продукту этого не доказывают.
 Для role нужно актуальное однозначное указание своей должности автором либо два независимых свежих свидетельства о собственной роли в команде. Названия искомых, бывших, чужих и открытых позиций не подходят. Если известна только должность, сохрани её при rel=0.
+Фрагменты name и пометка «Название канала» сами по себе не подтверждают ни должность, ни работодателя. Не назначай их по фрагменту со знаками ❌ или 🚫. При смене работы убедись, что перешёл сам автор, а не его знакомый.
 {data}"#
         );
         if input.len() > MAX_ANALYSIS_INPUT {
@@ -1337,6 +1340,30 @@ mod tests {
             .iter()
             .all(|model| valid_model(&model.id) && !model.name.is_empty()));
         println!("Visible Codex models: {}", models.len());
+    }
+
+    // Test-only bridge for the exact anonymised batch produced by
+    // tests/provider-quality.mjs. The application cannot invoke it.
+    #[test]
+    #[ignore = "Explicit synthetic end-to-end controls using a local Codex login"]
+    fn synthetic_quality_bridge() {
+        let payload =
+            std::env::var("CONTACT_SYNTHETIC_QUALITY").expect("Run npm run quality -- --codex");
+        assert!(payload.len() <= 24 * 1024);
+        let batch: Batch = serde_json::from_str(&payload).unwrap();
+        assert!(batch.people.len() <= 50 && batch.instruction.is_none());
+        let ticket = Ticket::default();
+        let prompt = batch.prompt().unwrap();
+        let timer = std::time::Instant::now();
+        let bytes = execute(prompt, Effort::Auto, None, Kind::Analyze, &ticket).unwrap();
+        let rows = batch.parse(&bytes).unwrap();
+        println!(
+            "CONTACT_CONTROL={}",
+            json!({
+                "rows":rows["rows"],"elapsedMs":timer.elapsed().as_millis(),
+                "tokens":ticket.tokens.load(Ordering::Relaxed)
+            })
+        );
     }
 
     #[test]

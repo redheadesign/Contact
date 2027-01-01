@@ -6,7 +6,7 @@ import { ArrowDownCircle, CheckCircle2 } from 'lucide-react'
 import { reason } from './api'
 import './updates.css'
 
-export type UpdatesInfo = { version: string; automatic: boolean }
+export type UpdatesInfo = { version: string; automatic: boolean; debug?: boolean; unattended?: boolean }
 
 export function useUpdates(info?: UpdatesInfo) {
   const [automatic, setAutomatic] = useState(!!info?.automatic)
@@ -18,7 +18,7 @@ export function useUpdates(info?: UpdatesInfo) {
   const last = useRef(0)
   const check = useCallback(
     async (manual = false) => {
-      if (!info || pending.current || (!manual && Date.now() - last.current < 30000)) return
+      if (!info || pending.current || (!manual && Date.now() - last.current < (info.debug ? 120000 : 30000))) return
       last.current = Date.now()
       pending.current = true
       setChecking(true)
@@ -41,7 +41,7 @@ export function useUpdates(info?: UpdatesInfo) {
       if (document.visibilityState === 'visible') refresh()
     }
     refresh()
-    const timer = setInterval(refresh, 60000)
+    const timer = setInterval(refresh, info?.debug ? 300000 : 60000)
     window.addEventListener('focus', refresh)
     document.addEventListener('visibilitychange', restored)
     return () => {
@@ -49,13 +49,15 @@ export function useUpdates(info?: UpdatesInfo) {
       window.removeEventListener('focus', refresh)
       document.removeEventListener('visibilitychange', restored)
     }
-  }, [automatic, check])
+  }, [automatic, check, info?.debug])
   async function toggle(enabled: boolean) {
     await invoke('update_automatic', { enabled })
     setAutomatic(enabled)
   }
   return {
     version: info?.version,
+    debug: !!info?.debug,
+    unattended: !!info?.unattended,
     automatic,
     toggle,
     next,
@@ -104,6 +106,7 @@ export function Updates({
                 ? 'Проверяем GitHub…'
                 : app.next
                   ? 'Сейчас установлена ' + app.version
+                  : app.debug ? 'Нерабочая сборка до беты'
                   : app.message || app.next === undefined
                     ? 'Канал стабильных выпусков'
                     : 'У вас последняя версия'}
@@ -119,7 +122,7 @@ export function Updates({
           void task(() => app.toggle(value))
         }}
       >
-        Проверять обновления автоматически
+        {app.debug && app.unattended ? 'Обновлять Debug в трее' : 'Проверять обновления автоматически'}
       </CheckField>
       {app.next && !app.message ? (
         <>

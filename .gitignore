@@ -33,3 +33,6 @@ src-tauri/icons/ios/
 *.dll
 *.dylib
 Contact-*.json
+debug-timings-v*.json
+debug-updates-v*
+*.contact-debug.json

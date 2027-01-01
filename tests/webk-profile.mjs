@@ -96,6 +96,14 @@ try {
   assert.deepEqual(await read(), {status:'ok',id:'42',bio:'',channelState:'unknown'})
   assert.deepEqual(await page.evaluate(() => window.opens), ['42'])
 
+  const qr = handle => '<div class="row row-with-icon"><div class="row-title">'+handle+'</div>'+
+    '<div class="row-subtitle">Имя пользователя</div><div class="row-right"><button>QR</button></div></div>'
+  await setup({user:info('@unrelated') + qr('public_person')})
+  assert.equal((await read()).username, '@public_person')
+  for(const rows of [qr('not?a=link'),qr('two_users')+qr('ambiguous'),'<div data-peer-id="71">'+qr('wrong_user')+'</div>']) {
+    await setup({user:info('@unrelated') + rows})
+    assert.equal((await read()).username, undefined)
+  }
   // The bio can arrive before Web K fills the linked-channel placeholder.
   await setup({user:info(card.bio)+'<div class="personal-channel"></div>'})
   await page.evaluate(personal => {
@@ -124,6 +132,13 @@ try {
   assert.deepEqual(await read('@wrong'), card)
   await setup({feedClass:'is-chat', messages:post(1,'Not a channel')})
   assert.deepEqual(await read(), {...card,channelState:'unknown'})
+  const ids = post(17, 'Post').replace('data-mid="17"', 'data-mid="4294967313"')
+  await setup({messages:ids})
+  assert.equal((await read()).channelPosts[0].serverId,17)
+  for(const mid of ['4294967296','4294967313.1','8589934593','6442450944','429496731x']) {
+    await setup({messages:ids.replace('4294967313',mid)})
+    assert.equal((await read()).channelPosts[0].serverId,undefined)
+  }
   await setup({atEnd:false, messages:post(1,'Old history')})
   assert.deepEqual(await read(), {...expected,channelPosts:[]})
   await setup({messages:post(2,'💬'.repeat(510),'42')})
@@ -145,6 +160,23 @@ try {
     }, action)
     assert.deepEqual(await read(), status==='unavailable' ? {status,issue:'changed'} : {status})
     assert.deepEqual(await page.evaluate(() => window.opens), ['42'])
+  }
+  for (const stuck of [false,true]) {
+    await setup()
+    await page.evaluate(stuck => {
+      const open = window.onhashchange
+      window.reopened = 0
+      window.onhashchange = () => {
+        open()
+        document.body.classList.add('is-right-column-shown')
+        document.getElementById('column-right').innerHTML = '<div class="shared-media-container active"><div class="profile-content"><div class="profile-name"><b class="peer-title" data-peer-id="43">Other</b></div></div></div>'
+        const info=document.querySelector('.chat-info')
+        const show=info.onclick
+        info.onclick=()=>{window.reopened++;if(!stuck)show()}
+      }
+    },stuck)
+    assert.deepEqual(await read(null),stuck?{status:'unavailable',issue:'panel'}:card)
+    assert.equal(await page.evaluate(()=>window.reopened),1)
   }
   await setup()
   await page.evaluate(()=>{window.onhashchange=null})

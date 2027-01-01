@@ -6,6 +6,7 @@ import { codexProgress, type Summary } from './summary'
 import { Button } from './Kit'
 import { profileProgress, type ProfileProgress, type ProfileRun } from './profileQueue'
 import { batchSize } from './batches'
+import { parallelThreshold } from './profileReaders'
 
 const number = (value: number) => value.toLocaleString('ru-RU')
 const phaseLabels = {
@@ -26,6 +27,7 @@ export function PreparingAnalysis() {
 
 const profilePhases = {
   connecting: 'Подключаем Telegram',
+  sources: 'Готовим чаты',
   login: 'Заверши вход в Telegram',
   reading: 'Проверяем профили и каналы',
   preparing: 'Профили проверены',
@@ -37,6 +39,9 @@ export function ProfileMeter({queue, live, running, problem, pause, summary, pro
   summary?: Summary; progress?: RunProgress; children?: ReactNode
 }) {
   const {done, total, loaded, unavailable, phase, etaMinutes} = live ?? profileProgress(queue)
+  const title = phase==='sources' && live?.group
+    ? 'Читаем участников чата ' + live.group[0] + ' из ' + live.group[1]
+    : profilePhases[phase]
   const eta = running && phase === 'reading' && etaMinutes
     ? [etaMinutes >= 60 && Math.floor(etaMinutes / 60) + ' ч', etaMinutes % 60 && etaMinutes % 60 + ' мин']
       .filter(Boolean).join(' ')
@@ -57,7 +62,7 @@ export function ProfileMeter({queue, live, running, problem, pause, summary, pro
     <div className="run-heading">
       <div className="run-status" role="status">
         {running ? <Spinner size="sm" aria-hidden /> : problem ? <CircleAlert /> : <CirclePause />}
-        <span>{running ? profilePhases[phase] : 'Обновление на паузе'}</span>
+        <span>{running ? title : 'Обновление на паузе'}</span>
       </div>
       {running && phase !== 'pausing' && <Button className="run-pause" variant="secondary" size="sm" onPress={pause}>
         <Pause size={15}/> Пауза
@@ -75,7 +80,7 @@ export function ProfileMeter({queue, live, running, problem, pause, summary, pro
     </ProgressBar>
     <div className="run-caption">
       <span>Получено {number(loaded)}</span>
-      {running && phase==='reading' && total>=60 && !!live?.perMinute && <span>{number(live.perMinute)} проф./мин</span>}
+      {running && phase==='reading' && total>=parallelThreshold && !!live?.perMinute && <span>{number(live.perMinute)} проф./мин</span>}
       {!!deferred && <span>На повтор {number(deferred)}</span>}
       {!!unavailable && <span>Недоступно {number(unavailable)}</span>}
     </div>

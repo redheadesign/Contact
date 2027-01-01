@@ -1,9 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assistant;
+#[cfg(contact_debug)]
+mod debug;
+mod links;
 mod mcp;
 mod telegram;
 mod tg_app;
+#[cfg(contact_debug)]
+mod timings;
 mod tray;
 #[cfg(any(target_os = "macos", test))]
 mod update_macos;
@@ -118,6 +123,8 @@ fn unlock_vault(
 
 #[tauri::command]
 async fn store_open(session: State<'_, Session>, password: String) -> Reply<Value> {
+    #[cfg(contact_debug)]
+    let _timer = crate::timings::watch(crate::timings::Stage::OpenVault);
     let password = Zeroizing::new(password);
     let mut unlocked = session.open.lock().map_err(|_| LOCKED)?;
     let Some(mut doc) = unlock_vault(vault::load()?, &password, vault::save)? else {
@@ -149,6 +156,8 @@ async fn store_save(
     data: Value,
     backup: bool,
 ) -> Reply<()> {
+    #[cfg(contact_debug)]
+    let _timer = crate::timings::watch(crate::timings::Stage::SaveVault);
     let _guard = session.guard()?;
     let mut data = data;
     tg_app::strip_legacy(&mut data);
@@ -286,65 +295,6 @@ async fn choose_folder(session: State<'_, Session>) -> Reply<Option<PathBuf>> {
         .await
         .map(|p| p.path().to_owned()))
 }
-// The webview never supplies a URL or command to the OS. The only variable
-// components of a message link are the two bounded MTProto identifiers.
-fn message_url(value: &str) -> Option<String> {
-    let (channel, post) = value.split_once(':')?;
-    let valid = |s: &str, max: u64| {
-        s.len() <= 16
-            && !s.starts_with('0')
-            && s.bytes().all(|c| c.is_ascii_digit())
-            && s.parse::<u64>().is_ok_and(|n| n > 0 && n <= max)
-    };
-    if !valid(channel, (1 << 52) - 1) || !valid(post, i32::MAX as u64) {
-        return None;
-    }
-    Some(format!("tg://privatepost?channel={channel}&post={post}"))
-}
-
-#[test]
-fn desktop_links_accept_only_positive_numeric_identifiers() {
-    assert_eq!(
-        message_url("1234567890:42").as_deref(),
-        Some("tg://privatepost?channel=1234567890&post=42")
-    );
-    for bad in [
-        "0:2",
-        "-1001:2",
-        "1:0",
-        "1:+4",
-        "1:1:2",
-        "1:2&x=3",
-        "1:2147483648",
-        "file:///x",
-    ] {
-        assert_eq!(message_url(bad), None);
-    }
-}
-
-#[tauri::command]
-async fn link(target: String) -> Reply<()> {
-    let url = if let Some(value) = target.strip_prefix("post:") {
-        message_url(value).ok_or("Недопустимая ссылка на сообщение.")?
-    } else if target == "api" {
-        "https://my.telegram.org/apps".to_owned()
-    } else if target == "telegram-web" {
-        web_login::ADDRESS.to_owned()
-    } else if target == "terms" {
-        "https://telegram.org/tos/content-licensing".to_owned()
-    } else if target.starts_with('@')
-        && (4..=33).contains(&target.len())
-        && target[1..]
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
-    {
-        format!("https://t.me/{}", &target[1..])
-    } else {
-        return Err("Нет публичной ссылки".into());
-    };
-    tauri_plugin_opener::open_url(url, None::<String>)
-        .map_err(|_| "Не удалось открыть ссылку.".into())
-}
 #[tauri::command]
 async fn queue_poll(session: State<'_, Session>) -> Reply<Option<Value>> {
     let _guard = session.guard()?;
@@ -427,7 +377,7 @@ fn active_contacts(data: &Value) -> Reply<impl Iterator<Item = &Value>> {
             Some(id) => format!("tg:{id}"),
             None => row["id"].as_str().unwrap_or_default().to_owned(),
         };
-        data["reviews"][&key]["archived"].is_null()
+        data["reviews"][&key]["archived"].is_null() && data["deleted"].get(&key).is_none()
     }))
 }
 
@@ -465,12 +415,18 @@ fn project(data: &Value, ids: &[String]) -> Reply<Value> {
     }
     Ok(json!({"version":1,"contacts":records}))
 }
+
+fn export_bytes(rows: &Value) -> Reply<Vec<u8>> {
+    serde_json::to_vec_pretty(rows).map_err(|_| "Не удалось сформировать JSON.".into())
+}
 #[tauri::command]
 async fn export_json(
     session: State<'_, Session>,
     ids: Vec<String>,
     request: Option<String>,
 ) -> Reply<String> {
+    #[cfg(contact_debug)]
+    let _timer = crate::timings::watch(crate::timings::Stage::Export);
     let _guard = session.guard()?;
     let result = (|| {
         let doc = vault::load()?;
@@ -492,8 +448,7 @@ async fn export_json(
             rand::random::<u32>()
         );
         let rows = project(data, &ids)?;
-        let bytes =
-            serde_json::to_vec_pretty(&rows).map_err(|_| "Не удалось сформировать JSON.")?;
+        let bytes = export_bytes(&rows)?;
         if request
             .as_ref()
             .is_some_and(|id| !mcp::active(&session.dir, id))
@@ -521,17 +476,24 @@ fn main() {
         mcp::run(dir);
         return;
     }
+    let context = tauri::generate_context!();
+    if std::env::args_os().nth(1).is_some_and(|v| v == "--debug") {
+        #[cfg(contact_debug)]
+        debug::run(context, dir, std::env::args().skip(2).collect());
+        return;
+    }
     let commands: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
         updates::update_automatic,
         updates::update_check,
         updates::update_install,
+        updates::update_idle,
         store_open,
         store_save,
         store_password,
         store_lock,
         transfer,
         choose_folder,
-        link,
+        links::link,
         queue_poll,
         queue_cancel,
         approve_analysis,
@@ -547,6 +509,7 @@ fn main() {
         web_login::telegram_web_background,
         web_login::telegram_web_hide,
         web_members::telegram_web_status,
+        web_members::telegram_web_prepare,
         web_members::telegram_web_pool,
         web_members::telegram_web_profile,
         web_login::telegram_web_person,
@@ -562,10 +525,20 @@ fn main() {
         }))
         .setup(move |app| {
             updates::cleanup();
+            #[cfg(contact_debug)]
+            if let Some(window) = app.get_webview_window("main") {
+                window.set_title(concat!(
+                    "Contact ",
+                    env!("CARGO_PKG_VERSION"),
+                    " — Нерабочая сборка"
+                ))?;
+            }
             app.manage(updates::Updater::default());
             app.manage(assistant::Assistant::default());
             app.manage(web_members::WebAccess::default());
             vault::init(dir.clone()).map_err(std::io::Error::other)?;
+            #[cfg(contact_debug)]
+            timings::begin_session(&dir);
             app.manage(Session {
                 dir,
                 open: Mutex::new(false),
@@ -583,7 +556,7 @@ fn main() {
             }
             commands(invoke)
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("Contact could not start")
         .run(tray::handle);
 }
@@ -751,10 +724,11 @@ mod tests {
     fn archived_contacts_stay_private_and_export_follows_directory_order() {
         let data = json!({"contacts":[
             {"id":"a","tgId":"1","exportable":true},{"id":"b","exportable":true},
-            {"id":"c","exportable":true},{"id":"d","exportable":true}
-        ],"reviews":{"tg:1":{"archived":"personal"},"b":{"archived":"empty"},"c":{"keep":true}}});
+            {"id":"c","exportable":true},{"id":"d","exportable":true},
+            {"id":"e","tgId":"3","exportable":true},{"id":"f","exportable":true}
+        ],"deleted":{"tg:3":"removed","f":"removed"},"reviews":{"tg:1":{"archived":"personal"},"b":{"archived":"empty"},"c":{"keep":true}}});
         assert_eq!(active_contacts(&data).unwrap().count(), 2);
-        for id in ["a", "b"] {
+        for id in ["a", "b", "e", "f"] {
             assert!(project(&data, &[id.into()]).is_err());
         }
         let result = project(&data, &["d".into(), "c".into()]).unwrap();

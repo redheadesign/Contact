@@ -6,6 +6,7 @@ import { LockKeyhole } from 'lucide-react'
 import '@fontsource-variable/inter/wght.css'
 import './style.css'
 import { Desk } from './Desk'
+import { diagnose } from './diagnostics'
 import './workspace.css'
 import './motion.css'
 import type { Data } from './model'
@@ -91,4 +92,9 @@ const syncTheme = () => {
 }
 syncTheme()
 darkMode.addEventListener('change', syncTheme)
-createRoot(document.getElementById('root')!).render(<App />)
+declare const __CONTACT_DIAGNOSTICS__: boolean
+if (__CONTACT_DIAGNOSTICS__ && isTauri() && location.hash === '#diagnostic') {
+  void diagnose()
+} else {
+  createRoot(document.getElementById('root')!).render(<App />)
+}

@@ -3,9 +3,13 @@ name: Release Contact
 on:
   push:
     tags: ['v*.*.*']
-  # Manual runs on main or a stable release tag produce unsigned candidates only.
+  # The diagnostic channel is built for Windows only and always signed offline.
   workflow_dispatch:
     inputs:
+      debug:
+        description: Windows Debug only
+        type: boolean
+        default: true
       ui_sha256:
         description: Optional full SHA-256 of contact-ui.zip on the matching draft release
         type: string
@@ -43,7 +47,7 @@ jobs:
           repo='repos/redheadesign/Contact'
           version=$(gh api --hostname github.com -H 'Accept: application/vnd.github.raw+json' \
             "$repo/contents/package.json?ref=$GITHUB_SHA" | jq -er '.version | strings')
-          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-debug\.[1-9][0-9]{0,8})?$ ]]
           tag="v$version"
           [[ "$GITHUB_REF" == "refs/heads/main" || "$GITHUB_REF" == "refs/tags/$tag" ]]
           asset=$(gh api --hostname github.com --paginate --slurp "$repo/releases?per_page=100" |
@@ -74,13 +78,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: windows-2025
-            target: windows-x86_64
-          - runner: macos-26
-            target: macos-aarch64
-          - runner: macos-15-intel
-            target: macos-x86_64
+        include: >-
+          ${{ fromJSON((inputs.debug || contains(github.ref_name, '-debug.'))
+            && '[{"runner":"windows-2025","target":"windows-x86_64"}]'
+            || '[{"runner":"windows-2025","target":"windows-x86_64"},{"runner":"macos-26","target":"macos-aarch64"},{"runner":"macos-15-intel","target":"macos-x86_64"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     defaults:
@@ -141,16 +142,16 @@ jobs:
         run: node scripts/release-ui.mjs verify
       - run: node scripts/release.mjs pack
       - name: Sign versioned manifest
-        if: github.event_name == 'push' && vars.CONTACT_AUTO_SIGN == 'true'
+        if: github.event_name == 'push' && !contains(github.ref_name, '-debug.') && vars.CONTACT_AUTO_SIGN == 'true'
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: node scripts/release.mjs sign
       - name: Verify signature, version and ZIP with the app's public key
-        if: runner.os != 'Windows' && github.event_name == 'push' && vars.CONTACT_AUTO_SIGN == 'true'
+        if: runner.os != 'Windows' && github.event_name == 'push' && !contains(github.ref_name, '-debug.') && vars.CONTACT_AUTO_SIGN == 'true'
         run: node scripts/release.mjs verify
       - name: Verify the signed Windows ZIP and package the same files in NSIS
-        if: runner.os == 'Windows' && github.event_name == 'push' && vars.CONTACT_AUTO_SIGN == 'true'
+        if: runner.os == 'Windows' && github.event_name == 'push' && !contains(github.ref_name, '-debug.') && vars.CONTACT_AUTO_SIGN == 'true'
         run: npm run installer:windows
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -166,7 +167,7 @@ jobs:
     needs: build
     if: >-
       github.repository == 'redheadesign/Contact' && !cancelled() && needs.build.result == 'success' &&
-      github.event_name == 'push' && vars.CONTACT_AUTO_SIGN == 'true'
+      github.event_name == 'push' && !contains(github.ref_name, '-debug.') && vars.CONTACT_AUTO_SIGN == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

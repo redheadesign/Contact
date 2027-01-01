@@ -1,6 +1,6 @@
 {
   "name": "contact-desktop",
-  "version": "0.16.1",
+  "version": "0.17.0-debug.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,6 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
     "test": "vitest run",
+    "debug": "node scripts/debug.mjs",
+    "quality": "node tests/provider-quality.mjs",
     "harness": "node scripts/harness.mjs",
     "kit:check": "node scripts/kit.mjs",
     "desktop": "tauri dev",

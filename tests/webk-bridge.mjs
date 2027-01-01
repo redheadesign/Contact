@@ -29,8 +29,8 @@ try {
   })
   await page.goto('https://web.telegram.org/k/')
   const check = () => page.evaluate(status).then(r => r.status)
-  const call = (action, key, group = null, doc = 'page1', peer = null) => {
-    const params = JSON.stringify([action, key, doc, group, peer])
+  const call = (action, key, group = null, doc = 'page1', peer = null, idsOnly = false) => {
+    const params = JSON.stringify([action, key, doc, group, peer, idsOnly])
     const readers = action === 'start' ? groups + '\n' + (peer ? profile : group ? roster : '') : ''
     return page.evaluate('(()=>{\n' + readers + '\n' + control + '\nreturn webkJob(...' + params + ');\n})()')
   }
@@ -46,6 +46,18 @@ try {
   await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<div class="auth-pages"><canvas></canvas></div>'))
   assert.equal(await check(), 'login')
   assert.equal((await run('login')).status, 'login')
+  for (const [markup, expected] of [
+    ['<div class="toasts-container"><div class="toast is-visible">FLOOD_WAIT_30</div></div>', 'limited'],
+    ['<div class="popup-container">Action</div>', 'dialog'],
+  ]) {
+    await page.evaluate(html => {
+      document.body.className = ''
+      document.body.insertAdjacentHTML('beforeend',html)
+    },markup)
+    await call('start',expected,null,'source',null,true)
+    assert.deepEqual(await call('poll',expected),{status:expected})
+    await page.evaluate(()=>document.body.lastElementChild.remove())
+  }
   await page.evaluate(() => {
     document.querySelector('.auth-pages').remove()
     document.body.className = ''

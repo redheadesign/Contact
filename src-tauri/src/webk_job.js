@@ -1,7 +1,7 @@
 // Synchronous WebView evaluation cannot await a Promise on all platforms.
 // The native caller polls this single short-lived job. Nothing is posted to
 // a URL, a web storage area, the clipboard or a Tauri event/IPC channel.
-function webkJob(action, key, page, id, profile) {
+function webkJob(action, key, page, id, profile, idsOnly = false) {
   const slot = Symbol.for('contact.webk.job')
   const marker = Symbol.for('contact.webk.list')
   const here = () => location.origin === 'https://web.telegram.org' && /^\/k\/?$/.test(location.pathname)
@@ -52,38 +52,45 @@ function webkJob(action, key, page, id, profile) {
   }
   if (window[slot]) clearTimeout(window[slot].timer)
   window[slot] = job
-  const stop = () => window[slot] !== job || !here()
+  const detached = () => window[slot] !== job || !here()
+  let blocked
+  const stop = () => detached() || (idsOnly && !!(blocked ??= webkBlocker()))
   async function run() {
-    if (profile) {
-      const wait = () => new Promise(resolve => {
+    if (stop()) return { status: blocked || 'cancelled' }
+      const wait = (ms = 120) => new Promise(resolve => {
         const wake = () => {
           if (job.wake !== wake) return
           delete job.wake
           clearTimeout(timer)
           resolve()
         }
-        const timer = setTimeout(wake, 120)
+        const timer = setTimeout(wake, ms)
         job.wake = wake
       })
-      const result = await webkProfile(profile.id, profile.channel, stop, wait, profile.retry)
+    if (profile) {
+      const metrics = profile.measure ? {} : undefined
+      const result = await webkProfile(profile.id, profile.channel, stop, wait, profile.retry, metrics)
+      if (metrics) result.metrics = metrics
       const hash = location.hash
       job.currentProfile = () => !webkGroupsLocked() && location.hash === hash
       return result
     }
     if (!id) {
-      const result = await webkGroups(stop)
+      const result = await webkGroups(stop, idsOnly, wait)
       if (!stop() && ['ok', 'partial'].includes(result.status)) window[marker] = page
       return result
     }
-    const status = await webkOpenGroup(id, stop)
+    const status = await webkOpenGroup(id, stop, wait)
     if (stop()) return { status: 'cancelled' }
     if (status !== 'ok') return { status, members: [] }
-    return webkRoster(id, stop)
+    return webkRoster(id, stop, idsOnly, wait)
   }
-  run().then(
-    result => { if (!stop()) job.result = result },
-    () => { if (!stop()) job.result = { status: 'unsupported' } },
-  )
+  const finish = result => {
+    if (detached()) return
+    if (idsOnly) blocked ??= webkBlocker()
+    job.result = blocked ? { status: blocked } : result
+  }
+  run().then(finish, () => finish({ status: 'unsupported' }))
   // Expire the in-page result even if the native caller has disappeared.
   const expire = () => {
     if (window[slot]?.key === key) delete window[slot]

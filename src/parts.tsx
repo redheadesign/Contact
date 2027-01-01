@@ -378,7 +378,7 @@ function ChannelCard({ c, demo, fail }: { c: Contact; demo: boolean; fail: (mess
   async function open(target: string) {
     fail('')
     try {
-      if (!target && peer) await invoke('telegram_web_group', {id:peer})
+      if (!target && peer) await invoke('telegram_web_group', {id:peer, broadcast:true})
       else await invoke('link', { target })
     } catch {
       fail(target && target === postTarget ? 'Не удалось открыть публикацию в Telegram.' : 'Не удалось открыть канал в Telegram.')
@@ -689,7 +689,7 @@ export function ProfilePane({
               onPress={async () => {
                 setWebError('')
                 try {
-                  if (link.peer) await invoke('telegram_web_group', {id:link.peer})
+                  if (link.peer) await invoke('telegram_web_group', {id:link.peer, broadcast:true})
                   else await invoke('link', {target:link.target})
                 } catch { setWebError('Не удалось открыть источник в Telegram.') }
               }}>

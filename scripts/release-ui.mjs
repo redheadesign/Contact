@@ -157,7 +157,7 @@ else:
 `
 
 function zip(mode, input, version) {
-  assert.match(version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/)
+  assert.match(version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-debug\.[1-9]\d{0,8})?$/)
   try {
     return execFileSync(
       process.platform === 'win32' ? 'python' : 'python3',

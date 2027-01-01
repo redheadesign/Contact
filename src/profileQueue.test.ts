@@ -29,6 +29,44 @@ function fixture(data:Data) {
 }
 
 describe('Telegram profiles to Codex',()=>{
+  it('retries confirmed old matches early without disturbing locked batches',async()=>{
+    const state=fixture(fresh(9))
+    const run=state.read().profileRun!
+    run.items[7].retry=true
+    run.items[8].retry=true
+    await collectProfiles({...state,prepare:async()=>({restored:[8,8,2,70]})})
+    expect(state.request.mock.calls.map(([,item])=>item.tgId)).toEqual(['9','1','2','3','4','5','6','7','8'])
+    expect(state.read().profileRun?.items.map(i=>i.tgId)).toEqual(['1','2','3','4','5','6','7','8','9'])
+  })
+  it('restores source context once before reading, saves public links and respects manual corrections',async()=>{
+    const initial=fresh(8)
+    Object.assign(initial.contacts[0],{telegram:'@hand_edited',manual:['telegram']})
+    const state=fixture(initial)
+    const prepare=vi.fn(async(id:string,progress:(value:[number,number])=>void)=>{
+      expect(id).toBe(state.read().profileRun?.id)
+      expect(state.request).not.toHaveBeenCalled()
+      progress([1,2])
+    })
+    await collectProfiles({...state,prepare,request:async(id,item)=>{
+      const result=await state.request(id,item)
+      return result.status==='ok' ? {...result,username:item.tgId==='3'?'tg://bad':'@profile_'+item.tgId} : result
+    }})
+    expect(prepare).toHaveBeenCalledTimes(1)
+    expect(state.progress).toHaveBeenCalledWith(expect.objectContaining({phase:'sources',group:[1,2]}))
+    expect(state.read().contacts.slice(0,3).map(c=>c.telegram)).toEqual(['@hand_edited','@profile_2',''])
+    expect(state.read().profileRun?.items.every(i=>i.state==='ready')).toBe(true)
+  })
+
+  it('can pause or lose the network during preparation without completing a single row',async()=>{
+    const state=fixture(fresh(10))
+    const cancel=new AbortController()
+    await collectProfiles({...state,signal:cancel.signal,prepare:async()=>cancel.abort()})
+    expect(state.request).not.toHaveBeenCalled()
+    await expect(collectProfiles({...state,prepare:async()=>{throw Error('offline')}})).rejects.toThrow('offline')
+    expect(state.read().profileRun?.items.every(i=>i.state==='queued')).toBe(true)
+    expect(state.saves()).toBe(0)
+  })
+
   it('checks the full active set even with old reviews, then packs results automatically', async()=>{
     const initial = fresh(3157)
     initial.reviews={'tg:1':{analyzedAt:'before',codexRevision:'old'}}

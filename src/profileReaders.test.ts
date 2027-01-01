@@ -40,6 +40,18 @@ function rig(n:number,cap=16,delay:(item:ProfileItem)=>number=()=>0) {
 
 afterEach(()=>vi.useRealTimers())
 describe('bounded parallel Web K reads',()=>{
+  it.each([[8,1],[23,1],[24,2],[48,4]])('uses at most %i jobs to select a small pool',async(n,limit)=>{
+    vi.useFakeTimers()
+    const {options,seen,peak,sizes}=rig(n)
+    const run=collectProfiles(options)
+    await vi.runAllTimersAsync()
+    await run
+    expect(peak()).toBe(limit)
+    expect(seen).toHaveLength(n)
+    expect(new Set(seen).size).toBe(n)
+    if(limit===1)expect(sizes).toEqual([])
+    else expect(sizes.at(-1)).toBe(0)
+  })
   it('uses the smallest close-to-peak width, discounts fast misses and ignores saturated trials',()=>{
     const sample=(workers:number,ms:number,received=20)=>({workers,ms,received,attempts:20})
     const trials=[sample(1,20000),sample(2,10000),sample(4,5100),sample(6,4900),sample(8,1650,12)]

@@ -1,6 +1,7 @@
 //! User-initiated readers for the bundled WebK window. Only the local
 //! main window can start a job. The remote page never gets a command bridge.
 mod pool;
+pub mod prepare;
 mod profiles;
 use crate::{web_login::LABEL, Reply, Session};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -135,6 +136,7 @@ struct Group {
 #[derive(Deserialize)]
 struct Member {
     id: String,
+    #[serde(default)]
     name: String,
     #[serde(default)]
     username: String,
@@ -229,6 +231,15 @@ fn checked(data: ResultPage, roster: bool) -> Reply<(Value, Option<HashSet<Strin
             return Ok((json!({"state":data.status,"groups":[]}), None))
         }
         "cancelled" => return Err(CANCELLED.into()),
+        "limited" => return Err("Telegram ограничил запросы. Продолжите позже.".into()),
+        "offline" => {
+            return Err("Нет подключения к Telegram. Проверьте сеть и нажмите «Продолжить».".into())
+        }
+        "dialog" => {
+            return Err(
+                "Telegram ждёт действия. Закройте диалог в Telegram Web и продолжите.".into(),
+            )
+        }
         "stale" | "login" | "unavailable" => return Err(REOPEN.into()),
         _ => return Err(RETRY.into()),
     };
@@ -367,8 +378,19 @@ fn append_batch(pending: &mut Vec<Member>, page: &mut ResultPage) -> Reply<()> {
 }
 
 fn script(action: &str, key: u128, page: u128, group: Option<&str>) -> String {
+    job_script(action, key, page, group, false)
+}
+
+fn job_script(action: &str, key: u128, page: u128, group: Option<&str>, ids_only: bool) -> String {
     // No interpolation of titles, member names or data from the clipboard.
-    let params = json!([action, key.to_string(), page.to_string(), group]);
+    let params = json!([
+        action,
+        key.to_string(),
+        page.to_string(),
+        group,
+        null,
+        ids_only
+    ]);
     let readers = if action == "start" { GROUPS } else { "" };
     let members = if action == "start" && group.is_some() {
         ROSTER
@@ -378,7 +400,7 @@ fn script(action: &str, key: u128, page: u128, group: Option<&str>) -> String {
     format!("(()=>{{\n{readers}\n{members}\n{JOB}\nreturn webkJob(...{params});\n}})()")
 }
 
-fn run(app: &AppHandle, group: Option<&str>) -> Reply<Value> {
+fn run(app: &AppHandle, group: Option<&str>, ids_only: bool) -> Reply<Value> {
     let window = app.get_webview_window(LABEL).ok_or(REOPEN)?;
     let main = app.get_webview_window("main").ok_or(REOPEN)?;
     let access = app.state::<WebAccess>();
@@ -407,7 +429,7 @@ fn run(app: &AppHandle, group: Option<&str>) -> Reply<Value> {
                 }
             }
             let code = if first {
-                script("start", key, page, group)
+                job_script("start", key, page, group, ids_only)
             } else {
                 poll.clone()
             };
@@ -420,9 +442,24 @@ fn run(app: &AppHandle, group: Option<&str>) -> Reply<Value> {
                 }
             }
             if response.status != "waiting" {
+                if ids_only
+                    && group.is_some()
+                    && matches!(response.status.as_str(), "ok" | "partial")
+                {
+                    let ids: HashSet<_> = response
+                        .members
+                        .into_iter()
+                        .filter(|m| numeric_id(&m.id))
+                        .map(|m| m.id)
+                        .collect();
+                    return Ok((
+                        json!({"ids":ids,"limited":response.status=="partial"}),
+                        None,
+                    ));
+                }
                 return checked(response, group.is_some());
             }
-            std::thread::sleep(Duration::from_millis(180));
+            std::thread::sleep(Duration::from_millis(if ids_only { 105 } else { 180 }));
         }
     })();
     let _ = window.eval(script("clear", key, page, group));
@@ -442,15 +479,26 @@ fn run(app: &AppHandle, group: Option<&str>) -> Reply<Value> {
     Ok(answer)
 }
 
+#[tauri::command]
+pub async fn telegram_web_prepare(
+    app: AppHandle,
+    run_id: String,
+    progress: tauri::ipc::Channel<[usize; 2]>,
+) -> Reply<prepare::Summary> {
+    prepare::prepare(app, run_id, None, Some(progress)).await
+}
+
 async fn read(app: AppHandle, group: Option<String>) -> Reply<Value> {
     drop(app.state::<Session>().guard()?);
-    tauri::async_runtime::spawn_blocking(move || run(&app, group.as_deref()))
+    tauri::async_runtime::spawn_blocking(move || run(&app, group.as_deref(), false))
         .await
         .map_err(|_| RETRY)?
 }
 
 #[tauri::command]
 pub async fn telegram_web_status(app: AppHandle) -> Reply<String> {
+    #[cfg(contact_debug)]
+    let _timer = crate::timings::watch(crate::timings::Stage::Connection);
     drop(app.state::<Session>().guard()?);
     tauri::async_runtime::spawn_blocking(move || {
         let window = app.get_webview_window(LABEL).ok_or(REOPEN)?;
@@ -475,6 +523,8 @@ pub async fn telegram_web_status(app: AppHandle) -> Reply<String> {
 
 #[tauri::command]
 pub async fn telegram_web_pool(app: AppHandle, run_id: String, workers: usize) -> Reply<usize> {
+    #[cfg(contact_debug)]
+    let _timer = crate::timings::watch(crate::timings::Stage::Readers);
     let generation = app
         .state::<WebAccess>()
         .0
@@ -517,11 +567,15 @@ pub async fn telegram_web_profile(
 
 #[tauri::command]
 pub async fn telegram_web_groups(app: AppHandle) -> Reply<Value> {
+    #[cfg(contact_debug)]
+    let _timer = crate::timings::watch(crate::timings::Stage::Groups);
     read(app, None).await
 }
 
 #[tauri::command]
 pub async fn telegram_web_members(app: AppHandle, group_id: String) -> Reply<Value> {
+    #[cfg(contact_debug)]
+    let _timer = crate::timings::watch(crate::timings::Stage::Members);
     read(app, Some(group_id)).await
 }
 
@@ -530,6 +584,9 @@ pub fn telegram_web_cancel(access: State<'_, WebAccess>) -> Reply<()> {
     let mut access = access.0.lock().map_err(|_| RETRY)?;
     access.active = None;
     access.invalidate_readers();
+    drop(access);
+    #[cfg(contact_debug)]
+    crate::timings::flush(true);
     Ok(())
 }
 

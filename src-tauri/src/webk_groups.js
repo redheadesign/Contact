@@ -17,6 +17,20 @@ function webkGroupVisible(element) {
     rect.left < innerWidth && rect.right > 0 && getComputedStyle(element).visibility === 'visible'
 }
 
+// Shared by the profile reader and the short-lived source preparation.
+// Never close a Telegram dialog or continue after a rate limit.
+function webkBlocker(metrics) {
+  if (webkGroupsLocked()) return 'login'
+  const alert = document.querySelector('.toasts-container .toast.is-visible, .popup-container .popup-description')
+  if (webkGroupVisible(alert)) {
+    if (metrics) metrics.toast = true
+    if (/flood[_\s-]*wait|too (?:many|often)|try again (?:later|in)|слишком (?:много|часто)|повторите (?:попытку )?(?:позже|через)/i.test(alert.innerText))
+      return 'limited'
+  }
+  if (navigator.onLine === false && location.origin === 'https://web.telegram.org') return 'offline'
+  if (webkGroupVisible(document.querySelector('.popup-container'))) return 'dialog'
+}
+
 function webkGroupFolder() {
   const left = document.getElementById('column-left')
   if (!left) return
@@ -64,13 +78,13 @@ function webkGroupPhoto(row, id) {
   }
 }
 
-async function webkGroups(cancelled) {
+async function webkGroups(cancelled, skipPhotos = false, wait) {
   const found = new Map()
-  let photoBudget = 768 * 1024
+  let photoBudget = skipPhotos ? 0 : 768 * 1024
   const missing = new Set()
   const end = Date.now() + 30000
   const finish = status => ({ status, groups: ['ok', 'partial'].includes(status) ? [...found.values()] : [] })
-  const pause = () => new Promise(resolve => setTimeout(resolve, 110))
+  const pause = () => wait ? wait(110) : new Promise(resolve => setTimeout(resolve, 110))
   let folder
   for (let tries = 0; tries < 25; ++tries) {
     if (cancelled()) return finish('cancelled')
@@ -167,7 +181,7 @@ async function webkGroups(cancelled) {
   }
 }
 
-async function webkOpenGroup(id, cancelled) {
+async function webkOpenGroup(id, cancelled, wait = ms => new Promise(resolve => setTimeout(resolve, ms))) {
   if (cancelled()) return 'cancelled'
   if (!webkGroupId(id) || webkGroupsLocked() || !document.getElementById('column-center')) return 'unavailable'
   const end = Date.now() + 12000
@@ -222,7 +236,7 @@ async function webkOpenGroup(id, cancelled) {
         all.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }))
       }
     }
-    await new Promise(resolve => setTimeout(resolve, 100))
+    await wait(100)
   }
   return cancelled() ? 'cancelled' : 'unavailable'
 }

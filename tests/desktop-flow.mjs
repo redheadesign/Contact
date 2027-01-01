@@ -63,6 +63,8 @@ function installBridge(releaseVersion) {
     updateChecks: 0,
     auto: true,
     installs: [],
+    idleChecks: 0,
+    inTray: false,
   })
   function invalid(event) {
     state.failures.push(event)
@@ -179,6 +181,8 @@ function installBridge(releaseVersion) {
             updates: {
               version: location.hash === '#manual' ? releaseVersion : '0.4.0',
               automatic: location.hash === '#manual' ? false : state.auto,
+              debug: location.hash.startsWith('#debug'),
+              unattended: location.hash === '#debug-on',
             },
           }
         case 'update_check':
@@ -186,7 +190,15 @@ function installBridge(releaseVersion) {
         case 'update_automatic':
           state.auto = args.enabled
           return
+        case 'update_idle':
+          state.idleChecks++
+          return state.inTray
         case 'update_install':
+          if (args.background) {
+            if (!state.inTray || location.hash !== '#debug-on') return invalid('unattended install')
+            state.installs.push('background:' + args.version)
+            return
+          }
           state.installs.push(args.version)
           throw new Error('Проверка подписи не пройдена')
         case 'telegram_configure':
@@ -969,6 +981,28 @@ try {
     await exerciseProfiles(page,snapshot)
     await page.goto(origin + '/?motion#manual')
     await exerciseMotion(page,snapshot)
+    await page.clock.install()
+    for (const mode of ['debug-off','debug-on']) {
+      // Reload the app for each flag. Changing only the fragment would
+      // reuse the first test's already unlocked store.
+      await page.goto(origin+'/?beta='+mode+'#'+mode)
+      await page.getByLabel('Пароль',{exact:true}).fill('fixture-vault')
+      await page.getByRole('button',{name:'Открыть',exact:true}).click()
+      await page.getByRole('button',{name:'Доступно обновление'}).waitFor()
+      await page.clock.fastForward(16000)
+      assert.deepEqual(await page.evaluate(()=>window.fixture.installs),[])
+      await page.evaluate(()=>{window.fixture.inTray=true})
+      await page.clock.fastForward(16000)
+      if(mode==='debug-on') {
+        await page.waitForFunction(()=>window.fixture.installs.length===1)
+        await page.clock.fastForward(45000)
+        assert.deepEqual(await page.evaluate(()=>window.fixture.installs),['background:'+version])
+      } else {
+        assert.equal(await page.evaluate(()=>window.fixture.idleChecks),0)
+        assert.deepEqual(await page.evaluate(()=>window.fixture.installs),[])
+      }
+    }
+    console.log('OK: фоновая установка Debug только с разрешением, в трее и без повторного запуска')
     assert.deepEqual(errors, [])
   } catch (error) {
     if (process.env.CONTACT_TEST_SCREENS)

@@ -19,7 +19,7 @@ const cargoFlags = ['--manifest-path', cargoFile, '--release', '--locked']
 
 export function checkVersion(tag) {
   const { version } = readJson('package.json')
-  assert.match(version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/)
+  assert.match(version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-debug\.[1-9]\d{0,8})?$/)
   const cargo = readFileSync(cargoFile, 'utf8').split('[package]')[1]?.split(/\r?\n\[/)[0]
   assert.equal(cargo?.match(/^version\s*=\s*"([^"]+)"/m)?.[1], version, 'Cargo version mismatch')
   assert.equal(readJson('src-tauri/tauri.conf.json').version, version, 'Tauri version mismatch')
@@ -114,7 +114,7 @@ function verify(json) {
 // gh run download --pattern 'contact-*' creates one directory per platform.
 // Validate the full set before using a local key, even if a stale build exists.
 export function candidates(version) {
-  const platforms = Object.values(targets)
+  const platforms = version.includes('-debug.') ? [targets['win32-x64']] : Object.values(targets)
   const nested = platforms.some((target) => existsSync(join(output, 'contact-' + target)))
   return platforms.map((target) => {
     const root = nested ? join(output, 'contact-' + target) : output
@@ -144,7 +144,7 @@ function signAll(version) {
     sign(dest + '.json')
     verify(dest + '.json')
   }
-  console.log('Verified all three updates in ' + output)
+  console.log('Verified ' + files.length + ' update(s) in ' + output)
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
@@ -157,6 +157,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   } else if (action !== 'check') {
     const target = targets[process.platform + '-' + process.arch]
     assert.ok(target, 'Unsupported release platform')
+    if (version.includes('-debug.')) assert.equal(target, 'windows-x86_64', 'Windows Debug only')
     const stem = join(output, 'Contact-' + target)
     const zip = stem + '.zip'
     const json = stem + '.json'

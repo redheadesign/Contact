@@ -1,7 +1,7 @@
 import { Button } from '@heroui/react'
 import { CheckField } from './Kit'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { invoke, isTauri } from '@tauri-apps/api/core'
+import { Channel, invoke, isTauri } from '@tauri-apps/api/core'
 import {
   ArrowDownCircle,
   Send,
@@ -232,6 +232,33 @@ export function Desk(props: {
       wait(false)
     }
   }
+  // A Debug build can install unattended only on a machine that has
+  // explicitly opted in. Never interrupt an editor, MCP request or job.
+  const triedUpdate = useRef({version:'',retryAt:0})
+  useEffect(() => {
+    const version = updates.next
+    if (!native || demo || !version || !updates.debug || !updates.unattended || !updates.automatic || !updates.notice ||
+        updates.checking || busy || running || request || changes || tab !== 'contacts' ||
+        (page && page !== 'analysis')) return
+    const waiting = () => triedUpdate.current.version === version && triedUpdate.current.retryAt > Date.now()
+    const tryIdle = async () => {
+      if (working.current || controller.current || waiting()) return
+      const hidden = await invoke<boolean>('update_idle').catch(() => false)
+      if (!hidden || working.current || controller.current || stopped || waiting()) return
+      triedUpdate.current = {version,retryAt:Infinity}
+      await task(async () => {
+        await invoke('update_install', { version, background: true }).catch(() => {
+          // A user returning during download cancels the last native idle
+          // check. Leave the update available and avoid a tight retry loop.
+          triedUpdate.current = {version,retryAt:Date.now()+300000}
+        })
+      })
+    }
+    let stopped=false
+    const timer=setInterval(() => void tryIdle(), 15000)
+    return () => { stopped=true; clearInterval(timer) }
+  }, [native,demo,updates.next,updates.debug,updates.unattended,updates.automatic,updates.notice,
+    updates.checking,busy,running,request,changes,tab,page])
   useEffect(() => {
     if (note) {
       const t = setTimeout(() => notify(''), 3400)
@@ -383,6 +410,11 @@ export function Desk(props: {
         await runProfilePipeline({
           read,commit,analyze,onProgress,signal:handle.signal,connect:connectWeb,
           progress:value=>{ if (controller.current === handle) setProfileMeter(value) },
+          prepare:async(runId,group)=>{
+            const progress = new Channel<[number,number]>()
+            progress.onmessage=group
+            return invoke<{restored?:number[]}>('telegram_web_prepare',{runId,progress})
+          },
           request:(runId,item,lane)=>invoke('telegram_web_profile',{runId,id:item.tgId,channel:item.channel,lane}),
           resize:(runId,workers)=>invoke('telegram_web_pool',{runId,workers}),
           cancelCodex:()=>{ void invoke('codex_cancel',{kind:'analyze'}).catch(()=>{}) },

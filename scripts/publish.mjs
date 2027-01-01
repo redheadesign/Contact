@@ -33,6 +33,7 @@ function prepare(id, publish) {
   assert.match(id ?? '', /^[1-9]\d+$/, 'Use node scripts/publish.mjs RUN_ID [--publish]')
   assert.equal(text('git', ['status', '--porcelain']), '', 'Review and commit pending changes first')
   const version = checkVersion()
+  assert.ok(!version.includes('-debug.'), 'The Windows Debug channel requires a signed prerelease. See docs/DEBUG.md.')
   const sha = text('git', ['rev-parse', 'HEAD'])
   const tag = 'v' + version
   validateRun(get('actions/runs/' + id), sha, version)

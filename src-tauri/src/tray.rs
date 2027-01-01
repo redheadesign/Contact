@@ -108,6 +108,8 @@ pub fn handle(app: &AppHandle, event: RunEvent) {
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => show(app),
         RunEvent::Exit => {
+            #[cfg(contact_debug)]
+            crate::timings::flush(true);
             app.state::<crate::assistant::Assistant>().cancel();
             crate::telegram::shutdown();
         }

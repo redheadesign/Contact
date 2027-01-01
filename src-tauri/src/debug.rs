@@ -1,0 +1,543 @@
+//! Offline diagnostics and explicitly requested samples, Windows Debug only.
+//! No listening port, DevTools protocol, SQL, arbitrary targets or eval API.
+//! The diagnostic worker has its own allowlist and no vault write commands.
+use crate::{vault, web_login, web_members, Reply, Session};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    collections::HashSet,
+    io::Write,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Manager, State};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Task {
+    Audit,
+    Next(usize),
+    Retry(usize),
+    Source(usize),
+    Rescue(usize),
+    Sample(usize),
+}
+
+struct Worker {
+    task: Task,
+    started: Instant,
+    loaded: AtomicBool,
+    allowed: Mutex<HashSet<String>>,
+    export: Mutex<Value>,
+}
+
+fn parse(args: &[String]) -> Option<Task> {
+    match args {
+        [cmd] if cmd == "audit" => Some(Task::Audit),
+        [cmd, raw]
+            if matches!(
+                cmd.as_str(),
+                "probe" | "retry" | "source" | "rescue" | "sample"
+            ) =>
+        {
+            let n = raw.parse::<usize>().ok()?;
+            if !(1..=100).contains(&n) || n.to_string() != *raw {
+                return None;
+            }
+            Some(if cmd == "retry" {
+                Task::Retry(n)
+            } else if cmd == "source" {
+                Task::Source(n)
+            } else if cmd == "rescue" {
+                Task::Rescue(n)
+            } else if cmd == "sample" {
+                Task::Sample(n)
+            } else {
+                Task::Next(n)
+            })
+        }
+        _ => None,
+    }
+}
+
+fn output(value: Value) {
+    let mut pipe = std::io::stdout().lock();
+    let _ = writeln!(pipe, "{value}");
+    let _ = pipe.flush();
+}
+
+fn elapsed(start: Instant) -> u64 {
+    start.elapsed().as_millis() as u64
+}
+
+// Run the very same projection used for the owner's JSON export. Roundtrip
+// it in memory. No plaintext export, user-supplied path or MCP approval.
+fn export_check(data: &Value) -> Reply<Value> {
+    let now = Instant::now();
+    let ids: Vec<_> = crate::active_contacts(data)?
+        .filter(|c| c["exportable"] == true)
+        .filter_map(|c| c["id"].as_str().map(str::to_owned))
+        .collect();
+    let rows = crate::project(data, &ids)?;
+    let project_ms = elapsed(now);
+    let at = Instant::now();
+    let raw = zeroize::Zeroizing::new(crate::export_bytes(&rows).map_err(|_| "export")?);
+    let serialize_ms = elapsed(at);
+    let at = Instant::now();
+    let check = serde_json::from_slice::<Value>(&raw).map_err(|_| "export")?;
+    let roundtrip = check == rows
+        && check["contacts"].as_array().is_some_and(|records| {
+            records.len() == ids.len() && records.iter().zip(&ids).all(|(c, id)| c["id"] == *id)
+        });
+    Ok(
+        json!({"rows":ids.len(),"bytes":raw.len(),"roundtrip":roundtrip,"projectMs":project_ms,
+        "serializeMs":serialize_ms,"verifyMs":elapsed(at)}),
+    )
+}
+
+fn select(data: &Value, task: Task) -> Vec<String> {
+    let (retry, count) = match task {
+        Task::Next(n) | Task::Source(n) | Task::Sample(n) => (false, n),
+        Task::Retry(n) | Task::Rescue(n) => (true, n),
+        Task::Audit => return vec![],
+    };
+    let rows = data["profileRun"]["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["state"] == "queued" && (r["retry"] == true) == retry)
+        .filter_map(|r| r["tgId"].as_str())
+        .filter(|id| web_members::numeric_id(id))
+        .filter(|id| {
+            let key = format!("tg:{id}");
+            data["reviews"][&key]["archived"].is_null() && data["deleted"].get(&key).is_none()
+        });
+    if matches!(task, Task::Sample(_)) {
+        // Take the last member of each equal-sized slice, instead of
+        // repeatedly opening the same first chat. No address argument.
+        let all: Vec<_> = rows.collect();
+        let n = count.min(all.len());
+        return (1..=n)
+            .map(|i| all[i * all.len() / n - 1].to_owned())
+            .collect();
+    }
+    rows.take(count).map(str::to_owned).collect()
+}
+
+#[tauri::command]
+async fn debug_snapshot(state: State<'_, Worker>, session: State<'_, Session>) -> Reply<Value> {
+    if state.loaded.swap(true, Ordering::AcqRel) {
+        return Err("already_started".into());
+    }
+    let boot = elapsed(state.started);
+    let now = Instant::now();
+    let mut doc = vault::load().map_err(|_| "vault")?;
+    // The headless worker never prompts for or bypasses a vault password.
+    if doc.get("pass").is_some() {
+        return Err("locked".into());
+    }
+    let update_options = crate::updates::info(&doc);
+    let mut data = doc["data"].take();
+    if !data["contacts"].is_array() {
+        return Err("no_data".into());
+    }
+    let loaded = elapsed(now);
+    let mut export = export_check(&data)?;
+    export["bootMs"] = json!(boot);
+    export["automaticChecks"] = update_options["automatic"].clone();
+    export["debugUpdates"] = update_options["unattended"].clone();
+    export["vaultMs"] = json!(loaded);
+    *state.export.lock().map_err(|_| "worker")? = export;
+    let selected = select(&data, state.task);
+    *state.allowed.lock().map_err(|_| "worker")? = selected.iter().cloned().collect();
+    *session.open.lock().map_err(|_| "worker")? = true;
+    // Leave files, app configuration, personal notes and credentials out.
+    if let Some(fields) = data.as_object_mut() {
+        fields.retain(|name, _| {
+            matches!(
+                name.as_str(),
+                "contacts" | "reviews" | "deleted" | "analysis" | "profileRun"
+            )
+        });
+    }
+    for key in ["analysis", "profileRun"] {
+        if let Some(run) = data[key].as_object_mut() {
+            run.remove("instruction");
+            run.remove("model");
+            run.remove("title");
+            run.remove("notices");
+        }
+    }
+    Ok(
+        json!({"data":data,"selected":selected,"network":state.task!=Task::Audit,"source":matches!(state.task,Task::Source(_)|Task::Rescue(_)|Task::Sample(_))}),
+    )
+}
+
+#[tauri::command]
+async fn debug_connect(
+    app: AppHandle,
+    state: State<'_, Worker>,
+    session: State<'_, Session>,
+) -> Reply<()> {
+    drop(session.guard()?);
+    if state.task == Task::Audit || state.allowed.lock().map_err(|_| "worker")?.is_empty() {
+        return Err("not_requested".into());
+    }
+    if app.get_webview_window(web_login::LABEL).is_none() {
+        let url = tauri::Url::parse(web_login::ADDRESS).map_err(|_| "url")?;
+        web_login::build_webk(&app, web_login::LABEL, url)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn debug_profile(
+    app: AppHandle,
+    state: State<'_, Worker>,
+    run_id: String,
+    id: String,
+    channel: Option<String>,
+    lane: usize,
+) -> Reply<Value> {
+    if !state.allowed.lock().map_err(|_| "worker")?.remove(&id) {
+        return Err("not_selected".into());
+    }
+    // Production also verifies run, channel, revision, archive, deletion,
+    // lane ownership, timing and peer identity against the saved queue.
+    web_members::telegram_web_profile(app, run_id, id, channel, Some(lane)).await
+}
+
+#[tauri::command]
+async fn debug_source(
+    app: AppHandle,
+    state: State<'_, Worker>,
+    run_id: String,
+) -> Reply<web_members::prepare::Summary> {
+    if !matches!(
+        state.task,
+        Task::Source(_) | Task::Rescue(_) | Task::Sample(_)
+    ) {
+        return Err("not_requested".into());
+    }
+    let selected = state.allowed.lock().map_err(|_| "worker")?.clone();
+    if selected.is_empty() {
+        return Err("no_queue".into());
+    }
+    web_members::prepare::prepare(app, run_id, Some(selected), None).await
+}
+
+// No arbitrary strings in the report, including untrusted Telegram errors.
+// Numerics have fixed names. The live reader cannot invoke any of these.
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "snake_case")]
+enum Outcome {
+    Ok,
+    Locked,
+    NoData,
+    NoQueue,
+    Login,
+    Offline,
+    Dialog,
+    Limited,
+    Unsupported,
+    Cancelled,
+    Timeout,
+    Vault,
+    Session,
+    Error,
+    Inconsistent,
+}
+
+#[derive(Deserialize, serde::Serialize, Default)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct Counts {
+    source_lists: u32,
+    folder_ms: u32,
+    limited_folder: u32,
+    source_candidates: u32,
+    members_ms: u32,
+    limited_members: u32,
+    source_matches: u32,
+    usernames: u32,
+    refs: u32,
+    source_chats: u32,
+    reported_company: u32,
+    reported_role: u32,
+    name_only: u32,
+    bio_signals: u32,
+    channel_signals: u32,
+    post_signals: u32,
+    ready_signals: u32,
+    work_mentions: u32,
+    employer_name_only: u32,
+    without_evidence: u32,
+    unconfirmed_empty: u32,
+    unknown_channel: u32,
+    weak_accepted: u32,
+    potential_misses: u32,
+    unresolved_brand: u32,
+    unresolved_handle: u32,
+    unresolved_context: u32,
+    unresolved_line: u32,
+    historical_or_client: u32,
+    unsupported_claims: u32,
+    direct_bio: u32,
+    unassigned_direct: u32,
+    direct_role: u32,
+    evidence_cards: u32,
+    work_excluded: u32,
+    work_unresolved: u32,
+    company_mentions: u32,
+    role_mentions: u32,
+    anonymous_mentions: u32,
+    anonymous_work: u32,
+    missing_profile: u32,
+    with_sources: u32,
+    exact_posts: u32,
+    desktop_channels: u32,
+    contacts: u32,
+    active: u32,
+    archived: u32,
+    deleted: u32,
+    protected_archive: u32,
+    checked: u32,
+    empty: u32,
+    with_bio: u32,
+    with_channel: u32,
+    linked: u32,
+    with_channel_bio: u32,
+    posts: u32,
+    authored: u32,
+    eligible_posts: u32,
+    preview_only: u32,
+    company: u32,
+    role: u32,
+    manual: u32,
+    auto_company: u32,
+    unclear: u32,
+    reviewed: u32,
+    with_signals: u32,
+    prepared: u32,
+    suppressed: u32,
+    lost_bio: u32,
+    lost_channel: u32,
+    ambiguous: u32,
+    rejected_auto: u32,
+    archived_with_signals: u32,
+    would_archive: u32,
+    model_calls: u32,
+    model_answers: u32,
+    ready: u32,
+    pending: u32,
+    deferred: u32,
+    unavailable: u32,
+    health_checks: u32,
+    selected: u32,
+    attempted: u32,
+    received: u32,
+    missed: u32,
+    postponed: u32,
+    panel: u32,
+    peer: u32,
+    changed: u32,
+    mismatch: u32,
+    workers: u32,
+    trials: u32,
+    analysis_ms: u32,
+    connect_ms: u32,
+    sample_ms: u32,
+    prep_ms: u32,
+    queue_ms: u32,
+    p50_ms: u32,
+    p95_ms: u32,
+    max_ms: u32,
+    busy_ms: u32,
+    success_ms: u32,
+    failure_ms: u32,
+}
+
+#[tauri::command]
+fn debug_finish(
+    app: AppHandle,
+    state: State<'_, Worker>,
+    outcome: Outcome,
+    totals: Counts,
+    sample: Counts,
+) {
+    let report = json!({
+        "version":env!("CARGO_PKG_VERSION"),"outcome":format!("{outcome:?}"),
+        "export":state.export.lock().ok().map(|v|v.clone()),
+        "totals":totals, "sample":sample, "timings":crate::timings::snapshot(),"elapsedMs":elapsed(state.started)
+    });
+    output(report);
+    app.exit(if matches!(outcome, Outcome::Ok) { 0 } else { 2 });
+}
+
+// The Debug owner can opt this Windows profile in. Public downloads and
+// other machines do not inherit that choice. Never change the user's vault.
+const AUTO_FLAG: &str = "debug-updates-v1";
+fn opt_path() -> Option<PathBuf> {
+    Some(dirs::data_local_dir()?.join(crate::APP_ID).join(AUTO_FLAG))
+}
+pub fn opted_in() -> bool {
+    opt_path().is_some_and(|p| {
+        std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file() && m.len() == 1)
+            && std::fs::read(p).is_ok_and(|v| v == b"1")
+    })
+}
+fn opt(enabled: bool) -> Reply<()> {
+    let p = opt_path().ok_or("dir")?;
+    crate::write_atomic(&p, if enabled { b"1" } else { b"0" }, true)
+}
+pub fn in_tray(app: &AppHandle) -> bool {
+    let views = app.webview_windows();
+    opted_in()
+        && views.contains_key("main")
+        && views.values().all(|w| matches!(w.is_visible(), Ok(false)))
+}
+
+pub fn run(mut context: tauri::Context<tauri::Wry>, dir: PathBuf, args: Vec<String>) {
+    if args == ["check"] {
+        output(crate::updates::debug_check());
+        return;
+    }
+    if args == ["auto-on"] || args == ["auto-off"] {
+        let enabled = args == ["auto-on"];
+        let done = opt(enabled).is_ok() && opted_in() == enabled;
+        output(json!({"outcome":if done{"Ok"}else{"WriteFailed"},"unattended":opted_in()}));
+        return;
+    }
+    if args == ["timings"] || args == ["trace"] {
+        let trace = args == ["trace"];
+        output(
+            json!({"version":env!("CARGO_PKG_VERSION"),(args[0].as_str()):crate::timings::previous(&dir,trace)}),
+        );
+        return;
+    }
+    if args == ["link"] {
+        let start = Instant::now();
+        let launch = crate::links::launch("@telegram");
+        output(
+            json!({"version":env!("CARGO_PKG_VERSION"),"desktop":matches!(launch,Ok(crate::links::Opened::Desktop)),
+                      "browser":matches!(launch,Ok(crate::links::Opened::Browser)),"ms":elapsed(start)}),
+        );
+        return;
+    }
+    let Some(task) = parse(&args) else {
+        output(json!({"outcome":"InvalidCommand"}));
+        return;
+    };
+    // Reject diagnostic network access from dev servers or externally
+    // supplied URLs. Only the compiled-in diagnostic entry point is used.
+    if cfg!(debug_assertions) || !dir.join("contacts.vault").is_file() {
+        output(json!({"outcome":"NoData"}));
+        return;
+    }
+    let start = Instant::now();
+    let window = &mut context.config_mut().app.windows[0];
+    window.visible = false;
+    window.focus = false;
+    window.devtools = Some(false);
+    window.url = tauri::WebviewUrl::App("index.html#diagnostic".into());
+    let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+        debug_snapshot,
+        debug_connect,
+        debug_profile,
+        debug_source,
+        debug_finish,
+        web_members::telegram_web_pool,
+        web_members::telegram_web_status,
+        web_members::telegram_web_cancel
+    ];
+    let app = tauri::Builder::default()
+        .manage(Worker {
+            task,
+            started: start,
+            loaded: AtomicBool::new(false),
+            allowed: Mutex::new(HashSet::new()),
+            export: Mutex::new(Value::Null),
+        })
+        .manage(web_members::WebAccess::default())
+        .setup(move |app| {
+            vault::init(dir.clone()).map_err(std::io::Error::other)?;
+            app.manage(Session {
+                dir,
+                open: Mutex::new(false),
+                telegram_settings: tauri::async_runtime::Mutex::new(()),
+            });
+            let handle = app.handle().clone();
+            let timeout = if task == Task::Audit { 60 } else { 1300 };
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(timeout));
+                output(json!({"outcome":"Timeout"}));
+                handle.exit(2);
+            });
+            Ok(())
+        })
+        .invoke_handler(move |invoke| {
+            let webview = invoke.message.webview_ref();
+            if webview.label() != "main"
+                || !webview.url().is_ok_and(|url| {
+                    url.scheme() == "http" && url.host_str() == Some("tauri.localhost")
+                        || url.scheme() == "tauri" && url.host_str() == Some("localhost")
+                })
+            {
+                return false;
+            }
+            handler(invoke)
+        })
+        .build(context);
+    match app {
+        Ok(app) => app.run(|_, _| {}),
+        Err(_) => output(json!({"outcome":"WindowError"})),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bounded_aggregates_and_selection() {
+        let args = |line: &str| {
+            parse(
+                &line
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        for cmd in [
+            "next",
+            "audit --path",
+            "probe 0",
+            "probe 101",
+            "probe 12345",
+            "probe https://bad.test",
+            "retry +1",
+            "retry 01",
+        ] {
+            assert_eq!(args(cmd), None)
+        }
+        assert_eq!(args("audit"), Some(Task::Audit));
+        assert_eq!(args("probe 50"), Some(Task::Next(50)));
+        let data = json!({"profileRun":{"items":[{"state":"ready","tgId":"1"},{"state":"queued","retry":true,"tgId":"2"},{"state":"queued","tgId":"3"}]}});
+        assert_eq!(select(&data, Task::Retry(1)), ["2"]);
+        assert_eq!(select(&data, Task::Next(2)), ["3"]);
+        assert!(select(&data, Task::Audit).is_empty());
+        let sample = json!({"profileRun":{"items":(1..=10).map(|id|json!({"state":"queued","tgId":id.to_string()})).collect::<Vec<_>>()}});
+        assert_eq!(select(&sample, Task::Sample(3)), ["3", "6", "10"]);
+        assert_eq!(select(&sample, Task::Sample(100)).len(), 10);
+        assert!(select(&json!({}), Task::Sample(100)).is_empty());
+        assert_eq!(args("sample 48"), Some(Task::Sample(48)));
+        for invalid in [
+            json!({"bio":"hello"}),
+            json!({"company":"secret"}),
+            json!({"p50Ms":-5}),
+        ] {
+            assert!(serde_json::from_value::<Counts>(invalid).is_err());
+        }
+    }
+}

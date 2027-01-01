@@ -67,6 +67,23 @@ test('the release tag must match the stable package, Tauri and Cargo versions', 
   assert.throws(() => checkVersion('v1.2.3-beta'))
 })
 
+test('Windows Debug requires an exact, bounded pre-release tag', (t) => {
+  fixture(t)
+  for(const version of ['1.2.3-debug.1','1.2.3-debug.09','1.2.3-debug.0','1.2.3-debug.1+build','1.2.3-debug.4444444444']){
+    write('package.json',JSON.stringify({version}))
+    write('src-tauri/tauri.conf.json',JSON.stringify({version}))
+    write('src-tauri/Cargo.toml','[package]\nversion = "'+version+'"\n')
+    if(version==='1.2.3-debug.1'){
+      assert.equal(checkVersion('v'+version),version)
+      assert.throws(()=>checkVersion('v1.2.3'))
+      const file=resolve('artifacts/release/Contact-windows-x86_64')
+      write(file+'.zip','sample')
+      write(file+'.json',JSON.stringify(manifest(version,file+'.zip')))
+      assert.equal(candidates(version).length,1)
+    } else assert.throws(()=>checkVersion())
+  }
+})
+
 test('the Windows ZIP contains exactly the three application files', (t) => {
   fixture(t)
   write('src-tauri/target/release/contact.exe', 'application')

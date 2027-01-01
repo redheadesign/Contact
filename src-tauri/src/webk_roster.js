@@ -1,7 +1,7 @@
 // Runs only after the user chose this group. Web K's profile pairs a localized
 // tab strip with ordered panes (sharedMedia.tsx, appSearchSuper.ts). Never click
 // a member: that would open a private conversation, not just a profile.
-async function webkRoster(id, cancelled) {
+async function webkRoster(id, cancelled, idsOnly = false, wait = ms => new Promise(resolve => setTimeout(resolve, ms))) {
   const people = new Map()
   const rows = new WeakMap()
   let photoBudget = 16 * 1024 * 1024
@@ -68,7 +68,7 @@ async function webkRoster(id, cancelled) {
       }
     }
     if (Date.now() - start > 7000) return finish(pane ? 'unsupported' : 'unavailable')
-    await new Promise((resolve) => setTimeout(resolve, 120))
+    await wait(120)
   }
 
   const { tab, panel } = target
@@ -89,6 +89,11 @@ async function webkRoster(id, cancelled) {
       if (!/^[1-9]\d{0,15}$/.test(uid) || Number(uid) >= 2 ** 52 || !visible(row)) continue
       const title = row.querySelector('.dialog-title .peer-title, .user-title .peer-title')
       if (!visible(title) || (title.dataset.peerId && title.dataset.peerId !== uid)) continue
+      if (idsOnly) {
+        people.set(uid, {id: uid})
+        if (people.size >= 10000) break
+        continue
+      }
       const label = title.querySelector('.peer-title-inner') || title
       const name = label.innerText.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ')
         .replace(/\s+/g, ' ').trim()
@@ -186,13 +191,13 @@ async function webkRoster(id, cancelled) {
         scroll.scrollTop = 0
       }
       readRows(list)
-      readPhotos(list)
+      if (!idsOnly) readPhotos(list)
       if (people.size >= 10000) return finish('partial')
       if (size !== people.size || previousTop !== scroll.scrollTop) lastProgress = Date.now()
       previousTop = scroll.scrollTop
       const bottom = scroll.scrollHeight - scroll.clientHeight
       const idle = Date.now() - lastProgress
-      const lazyPhotos = !!list.querySelector('.dialog-avatar[data-peer-id]')
+      const lazyPhotos = !idsOnly && !!list.querySelector('.dialog-avatar[data-peer-id]')
       if (bottom - scroll.scrollTop > 2) {
         // SortedUserList keeps rendered rows. For a virtualized variant step
         // through overlapping viewports so no recycled entries are lost.
@@ -212,7 +217,7 @@ async function webkRoster(id, cancelled) {
     // everyone. Return a partial list when the count is missing or larger.
     if (Date.now() - lastProgress > (people.size ? 4000 : 7000))
       return finish(people.size ? 'partial' : 'unavailable')
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    await wait(100)
   }
   return finish(people.size ? 'partial' : 'unavailable')
 }

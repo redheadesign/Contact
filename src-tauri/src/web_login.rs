@@ -96,10 +96,18 @@ pub async fn telegram_web_group(
     app: AppHandle,
     session: State<'_, Session>,
     id: String,
+    broadcast: Option<bool>,
 ) -> Reply<()> {
     if !group_peer(&id) {
         return Err("Не удалось открыть общий чат.".into());
     }
+    drop(session.guard()?);
+    #[cfg(windows)]
+    if broadcast == Some(true) && crate::links::open_channel(&id).await? {
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    let _ = broadcast;
     open(app, session, Some(id), true)
 }
 
