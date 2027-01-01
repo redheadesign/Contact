@@ -23,6 +23,7 @@ struct Job {
 
 #[derive(Default)]
 pub(super) struct Readers {
+    pub recovery: super::profiles::Recovery,
     jobs: [Option<Job>; MAX],
     pub next: [Option<Instant>; MAX],
     start: Option<Instant>,

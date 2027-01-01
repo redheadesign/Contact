@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Batch, Row } from './batchTypes'
 import { empty, keyFor, type Data } from './model'
 import { startProfiles, type ProfileItem, type ProfileReply } from './profileQueue'
-import { runProfilePipeline } from './profilePipeline'
+import { codexPauseMessage, runProfilePipeline } from './profilePipeline'
+import { summarizeRun } from './summary'
 import { remaining } from './batches'
 
 const profile = (id:string):ProfileReply=>({status:'ok',id,bio:'Product Designer в Т-Банке',channelState:'none'})
@@ -40,6 +41,71 @@ const fixture = (n:number)=>{
 }
 
 describe('Telegram and Codex overlap',()=>{
+  it('resumes only a short unresolved tail, then releases the next group without re-reading profiles',async()=>{
+    const s=fixture(507)
+    const calls:number[]=[]
+    await expect(runProfilePipeline({...s, request:async(run,item)=>{
+      const card=await s.request(run,item)
+      return Number(item.tgId)<=375 ? {status:'ok',id:item.tgId,bio:'',channelState:'none'} : card
+    }, analyze:async b=>{
+      calls.push(b.people.length)
+      if(calls.length>1) throw Error('лимит')
+      const out=answers(b)
+      out.rows.splice(-4)
+      return out
+    }})).rejects.toThrow('лимит')
+    expect(remaining(s.read().analysis)).toBe(4)
+    expect(s.read().profileRun?.prepared).toBe(500)
+    const saved=JSON.parse(JSON.stringify(s.read()))
+    s.update(saved)
+    await runProfilePipeline({...s,analyze:async b=>{
+      calls.push(b.people.length)
+      return b.people.length===4 ? {rows:[]} : answers(b)
+    }})
+    expect(calls).toEqual([125,4,4,4,4,7])
+    expect(s.history).toHaveLength(507)
+    expect(s.read().profileRun).toBeUndefined()
+    expect(s.read().contacts.slice(0,496)).toEqual(saved.contacts.slice(0,496))
+    expect(summarizeRun(s.read())?.counts).toMatchObject({codex:128,empty:375,review:4})
+  },20000)
+
+  it('continues past a rejected row without counting it as analyzed or resending its siblings',async()=>{
+    const s=fixture(507)
+    const calls:number[]=[]
+    await runProfilePipeline({...s,analyze:async b=>{
+      calls.push(b.people.length)
+      const out=answers(b)
+      if (calls.length<=3) out.rows.pop()
+      return out
+    }})
+    const data=s.read()
+    expect(calls).toEqual([500,1,1,7])
+    expect(data.profileRun).toBeUndefined()
+    expect(remaining(data.analysis)).toBe(0)
+    expect(data.analysis?.items[499].state).toBe('review')
+    const card=data.contacts[499]
+    expect(data.reviews?.[keyFor(card)]?.analyzedAt).toBeUndefined()
+    expect(data.reviews?.[keyFor(card)]?.codexRevision).toBeUndefined()
+    expect(data.reviews?.[keyFor(card)]?.archived).toBeUndefined()
+    expect(summarizeRun(data)?.groups.review.map(c=>c.id)).toContain(card.id)
+    expect(summarizeRun(data)?.counts.codex).toBe(506)
+    expect(s.history).toHaveLength(507)
+  },20000)
+
+  it('explains a provider interruption without showing raw CLI or profile text',()=>{
+    for (const [source,reason] of [
+      ['Достигнут лимит Codex. Повторите позже.', 'лимит'],
+      ['Войдите в Codex через ChatGPT.', 'вход'],
+      ['Codex не ответил вовремя. Повторите запрос.', 'вовремя'],
+      ['Часть ответов не прошла проверку.', 'проверку'],
+      ['untrusted output', 'недоступен'],
+    ]) {
+      const message=codexPauseMessage(new Error(source+' PRIVATE'))
+      expect(message).toContain(reason)
+      expect(message).toContain('Сбор профилей продолжается')
+      expect(message).not.toContain('PRIVATE')
+    }
+  })
   it('starts on 500, keeps reading during inference and sends the tail once',async()=>{
     const s=fixture(3180)
     const calls:number[]=[]

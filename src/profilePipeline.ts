@@ -2,6 +2,22 @@ import { batchSize, processRun, remaining, type BatchRunner } from './batches'
 import { collectProfiles, prepareProfiles, resumeProfiles, type ProfileRunner, type ProfileRun } from './profileQueue'
 import type { Data } from './model'
 
+// Keep arbitrary provider text, input fragments and CLI output out of
+// the progress card. Only show causes exposed by our own adapter.
+export function codexPauseMessage(error: unknown) {
+  const reason = error instanceof Error ? error.message : String(error)
+  const label = reason.startsWith('Достигнут лимит Codex') ? 'Достигнут лимит Codex.' :
+    reason.startsWith('Войдите в Codex') ? 'Нужен вход в Codex.' :
+    reason.startsWith('Codex не ответил вовремя') ? 'Codex не ответил вовремя.' :
+    reason.startsWith('Модель недоступна') ? 'Модель Codex недоступна.' :
+    reason.startsWith('Эта модель не поддерживает') ? 'Модель не поддерживает выбранный уровень рассуждений.' :
+    reason.startsWith('Часть ответов не прошла') || reason.startsWith('Не удалось разобрать результат') ?
+      'Ответ Codex не прошёл проверку.' :
+    reason.startsWith('Материалы не поместились') ? 'Превышен размер запроса к Codex.' :
+    'Codex недоступен.'
+  return label + ' Сбор профилей продолжается.'
+}
+
 type Options = Omit<ProfileRunner, 'checkpoint'> & {
   analyze: BatchRunner['request']
   onProgress?: BatchRunner['onProgress']

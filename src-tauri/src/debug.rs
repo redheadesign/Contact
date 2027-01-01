@@ -16,6 +16,8 @@ use std::{
 };
 use tauri::{AppHandle, Manager, State};
 
+pub(crate) mod resume;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Task {
     Audit,
@@ -442,7 +444,57 @@ pub fn reader_limit(dir: &std::path::Path) -> usize {
     read().unwrap_or_default()
 }
 
+// Inspect the saved checkpoint without creating a WebView, launching
+// Telegram or a CLI assistant. Only counters cross this boundary.
+fn queue_counts(doc: &Value) -> Value {
+    if doc.get("pass").is_some() {
+        return json!({"outcome":"Locked"});
+    }
+    let data = &doc["data"];
+    let Some(contacts) = data["contacts"].as_array() else {
+        return json!({"outcome":"NoData"});
+    };
+    let profiles = &data["profileRun"];
+    let analysis = &data["analysis"];
+    let people = profiles["items"].as_array().map_or(&[][..], Vec::as_slice);
+    let results = analysis["items"].as_array().map_or(&[][..], Vec::as_slice);
+    let count = |items: &[Value], state: &str| items.iter().filter(|v| v["state"] == state).count();
+    let posts: usize = contacts
+        .iter()
+        .filter_map(|c| c["channelPosts"].as_array())
+        .map(Vec::len)
+        .sum();
+    json!({
+        "outcome":"Ok", "version":env!("CARGO_PKG_VERSION"), "contacts":contacts.len(),
+        "profileQueue":people.len(), "pending":count(people, "queued"),
+        "retry":people.iter().filter(|r| r["state"]=="queued" && r["retry"]==true).count(),
+        "received":count(people, "ready")+count(people, "empty"),
+        "unavailable":count(people, "unavailable"), "posts":posts,
+        "prepared":profiles["prepared"].as_u64().unwrap_or_default(),
+        "modelCalls":analysis["calls"].as_u64().unwrap_or_default(),
+        "modelAnswers":results.iter().filter(|r| r["state"]=="codex" && r["reused"]!=true).count(),
+        "modelPending":count(results,"waiting"), "modelReview":count(results,"review"),
+        "modelChanged":count(results,"changed"), "modelNoData":count(results,"empty")
+    })
+}
+
 pub fn run(mut context: tauri::Context<tauri::Wry>, dir: PathBuf, args: Vec<String>) {
+    if args.first().is_some_and(|s| s == "resume") {
+        resume::request(dir, &args);
+        return;
+    }
+    if args == ["queue"] {
+        if cfg!(debug_assertions) || !dir.join("contacts.vault").is_file() {
+            output(json!({"outcome":"NoData"}));
+            return;
+        }
+        let report = vault::init(dir)
+            .and_then(|_| vault::load())
+            .map(|doc| queue_counts(&doc))
+            .unwrap_or_else(|_| json!({"outcome":"Unavailable"}));
+        output(report);
+        return;
+    }
     if args.first().is_some_and(|s| s == "readers") {
         let limit = reader_limit(&dir);
         let desired = match args.as_slice() {
@@ -560,6 +612,34 @@ pub fn run(mut context: tauri::Context<tauri::Wry>, dir: PathBuf, args: Vec<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn queue_counters_do_not_expose_any_row_or_prompt() {
+        let mut doc = json!({"data":{
+            "contacts":[{"name":"Private","channelPosts":[{"text":"Private"}]}],
+            "profileRun":{"items":[{"state":"ready","retry":true},{"state":"queued","retry":true}],"prepared":1},
+            "analysis":{"calls":3,"model":"Private","instruction":"Private",
+                "items":[{"id":"Private","state":"codex"},{"state":"codex","reused":true},
+                    {"state":"waiting"},{"state":"review"}]}
+        }});
+        let counts = queue_counts(&doc);
+        assert_eq!(counts["modelCalls"], 3);
+        for key in [
+            "contacts",
+            "posts",
+            "pending",
+            "received",
+            "retry",
+            "prepared",
+            "modelAnswers",
+            "modelPending",
+            "modelReview",
+        ] {
+            assert_eq!(counts[key], 1);
+        }
+        assert!(!counts.to_string().contains("Private"));
+        doc["pass"] = json!("Private");
+        assert_eq!(queue_counts(&doc), json!({"outcome":"Locked"}));
+    }
     #[test]
     fn reader_ceiling_is_bounded_and_expires() {
         let dir = tempfile::tempdir().unwrap();

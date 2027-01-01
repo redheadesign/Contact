@@ -20,7 +20,7 @@ export function summarizeRun(data: Data) {
   const groups: Record<Scope, Contact[]> = {
     checked: [], review: [], archived: [], direct: [], related: [], pending: [], changed: [], all: [], empty: [], local: [], unavailable: [],
   }
-  const counts = { codex: 0, local: 0, empty: 0, reused: 0, missing: 0 }
+  const counts = { codex: 0, local: 0, empty: 0, reused: 0, missing: 0, review: 0 }
   const unavailable = new Set(data.analysis.profiles?.unavailable)
   for (const item of data.analysis.items) {
     const c = byId.get(item.id)
@@ -34,7 +34,7 @@ export function summarizeRun(data: Data) {
       if (archived) groups.archived.push(c)
       else {
         if (unavailable.has(c.id)) groups.unavailable.push(c)
-        else if (needsReview(c)) groups.review.push(c)
+        else if (item.state === 'review' || needsReview(c)) groups.review.push(c)
         else if (item.state === 'empty') groups.empty.push(c)
         else groups[item.state === 'local' ? 'local' : 'checked'].push(c)
         groups.all.push(c)

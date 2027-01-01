@@ -1,5 +1,6 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
+import { watchResume } from './debugResume'
 import { labels, type Scope, type Summary } from './summary'
 import type { Effort, RunProgress } from './batchTypes'
 import { batchSize, remaining } from './batches'
@@ -191,7 +192,7 @@ export function AnalysisConsent({ cloud, change, resume, collection = false }: {
 }
 
 type Readiness = { eligible: number; unchecked: number }
-type ProfileAction = {queue?:ProfileRun; live?:ProfileProgress; start:()=>void; count:number}
+type ProfileAction = {queue?:ProfileRun; live?:ProfileProgress; start:()=>void; count:number; debugResume?:boolean}
 const plurals = new Intl.PluralRules('ru')
 const peopleLabel = (n:number) => {
   const form = plurals.select(n)
@@ -333,10 +334,17 @@ function Results({ summary, choose, scope, select }: {
   </>
 }
 
-function Resume({collection, dialog, resume}: {
-  collection: boolean; dialog: boolean; resume: () => void
+function Resume({collection, dialog, resume, debugQueue}: {
+  collection: boolean; dialog: boolean; resume: () => void; debugQueue?: ProfileRun
 }) {
   const [cloud, grant] = useState(collection)
+  const action = useRef(resume)
+  useLayoutEffect(()=>{action.current=resume},[resume])
+  useLayoutEffect(()=>{
+    if (!debugQueue || !cloud || dialog) return
+    return watchResume(debugQueue,(runId,pending)=>invoke<boolean>('debug_resume_tick',{runId,pending}),
+      ()=>action.current())
+  },[debugQueue,cloud,dialog])
   return <div className="analysis-run">
     {dialog && <Button variant="ghost" className="link"
       onPress={()=>void invoke('telegram_web').catch(()=>{})}>Открыть Telegram Web</Button>}
@@ -361,7 +369,8 @@ export function Analysis({ index, choose, photos, total, refresh, summary, missi
   if (profiles?.queue) return <div className="analysis-body">
     <ProfileMeter queue={profiles.queue} live={profiles.live} running={running} pause={pause} problem={problem}
       summary={summary} progress={progress}>
-      {!running && <Resume collection dialog={problem === dialogMessage} resume={resume} />}
+      {!running && <Resume collection dialog={problem === dialogMessage} resume={resume}
+        debugQueue={profiles.debugResume && !problem ? profiles.queue : undefined} />}
     </ProfileMeter>
   </div>
   const actions = run && <Launch size={index.byId.size} readiness={readiness} run={run} profiles={profiles} repeat={!!summary} />

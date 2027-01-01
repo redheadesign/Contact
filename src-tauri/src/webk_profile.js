@@ -1,7 +1,10 @@
 // One authorized profile per job. Use only Web K's rendered profile pane and,
 // when separately allowed, its own PersonalChannel row (peerProfile.tsx).
 // Opening #peer may mark that dialog read. Never inspect a user's chat body.
-async function webkProfile(id, channel, stop, wait = () => new Promise(resolve => setTimeout(resolve, 120)), retry = true, metrics) {
+// A native poll can advance a suspended read and collect its result in
+// the same synchronous WebView callback. Yield only a local wake hint.
+// All readiness, stability and identity checks remain inside this reader.
+function* webkProfileSteps(id, channel, stop, retry = true, metrics) {
   const isHandle = value => typeof value === 'string' && /^@[a-z][a-z0-9_]{2,31}$/i.test(value)
   if (typeof id !== 'string' || !/^[1-9]\d{0,15}$/.test(id) || Number(id) >= 2 ** 52 ||
       !(channel === null || channel === 'linked' || webkGroupId(channel) || isHandle(channel)))
@@ -102,10 +105,14 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
     const body = messageBody(bubble)
     const node = messageNode(body)
     const canRead = allowed && node && shown(node) && !body.querySelector(':scope > .name:not([data-peer-id])')
-    return [bubble.dataset.mid, canRead ? plain(node).trim().length : 0,
-      !!bubble.querySelector('[aria-busy=true],.skeleton,.preloader-container')]
+    const stamp = Number(bubble.dataset.timestamp)
+    const dated = Number.isSafeInteger(stamp) && stamp > 0 && stamp * 1000 <= Date.now()
+    // Equal-length edits can arrive as the bubble is hydrated. Compare the
+    // text locally; never include a snapshot in the metrics or timing hint.
+    return [bubble.dataset.mid, canRead && dated ? clean(plain(node), 500) : '',
+      !!bubble.querySelector('[aria-busy=true],.skeleton,.preloader-container'), dated ? stamp : 0]
   }
-  const open = async peer => {
+  const open = function* (peer) {
     const issue = blocked()
     if (issue) return { status: issue }
     if (!document.getElementById('column-center')) return { status: 'unsupported' }
@@ -118,6 +125,7 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
       const error = blocked()
       if (error) return { status: error }
       const title = header(peer)
+      let nextCheck = Date.now() - started < 350 ? 67 : 85
       if (metrics && title && !seen) metrics[peer === id ? 'header' : 'feedHeader'] = Date.now() - started
       if (metrics && peer === id && !title) {
         const old = document.querySelectorAll('#column-center .chat.active .topbar .chat-info .user-title .peer-title[data-peer-id]')
@@ -160,7 +168,7 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
           '.row.row-with-icon.hover-danger-effect:has(.row-icon) .row-title.danger')
         const channelPending = peer === id && !link &&
           !!pane.querySelector('.personal-channel, .personal-channel-name')
-        const incomplete = peer !== id && (!feedReady || !posts.length || posts.some(([,size,loading])=>!size || loading))
+        const incomplete = peer !== id && (!feedReady || !posts.length || posts.some(([,text,loading])=>!text || loading))
         if (metrics && incomplete) metrics.feedIncomplete = true
         const snapshot = JSON.stringify([about, link?.channelId, link?.channelTitle, complete, channelPending, feedReady, posts])
         const busy = pane.querySelector('.profile-name[aria-busy="true"], .personal-channel[aria-busy="true"]')
@@ -186,6 +194,10 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
           if (metrics) metrics[peer === id ? 'settle' : 'feedSettle'] = now - ready
           return { pane, chat }
         }
+        // Avoid sleeping an entire extra frame when the earliest possible
+        // completion is close. An edit, a missing field or a spinner can
+        // move this deadline later on any subsequent check.
+        nextCheck = busy ? 85 : Math.min(85, Math.max(24, ready + delay - now, stableSince + quiet - now))
       } else if (title && document.body.classList.contains('is-right-column-shown')) {
         // A group roster can leave the right sidebar open with stale
         // content. Only use the exact verified topbar, once. Never read
@@ -225,13 +237,13 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
           info.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }))
         }
       }
-      await wait()
+      yield nextCheck
     }
     const issueAtEnd = blocked()
     return issueAtEnd ? { status: issueAtEnd } : { status: 'unavailable', issue: seen ? 'panel' : 'peer' }
   }
 
-  const user = await open(id)
+  const user = yield* open(id)
   if (user.status) return user
   if (!header(id) || profile(id) !== user.pane) return { status: 'unavailable' }
   const username = profileHandle(user.pane)
@@ -245,7 +257,7 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
   if (!link || channel === null || (webkGroupId(channel) && channel !== link.channelId)) return result
   const target = link.channelId
   const feedStarted = Date.now()
-  const feed = await open(target)
+  const feed = yield* open(target)
   if (metrics) metrics.channel = Date.now() - feedStarted
   if (feed.status) return feed.status === 'unavailable' ? { ...result, channelState: 'unknown' } : feed
   const valid = () => header(target)?.closest('.chat.active') === feed.chat && profile(target) === feed.pane

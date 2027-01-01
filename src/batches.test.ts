@@ -29,6 +29,59 @@ async function fixture(size: number) {
 }
 
 describe('Первичная обработка', () => {
+  it('после возобновления сохраняет 119 готовых ответов, повторяет только недостающий', async () => {
+    const store=await fixture(120)
+    let calls=0
+    await expect(store.run(async batch=>{
+      if (++calls===2) throw Error('лимит')
+      const out=ok(batch)
+      out.rows.pop()
+      return out
+    })).rejects.toThrow('лимит')
+    expect(remaining(store.read().analysis)).toBe(1)
+    const saved=JSON.parse(JSON.stringify(store.read()))
+    store.replace(saved)
+    const ids:string[]=[]
+    await store.run(async batch=>{
+      expect(batch.people).toHaveLength(1)
+      ids.push(JSON.stringify(batch.people[0]))
+      const out=ok(batch)
+      out.rows[0][4]=[987654]
+      return out
+    })
+    expect(new Set(ids).size).toBe(1)
+    expect(ids).toHaveLength(3)
+    expect(store.read().contacts.slice(0,119)).toEqual(saved.contacts.slice(0,119))
+    expect(summarizeRun(store.read())?.counts).toMatchObject({codex:119,review:1})
+    expect(remaining(store.read().analysis)).toBe(0)
+    expect(store.read().analysis?.items[119]).toEqual({id:saved.contacts[119].id,state:'review'})
+    const next=await start(store.read())
+    expect(remaining(next.analysis)).toBe(1)
+  },15000)
+
+  it('оставляет запрос в очереди, если нет ни одного принятого ответа', async () => {
+    const store=await fixture(10)
+    await expect(store.run(async()=>({rows:[]}))).rejects.toThrow('не прошла проверку')
+    expect(remaining(store.read().analysis)).toBe(10)
+    expect(summarizeRun(store.read())?.counts.review).toBe(0)
+    expect(store.read().analysis?.calls).toBe(3)
+  })
+
+  it('изменённая во время последней попытки карточка не попадает в спорные', async () => {
+    const store=await fixture(3)
+    let calls=0
+    await store.run(async batch=>{
+      const out=ok(batch)
+      out.rows.pop()
+      if (++calls===3) {
+        const db=store.read()
+        store.replace({...db,contacts:db.contacts.map((c,i)=>i===2?{...c,bio:'Исправлено'}:c)})
+      }
+      return out
+    })
+    expect(store.read().analysis?.items[2].state).toBe('changed')
+    expect(store.read().contacts[2].bio).toBe('Исправлено')
+  })
   it('продолжает очередь после истечения срока поста без повторной отправки старого текста', async () => {
     const now = Date.now()
     const old = {...make(1), bio:'', channelState:'available' as const, channelPosts:[{

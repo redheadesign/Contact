@@ -23,7 +23,7 @@ export type RunProgress = {
 export type RunItem = {
   id: string
   rev?: string
-  state: 'waiting' | 'codex' | 'local' | 'empty' | 'changed'
+  state: 'waiting' | 'codex' | 'local' | 'empty' | 'changed' | 'review'
   reused?: boolean
 }
 export type Run = {

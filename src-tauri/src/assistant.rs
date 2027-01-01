@@ -28,6 +28,9 @@ const INVALID_MODEL: &str = "Укажите идентификатор моде�
 const INVALID_EFFORT: &str =
     "Эта модель не поддерживает выбранный уровень рассуждений. Выберите «Авто».";
 const SPLIT: &str = "SPLIT";
+const QUOTA: &str = "Достигнут лимит Codex. Повторите позже.";
+const MODEL_UNAVAILABLE: &str = "Модель недоступна в Codex. Выберите другую модель.";
+const TIMED_OUT: &str = "Codex не ответил вовремя. Повторите запрос.";
 const TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_REPLY: usize = 16 * 1024;
 const MAX_CATALOG: usize = 8 * 1024 * 1024;
@@ -300,6 +303,50 @@ pub async fn codex_ask(
 
 #[tauri::command]
 pub async fn codex_analyze(
+    app: tauri::AppHandle,
+    batch: Batch,
+    effort: Option<Effort>,
+    model: Option<String>,
+) -> Reply<Value> {
+    #[cfg(contact_debug)]
+    let _timer = crate::timings::watch(crate::timings::Stage::Analyze);
+    #[cfg(contact_debug)]
+    let expected = batch.people.len();
+    let result = analyze_batch(app, batch, effort, model).await;
+    #[cfg(contact_debug)]
+    if let Some((stage, value)) = analysis_issue(expected, &result) {
+        crate::timings::sample(stage, value);
+    }
+    result
+}
+
+// Keep diagnostics outside the response path. No model text, error string
+// or row identifier can become a metric or a trace field.
+#[cfg(contact_debug)]
+fn analysis_issue(expected: usize, result: &Reply<Value>) -> Option<(crate::timings::Stage, u64)> {
+    use crate::timings::Stage::*;
+    match result {
+        Ok(output) => {
+            let rows = output["rows"].as_array().map_or(0, Vec::len);
+            (rows < expected).then(|| (AnalyzeMissingRows, (expected - rows) as u64))
+        }
+        Err(reason) => Some((
+            match reason.as_str() {
+                QUOTA => AnalyzeLimit,
+                LOGIN => AnalyzeLogin,
+                TIMED_OUT => AnalyzeTimeout,
+                INVALID_MODEL | INVALID_EFFORT | MODEL_UNAVAILABLE | MISSING => AnalyzeSettings,
+                SPLIT => AnalyzeSplit,
+                INVALID_BATCH | INVALID_ROWS => AnalyzeInvalid,
+                CANCELLED => AnalyzeCancelled,
+                _ => AnalyzeFailure,
+            },
+            1,
+        )),
+    }
+}
+
+async fn analyze_batch(
     app: tauri::AppHandle,
     batch: Batch,
     effort: Option<Effort>,
@@ -920,7 +967,7 @@ fn cli_error(kind: Kind, diagnostics: &[u8]) -> &'static str {
         SPLIT
     } else if text.contains("usage limit") || text.contains("rate limit") || text.contains("quota")
     {
-        "Достигнут лимит Codex. Повторите позже."
+        QUOTA
     } else if text.contains("not logged in") || text.contains("unauthorized") {
         LOGIN
     } else if text.contains("reasoning") && text.contains("not supported") {
@@ -931,7 +978,7 @@ fn cli_error(kind: Kind, diagnostics: &[u8]) -> &'static str {
                 || text.contains("not available")
                 || text.contains("does not exist"))
     {
-        "Модель недоступна в Codex. Выберите другую модель."
+        MODEL_UNAVAILABLE
     } else {
         UNAVAILABLE
     }
@@ -999,7 +1046,7 @@ fn run_cli(
     loop {
         ticket.check()?;
         if start.elapsed() >= timeout {
-            return Err("Codex не ответил вовремя. Повторите запрос.".into());
+            return Err(TIMED_OUT.into());
         }
         let status = ticket
             .child
@@ -1056,6 +1103,27 @@ fn run_cli(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(contact_debug)]
+    fn analysis_metrics_use_only_fixed_categories_and_row_counts() {
+        use crate::timings::Stage::*;
+        let output = Ok(json!({"rows":[[1,0,0,0,[],[]]]}));
+        assert_eq!(analysis_issue(1, &output), None);
+        assert_eq!(analysis_issue(5, &output), Some((AnalyzeMissingRows, 4)));
+        for (error, stage) in [
+            (QUOTA, AnalyzeLimit),
+            (LOGIN, AnalyzeLogin),
+            (TIMED_OUT, AnalyzeTimeout),
+            (INVALID_EFFORT, AnalyzeSettings),
+            (SPLIT, AnalyzeSplit),
+            (INVALID_ROWS, AnalyzeInvalid),
+            (CANCELLED, AnalyzeCancelled),
+            ("untrusted content", AnalyzeFailure),
+        ] {
+            assert_eq!(analysis_issue(4, &Err(error.into())), Some((stage, 1)));
+        }
+    }
 
     #[test]
     fn stale_jobs_never_reach_a_new_session() {

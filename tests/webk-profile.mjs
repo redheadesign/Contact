@@ -4,7 +4,17 @@ import { readFileSync } from 'node:fs'
 import { chromium } from 'playwright'
 
 const reader = ['groups', 'profile'].map(name =>
-  readFileSync(new URL('../src-tauri/src/webk_' + name + '.js', import.meta.url), 'utf8')).join('\n')
+  readFileSync(new URL('../src-tauri/src/webk_' + name + '.js', import.meta.url), 'utf8')).join('\n') + `
+// Standalone clock driver. The production synchronous poll is covered
+// separately by webk-bridge.mjs.
+async function webkProfile(id, channel, stop, wait, retry, metrics) {
+  const steps = webkProfileSteps(id, channel, stop, retry, metrics)
+  for (;;) {
+    const step = steps.next()
+    if (step.done) return step.value
+    await (wait ? wait(step.value) : new Promise(resolve => setTimeout(resolve, step.value)))
+  }
+}`
 const executablePath = process.env.CHROMIUM || process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
 const browser = await chromium.launch({ executablePath })
 const page = await browser.newPage({ offline: true })
@@ -140,6 +150,32 @@ try {
     }
   })
   assert.equal((await read()).channelPosts[0].text,'Late body')
+  // Edits can replace an already visible post without changing its length.
+  await setup({messages:post(1,'One')+post(2,'Two')+post(3,'Old')})
+  await page.evaluate(()=>{
+    const open=window.onhashchange
+    window.onhashchange=()=>{
+      open()
+      if(location.hash!=='#-10')return
+      const edit=text=>{document.querySelector('.bubble[data-mid="3"] .message').firstChild.nodeValue=text}
+      setTimeout(()=>edit('New'),300)
+      setTimeout(()=>edit('End'),530)
+    }
+  })
+  assert.equal((await read()).channelPosts[0].text,'End')
+  // Web K can hydrate the timestamp after the body. An undated shell
+  // must not cause the channel to be counted as ready and then discarded.
+  await setup({messages:post(4,'Dated').replace('1700000004','0')})
+  await page.evaluate(()=>{
+    const open=window.onhashchange
+    window.onhashchange=()=>{
+      open()
+      if(location.hash==='#-10')setTimeout(()=>{
+        document.querySelector('.bubble').dataset.timestamp='1700000004'
+      },2100)
+    }
+  })
+  assert.equal((await read()).channelPosts[0].text,'Dated')
   await setup({messages:post(2,'Two')+post(3,'Three')+post(4,'Four')+
     post(5,'Hidden').replace('class="bubble channel-post','hidden class="bubble channel-post')+
     post(6,'Transparent').replace('class="bubble channel-post','style="opacity:0" class="bubble channel-post')+

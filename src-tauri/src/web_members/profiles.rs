@@ -19,6 +19,41 @@ const PROFILE_INTERVAL: Duration = Duration::from_millis(420);
 const ERROR_INTERVAL: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(85);
 
+// Reservations belong to the still-authorized read. Never re-open a
+// cancelled grant, start a new queue, or retry a challenge/rate limit.
+#[derive(Default)]
+pub(super) struct Recovery {
+    run: String,
+    spent: u8,
+}
+
+impl Recovery {
+    fn reserve(&mut self, run: &str, status: &str, attempt: u8, hidden: bool) -> Option<Duration> {
+        if !hidden || !matches!(status, "moved" | "offline") || attempt >= 2 {
+            return None;
+        }
+        if run != self.run {
+            self.run = run.to_owned();
+            self.spent = 0;
+        }
+        if self.spent >= 6 {
+            return None;
+        }
+        self.spent += 1;
+        Some(Duration::from_secs(if attempt == 0 { 2 } else { 6 }))
+    }
+}
+
+// Hints from Web K may only shorten the next local status check. They
+// cannot advance a Telegram navigation, an error cooldown or a timeout.
+fn poll_interval(elapsed: Duration, hint: Option<u32>) -> Duration {
+    if elapsed >= Duration::from_secs(3) {
+        return Duration::from_millis(200);
+    }
+    hint.filter(|ms| (24..=85).contains(ms))
+        .map_or(POLL, |ms| Duration::from_millis(ms.into()))
+}
+
 fn next_start(start: Instant, ok: bool) -> Instant {
     start + if ok { PROFILE_INTERVAL } else { ERROR_INTERVAL }
 }
@@ -127,6 +162,7 @@ struct Profile {
     #[cfg(contact_debug)]
     metrics: Option<crate::timings::WebReport>,
     status: String,
+    next_ms: Option<u32>,
     issue: Option<String>,
     id: Option<String>,
     bio: Option<String>,
@@ -176,7 +212,8 @@ fn checked(page: Profile, id: &str, channel: Option<&str>) -> Reply<Value> {
             };
             return Ok(json!({"status":"unavailable","issue":issue}));
         }
-        "deferred" | "offline" | "dialog" | "limited" | "login" | "unsupported" | "cancelled" => {
+        "deferred" | "offline" | "dialog" | "limited" | "login" | "unsupported" | "cancelled"
+        | "moved" => {
             return Ok(json!({"status":page.status}));
         }
         "ok" if page.id.as_deref() == Some(id) => {}
@@ -526,6 +563,7 @@ pub(super) fn read(
         let poll = script("poll", key, id, channel, retry, false);
         let mut first = true;
         let mut renewed = false;
+        let mut recoveries = 0;
         let mut budget = 64 * 1024;
         loop {
             {
@@ -557,6 +595,9 @@ pub(super) fn read(
                 #[cfg(contact_debug)]
                 crate::timings::sample(crate::timings::Stage::RouteFailure, lane as u64);
                 return Err(REOPEN.into());
+            }
+            if first && recoveries > 0 && !matches!(window.is_visible(), Ok(false)) {
+                return Ok(json!({"status":"cancelled"}));
             }
             let code = if first {
                 script(
@@ -599,17 +640,48 @@ pub(super) fn read(
                 start = Instant::now();
                 continue;
             }
+            if matches!(page.status.as_str(), "moved" | "offline") && !multiple {
+                let hidden = matches!(window.is_visible(), Ok(false));
+                let mut access = state.0.lock().map_err(|_| RETRY)?;
+                access.readers.check(lane, key)?;
+                if let Some(wait) =
+                    access
+                        .readers
+                        .recovery
+                        .reserve(run_id, &page.status, recoveries, hidden)
+                {
+                    // Loop through the usual pace/session/route checks; the
+                    // UI can revoke this key during every slice of the wait.
+                    #[cfg(contact_debug)]
+                    {
+                        use crate::timings::{sample, Stage};
+                        sample(
+                            if page.status == "moved" {
+                                Stage::RetryMoved
+                            } else {
+                                Stage::RetryOffline
+                            },
+                            wait.as_millis() as u64,
+                        );
+                        measurements.0 = crate::timings::WebReport::default();
+                    }
+                    recoveries += 1;
+                    first = true;
+                    start = Instant::now() + wait;
+                    continue;
+                }
+            }
             if page.status != "waiting" {
+                #[cfg(contact_debug)]
+                if recoveries > 0 && page.status == "ok" {
+                    crate::timings::sample(crate::timings::Stage::Recovered, recoveries.into());
+                }
                 return checked(page, id, channel).inspect_err(|_| {
                     #[cfg(contact_debug)]
                     crate::timings::sample(crate::timings::Stage::ValidationFailure, lane as u64);
                 });
             }
-            std::thread::sleep(if start.elapsed() < Duration::from_secs(3) {
-                POLL
-            } else {
-                Duration::from_millis(200)
-            });
+            std::thread::sleep(poll_interval(start.elapsed(), page.next_ms));
         }
     })();
     #[cfg(contact_debug)]
@@ -653,6 +725,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retry_is_scoped_to_the_same_hidden_read_and_finite_across_the_queue() {
+        let mut budget = Recovery::default();
+        for reason in [
+            "limited",
+            "dialog",
+            "login",
+            "unsupported",
+            "cancelled",
+            "ok",
+            "deferred",
+            "unavailable",
+        ] {
+            assert_eq!(budget.reserve("a", reason, 0, true), None);
+        }
+        assert_eq!(budget.reserve("a", "moved", 0, false), None);
+        assert_eq!(budget.reserve("a", "offline", 0, false), None);
+        for _ in 0..3 {
+            assert_eq!(
+                budget.reserve("a", "moved", 0, true),
+                Some(Duration::from_secs(2))
+            );
+            assert_eq!(
+                budget.reserve("a", "offline", 1, true),
+                Some(Duration::from_secs(6))
+            );
+            assert_eq!(budget.reserve("a", "moved", 2, true), None);
+        }
+        assert_eq!(budget.reserve("a", "offline", 0, true), None);
+        assert_eq!(
+            budget.reserve("b", "offline", 0, true),
+            Some(Duration::from_secs(2))
+        );
+    }
+
+    #[test]
     fn a_low_memory_deferral_is_bounded_even_when_the_reader_is_alone() {
         assert!(can_defer(24));
         assert!(can_defer(47));
@@ -667,6 +774,25 @@ mod tests {
                 "id":"local","tgId":"42","updatedAt":"stamp","state":"queued","channel":"linked"
             }]}
         })
+    }
+
+    #[test]
+    fn polling_hints_have_a_floor_and_do_not_override_slow_read_backoff() {
+        for hint in [None, Some(0), Some(23), Some(86), Some(u32::MAX)] {
+            assert_eq!(poll_interval(Duration::ZERO, hint), POLL);
+        }
+        for ms in [24, 67, 79, 85] {
+            assert_eq!(
+                poll_interval(Duration::from_secs(1), Some(ms)),
+                Duration::from_millis(ms.into())
+            );
+            assert_eq!(
+                poll_interval(Duration::from_secs(3), Some(ms)),
+                Duration::from_millis(200)
+            );
+        }
+        let value = profile(json!({"status":"waiting","nextMs":67}));
+        assert_eq!(value.next_ms, Some(67));
     }
 
     #[test]
@@ -754,7 +880,7 @@ mod tests {
             let expected = if code.contains(' ') { "unknown" } else { code };
             assert_eq!(reply, json!({"status":"unavailable","issue":expected}));
         }
-        for status in ["deferred", "offline", "dialog", "limited"] {
+        for status in ["deferred", "offline", "dialog", "limited", "moved"] {
             let reply = checked(
                 profile(json!({"status":status,"bio":"ignored"})),
                 "42",

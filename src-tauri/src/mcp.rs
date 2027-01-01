@@ -397,7 +397,7 @@ fn endpoint(id: &str) -> PathBuf {
 }
 
 #[cfg(windows)]
-mod channel {
+pub(crate) mod channel {
     use super::*;
     use tokio::net::windows::named_pipe::{
         ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,

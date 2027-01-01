@@ -16,6 +16,16 @@ pub enum Stage {
     SaveVault,
     Export,
     Codex,
+    Analyze,
+    AnalyzeMissingRows,
+    AnalyzeLimit,
+    AnalyzeLogin,
+    AnalyzeTimeout,
+    AnalyzeSettings,
+    AnalyzeSplit,
+    AnalyzeInvalid,
+    AnalyzeCancelled,
+    AnalyzeFailure,
     OpenLink,
     Groups,
     Members,
@@ -43,6 +53,17 @@ pub enum Stage {
     ValidationFailure,
     ViewCancelled,
     ReaderFailure,
+    TelegramLogin,
+    TelegramOffline,
+    TelegramLimited,
+    TelegramDialog,
+    TelegramCancelled,
+    TelegramMoved,
+    RetryMoved,
+    RetryOffline,
+    Recovered,
+    TelegramUnsupported,
+    NoProfileTrace,
     CompletePanel,
     Profile,
     Wait,
@@ -236,6 +257,19 @@ pub fn profile(
         _ => Other,
     };
     record(result, wall);
+    let cause = match status {
+        Some("login") => Some(TelegramLogin),
+        Some("offline") => Some(TelegramOffline),
+        Some("limited") => Some(TelegramLimited),
+        Some("dialog") => Some(TelegramDialog),
+        Some("cancelled") => Some(TelegramCancelled),
+        Some("moved") => Some(TelegramMoved),
+        Some("unsupported") => Some(TelegramUnsupported),
+        _ => None,
+    };
+    if let Some(reason) = cause {
+        record(reason, wall);
+    }
     if retry {
         record(Retry, wall)
     }
@@ -253,7 +287,9 @@ pub fn profile(
             record(stage, v.into())
         }
     }
-    if trace.header.is_none() {
+    if trace.depth.is_none() && trace.header.is_none() {
+        record(NoProfileTrace, wall)
+    } else if trace.header.is_none() {
         record(NoHeader, wall);
         if trace.old_header {
             record(OldHeader, wall)
@@ -350,7 +386,7 @@ pub fn profile(
         let valid = |time: Option<u32>| time.filter(|t| *t <= 90000);
         book.trace.push_back(Step {
             lane: lane as u8,
-            result,
+            result: cause.unwrap_or(result),
             retry,
             ms: wall,
             wait: wall.saturating_sub(active),

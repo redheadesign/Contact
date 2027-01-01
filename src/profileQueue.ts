@@ -41,7 +41,7 @@ type Result = {
   channelPosts?: Contact['channelPosts']
 }
 export type ProfileReply = Result | {status: 'unavailable'; issue?:ProfileItem['issue']} |
-  {status: 'deferred' | 'login' | 'limited' | 'unsupported' | 'cancelled' | 'offline' | 'dialog'}
+  {status: 'deferred' | 'login' | 'limited' | 'unsupported' | 'cancelled' | 'offline' | 'dialog' | 'moved'}
 export type ProfileProgress = {
   phase: 'connecting' | 'sources' | 'login' | 'reading' | 'preparing' | 'pausing'
   done: number
@@ -160,7 +160,8 @@ const failures = {
   limited: 'Telegram ограничил запросы. Продолжите позже.',
   login: 'Нужно заново войти в Telegram. Нажмите «Продолжить».',
   unsupported: 'Не удалось прочитать профиль в Telegram Web. Очередь сохранена.',
-  cancelled: 'Соединение с Telegram прервано. Продолжите после подключения.',
+  cancelled: 'Проверка Telegram остановлена. Прогресс сохранён.',
+  moved: 'В Telegram сменился открытый профиль. Прогресс сохранён.',
   offline: 'Нет подключения к Telegram. Проверьте сеть и нажмите «Продолжить».',
   dialog: dialogMessage,
 }

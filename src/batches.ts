@@ -124,6 +124,9 @@ export async function processRun({ read, commit, signal, request, onProgress, so
   const valid = () => !signal.aborted && read().analysis?.id === start.id
   let calls = start.calls
   let tokens = start.tokens ?? 0
+  // Distinguish an isolated invalid claim from a provider that cannot
+  // return a usable response at all. The latter must remain resumable.
+  let validSibling = false
   async function part(targets: RunItem[], batchNumber: number, retries = 0, retry = retries > 0): Promise<void> {
     function enter(phase: RunProgress['phase'], size: number) {
       if (!valid()) return false
@@ -159,13 +162,16 @@ export async function processRun({ read, commit, signal, request, onProgress, so
     const batch = makeBatch(inputs)
     if (start.instruction) batch.instruction = start.instruction
     const updates = new Map<string, { before: Contact; after: Contact; hash: string }>()
+    const unresolved = new Map<string, Contact>()
     async function checkpoint() {
       if (!enter('saving', cards.length)) return
       await commit(current => {
         if (!valid() || current.analysis?.id !== start.id) return current
         const reviews = { ...current.reviews }
         const accepted = new Set<string>()
+        const review = new Set<string>()
         const currentCards = current.contacts.map(c => {
+          if (unresolved.get(c.id) === c && eligible(current, c)) review.add(c.id)
           const result = updates.get(c.id)
           if (!result || c !== result.before || !eligible(current, c)) return c
           accepted.add(c.id)
@@ -175,7 +181,8 @@ export async function processRun({ read, commit, signal, request, onProgress, so
         })
         const items = current.analysis.items.map((item): RunItem => {
           if (accepted.has(item.id)) return {id:item.id,state:'codex'}
-          if (stale.has(item.id) || updates.has(item.id)) return {id:item.id,state:'changed'}
+          if (review.has(item.id)) return {id:item.id,state:'review'}
+          if (stale.has(item.id) || updates.has(item.id) || unresolved.has(item.id)) return {id:item.id,state:'changed'}
           return item
         })
         return { ...current, reviews, contacts: currentCards, analysis: { ...current.analysis, items, calls, tokens } }
@@ -204,18 +211,27 @@ export async function processRun({ read, commit, signal, request, onProgress, so
     }
     if (!enter('checking', cards.length)) return
     const parsed = checkedRows(inputs, batch, Array.isArray(output?.rows) ? output.rows : [])
+    if (parsed.size) validSibling = true
     await Promise.all(Array.from(parsed, async ([id, result]) => {
       const before = cards[id - 1]
       const after = inputs[id - 1] === before ? result : {...before, proof:result.proof,
         role:result.role, company:result.company, updatedAt:result.updatedAt}
       updates.set(before.id, { before, after, hash: await revision(after, start) })
     }))
-    await checkpoint()
-    if (!valid()) return
     const missing = targets.filter(t => !updates.has(t.id) && !stale.has(t.id))
+    // A row that failed validation three times must not block other
+    // batches. Retain the original card, without a model vote, revision,
+    // timestamp, or an archive action. Never consume a transport error.
+    if (retries >= 2 && validSibling) {
+      for (const card of cards) if (!updates.has(card.id)) unresolved.set(card.id, card)
+    }
+    await checkpoint()
+    if (!valid() || unresolved.size) return
     if (missing.length) {
       if (retries >= 2) throw new Error(malformed)
-      if (missing.length === targets.length && targets.length > 1) {
+      // Keep a small, already isolated tail in one request. Recursively
+      // splitting four such rows would take seven calls instead of three.
+      if (missing.length === targets.length && targets.length > 1 && (!validSibling || targets.length > 8)) {
         const half = Math.ceil(missing.length / 2)
         await part(missing.slice(0, half), batchNumber, retries + 1)
         await part(missing.slice(half), batchNumber, retries + 1)
@@ -227,9 +243,17 @@ export async function processRun({ read, commit, signal, request, onProgress, so
     // archived cards can make the previous groups shorter than 500.
     const waiting = start.items.filter(item => item.state === 'waiting')
     if (waiting.length > batchSize) throw new Error('В очереди больше одной партии Codex.')
+    const offset = (sourceBatch - 1) * batchSize
+    const profiles = read().profileRun
+    const ids = profiles?.id === start.id ?
+      new Set(profiles.items.slice(offset,offset+batchSize).map(t => t.id)) : undefined
+    validSibling = start.items.some((t,i) => (ids ? ids.has(t.id) : i >= offset) &&
+      t.state === 'codex' && !t.reused)
     return part(waiting, sourceBatch)
   }
   for (let i = 0; valid() && i < start.items.length; i += batchSize) {
-    await part(start.items.slice(i, i + batchSize).filter(t => t.state === 'waiting'), i / batchSize + 1)
+    const group = start.items.slice(i, i + batchSize)
+    validSibling = group.some(t => t.state === 'codex' && !t.reused)
+    await part(group.filter(t => t.state === 'waiting'), i / batchSize + 1)
   }
 }

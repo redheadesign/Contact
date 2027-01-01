@@ -5,12 +5,17 @@ function webkJob(action, key, page, id, profile, idsOnly = false) {
   const slot = Symbol.for('contact.webk.job')
   const marker = Symbol.for('contact.webk.list')
   const here = () => location.origin === 'https://web.telegram.org' && /^\/k\/?$/.test(location.pathname)
+  const waiting = job => job.profile && job.nextMs
+    ? { status: 'waiting', nextMs: job.nextMs } : { status: 'waiting' }
+  const clearJob = job => {
+    clearTimeout(job.timer)
+    clearTimeout(job.tick)
+    delete job.wake
+    if (window[slot] === job) delete window[slot]
+  }
   if (!here()) return { status: 'unavailable' }
   if (action === 'clear') {
-    if (window[slot]?.key === key) {
-      clearTimeout(window[slot].timer)
-      delete window[slot]
-    }
+    if (window[slot]?.key === key) clearJob(window[slot])
     return { status: 'cancelled' }
   }
   if (action === 'poll') {
@@ -20,16 +25,20 @@ function webkJob(action, key, page, id, profile, idsOnly = false) {
       // The native poll is already awake even when a hidden webview
       // coalesces its timers. Advance only this job's pending DOM check.
       job.wake?.()
-      return { status: 'waiting' }
+      if (!job.result) return waiting(job)
     }
-    if (job.profile && job.result.status === 'ok' && !job.currentProfile()) {
-      clearTimeout(job.timer)
-      delete window[slot]
-      return { status: 'cancelled' }
+    if (job.profile && job.result.status === 'ok') {
+      // The fallback timer can finish before the host's next poll. Reject
+      // that snapshot on any new blocker or route change. A different
+      // route does not mean the user went offline or requested a stop.
+      const issue = job.claimIssue()
+      if (issue) {
+        clearJob(job)
+        return job.result.metrics ? { status: issue, metrics: job.result.metrics } : { status: issue }
+      }
     }
     if (job.result.members?.length && !job.hasProfile()) {
-      clearTimeout(job.timer)
-      delete window[slot]
+      clearJob(job)
       return { status: 'unavailable' }
     }
     // Keep individual WebView2/WKWebView callbacks small even if most of
@@ -37,8 +46,7 @@ function webkJob(action, key, page, id, profile, idsOnly = false) {
     if (job.result.members?.length > 128) {
       return { status: 'batch', members: job.result.members.splice(0, 128) }
     }
-    clearTimeout(job.timer)
-    delete window[slot]
+    clearJob(job)
     return job.result
   }
   if (id && window[marker] !== page) return { status: 'stale' }
@@ -61,31 +69,23 @@ function webkJob(action, key, page, id, profile, idsOnly = false) {
       document.querySelector('#column-right .shared-media-container.active .profile-name .peer-title')
         ?.dataset.peerId === id,
   }
-  if (window[slot]) clearTimeout(window[slot].timer)
+  if (window[slot]) clearJob(window[slot])
   window[slot] = job
   const detached = () => window[slot] !== job || !here()
   let blocked
   const stop = () => detached() || (idsOnly && !!(blocked ??= webkBlocker()))
   async function run() {
     if (stop()) return { status: blocked || 'cancelled' }
-      const wait = (ms = 120) => new Promise(resolve => {
-        const wake = () => {
-          if (job.wake !== wake) return
-          delete job.wake
-          clearTimeout(timer)
-          resolve()
-        }
-        const timer = setTimeout(wake, ms)
-        job.wake = wake
-      })
-    if (profile) {
-      const metrics = profile.measure ? { depth } : undefined
-      const result = await webkProfile(profile.id, profile.channel, stop, wait, profile.retry, metrics)
-      if (metrics) result.metrics = metrics
-      const hash = location.hash
-      job.currentProfile = () => !webkGroupsLocked() && location.hash === hash
-      return result
-    }
+    const wait = (ms = 120) => new Promise(resolve => {
+      const wake = () => {
+        if (job.wake !== wake) return
+        delete job.wake
+        clearTimeout(job.tick)
+        resolve()
+      }
+      job.tick = setTimeout(wake, ms)
+      job.wake = wake
+    })
     if (!id) {
       const result = await webkGroups(stop, idsOnly, wait)
       if (!stop() && ['ok', 'partial'].includes(result.status)) window[marker] = page
@@ -101,11 +101,40 @@ function webkJob(action, key, page, id, profile, idsOnly = false) {
     if (idsOnly) blocked ??= webkBlocker()
     job.result = blocked ? { status: blocked } : result
   }
-  run().then(finish, () => finish({ status: 'unsupported' }))
+  if (profile) {
+    const metrics = profile.measure ? { depth } : undefined
+    const steps = webkProfileSteps(profile.id, profile.channel, stop, profile.retry, metrics)
+    // WebView2 can suspend JS timers in a hidden window. A native poll and
+    // the fallback timer share one synchronous step and one completion.
+    const advance = () => {
+      if (detached() || job.result) return
+      clearTimeout(job.tick)
+      try {
+        const step = steps.next()
+        if (!step.done) {
+          job.nextMs = step.value
+          job.tick = setTimeout(advance, 120)
+          return
+        }
+        delete job.wake
+        delete job.nextMs
+        const hash = location.hash
+        job.claimIssue = () => webkBlocker(metrics) || (location.hash !== hash && 'moved')
+        if (metrics) step.value.metrics = metrics
+        finish(step.value)
+      } catch {
+        finish({ status: 'unsupported' })
+      }
+    }
+    job.wake = advance
+    advance()
+  } else {
+    run().then(finish, () => finish({ status: 'unsupported' }))
+  }
   // Expire the in-page result even if the native caller has disappeared.
   const expire = () => {
-    if (window[slot]?.key === key) delete window[slot]
+    if (window[slot] === job) clearJob(job)
   }
   job.timer = setTimeout(expire, 115000)
-  return { status: 'waiting' }
+  return waiting(job)
 }

@@ -52,7 +52,7 @@ import { hasCodexEvidence } from './evidence'
 import { WebImport } from './WebImport'
 import { connectWeb } from './webConnection'
 import { hasPeer, startProfiles, type ProfileProgress } from './profileQueue'
-import { runProfilePipeline } from './profilePipeline'
+import { codexPauseMessage, runProfilePipeline } from './profilePipeline'
 import { LocalPhotos } from './parts'
 import { collectPhotos, type Photo } from './photos'
 import { chatPhotos, type WebChat } from './commonChats'
@@ -419,9 +419,9 @@ export function Desk(props: {
           resize:(runId,workers)=>invoke('telegram_web_pool',{runId,workers}),
           capacity:()=>invoke('telegram_web_capacity'),
           cancelCodex:()=>{ void invoke('codex_cancel',{kind:'analyze'}).catch(()=>{}) },
-          onCodexError:()=>{if (controller.current === handle) {
+          onCodexError:(error)=>{if (controller.current === handle) {
             showProgress(undefined)
-            setProblem('Codex на паузе. Сбор профилей продолжается.')
+            setProblem(codexPauseMessage(error))
           }},
         })
       } else {
@@ -835,11 +835,13 @@ export function Desk(props: {
                   {page === 'loading' && <p className="muted">Получаем сведения профиля…</p>}
                   {page === 'analysis' && <Analysis run={active.length ? runAnalysis : undefined} index={index} photos={photoCount} total={totalTg}
                     profiles={!demo ? {queue:data.profileRun, live:profileMeter, count:active.filter(hasPeer).length,
-                      start:startProfileAnalysis} : undefined}
+                      start:startProfileAnalysis,
+                      debugResume:!!updates.debug && !busy && !request && !changes && !hasPass && !updates.next
+                    } : undefined}
                     summary={summary} scope={scope} select={selectScope} missing={active.filter(profileMissing).length}
                     progress={progress} readiness={readiness}
                     running={running} problem={problem} pause={pauseAnalysis}
-                    resume={() => void resumeAnalysis()}
+                    resume={() => { if (!working.current) void resumeAnalysis() }}
                     assistant={() => open('assistant')}
                     refresh={!demo && totalTg ? () => startPhotos() : undefined}
                     choose={f => { if (summary) selectScope('all', f); else { filter(f); close() } }} />}

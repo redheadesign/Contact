@@ -555,6 +555,12 @@ fn main() {
             if invoke.message.webview_ref().label() != "main" {
                 return false;
             }
+            #[cfg(contact_debug)]
+            if invoke.message.command() == "debug_resume_tick" {
+                let resume: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool =
+                    tauri::generate_handler![debug::resume::debug_resume_tick];
+                return resume(invoke);
+            }
             commands(invoke)
         })
         .build(context)
