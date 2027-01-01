@@ -459,7 +459,13 @@ fn run(app: &AppHandle, group: Option<&str>, ids_only: bool) -> Reply<Value> {
                 }
                 return checked(response, group.is_some());
             }
-            std::thread::sleep(Duration::from_millis(if ids_only { 105 } else { 180 }));
+            // Only wake the local DOM checks sooner for the ID-only pass.
+            // Keep the original bounds, overlap and end-of-page waits.
+            std::thread::sleep(Duration::from_millis(match (ids_only, group.is_some()) {
+                (true, false) => 64,
+                (true, true) => 85,
+                (false, _) => 180,
+            }));
         }
     })();
     let _ = window.eval(script("clear", key, page, group));
@@ -529,7 +535,10 @@ pub fn telegram_web_capacity(session: State<'_, Session>) -> Reply<Value> {
     #[cfg(not(contact_debug))]
     let ceiling = 0;
     let (grow, pressure) = pool::headroom();
-    Ok(json!({"ceiling": ceiling, "grow": grow, "pressure": pressure}))
+    Ok(
+        json!({"ceiling": ceiling, "grow": grow, "pressure": pressure,
+        "singleForChannels": cfg!(windows)}),
+    )
 }
 
 #[tauri::command]

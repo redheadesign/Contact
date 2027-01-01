@@ -82,6 +82,10 @@ async function webkRoster(id, cancelled, idsOnly = false, wait = ms => new Promi
   const readRows = (list) => {
     for (const row of list.querySelectorAll('.chatlist-chat[data-peer-id]')) {
       const uid = row.dataset.peerId
+      // The ID-only preparation revisits a growing list as Web K appends
+      // pages. Don't force layout on thousands of already verified rows.
+      // A recycled node with a new ID must still pass every identity check.
+      if (idsOnly && people.has(uid)) continue
       const current = rows.get(row)
       // Some builds render the username or a labelled bio after the name.
       if (current?.id === uid && (current.username || !row.querySelector('.dialog-subtitle .username')) &&

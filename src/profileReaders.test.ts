@@ -125,6 +125,44 @@ describe('bounded parallel Web K reads',()=>{
     expect(new Set(seen).size).toBe(450)
     expect(options.read().profileRun?.throughput?.workers).toBe(4)
   })
+  it('keeps linked profiles on one WebView2 reader during a long run',async()=>{
+    vi.useFakeTimers()
+    const {options,seen,peak,sizes}=rig(240,4)
+    const work=collectProfiles({...options,capacity:async()=>({
+      ceiling:0,grow:true,pressure:false,singleForChannels:true,
+    })})
+    await vi.runAllTimersAsync()
+    await work
+    expect(peak()).toBe(1)
+    expect(sizes).toEqual([0])
+    expect(new Set(seen).size).toBe(240)
+  })
+  it('allows a temporary trial, then drains to one reader without losing a queued profile',async()=>{
+    vi.useFakeTimers()
+    const {options,seen,sizes,peak}=rig(220,4)
+    const work=collectProfiles({...options,capacity:async()=>({
+      ceiling:seen.length>=30 && seen.length<110 ? 2 : 0,
+      grow:true,pressure:false,singleForChannels:true,
+    })})
+    await vi.runAllTimersAsync()
+    await work
+    expect(peak()).toBe(2)
+    expect(sizes).toEqual([2,1,0])
+    expect(seen).toHaveLength(220)
+    expect(new Set(seen).size).toBe(220)
+  })
+  it('still calibrates the pool for a queue without channel access',async()=>{
+    vi.useFakeTimers()
+    const {options,seen,peak}=rig(120,4)
+    for (const item of options.read().profileRun!.items) delete item.channel
+    const work=collectProfiles({...options,capacity:async()=>({
+      ceiling:0,grow:true,pressure:false,singleForChannels:true,
+    })})
+    await vi.runAllTimersAsync()
+    await work
+    expect(peak()).toBe(4)
+    expect(new Set(seen).size).toBe(120)
+  })
   it('applies a live ceiling, drains before shrinking, and tests growth when cleared',async()=>{
     vi.useFakeTimers()
     const {options,seen,sizes}=rig(420,4)

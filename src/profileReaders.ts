@@ -6,7 +6,7 @@ export const parallelThreshold = 24
 export type Trial = {workers:number; received:number; attempts:number; ms:number}
 export type Throughput = {workers:number; trials:Trial[]}
 export type Resize = (runId:string, workers:number)=>Promise<number>
-export type ReaderCapacity = {ceiling:number; grow:boolean; pressure:boolean}
+export type ReaderCapacity = {ceiling:number; grow:boolean; pressure:boolean; singleForChannels?:boolean}
 export type CheckCapacity = ()=>Promise<ReaderCapacity>
 type Read = {card?:Contact; reply?:ProfileReply}
 type Result = {lane:number; item:ProfileItem; value:Read} | {lane:number; error:unknown}
@@ -62,6 +62,7 @@ export async function* readQueue({runId,pending,resize,capacity,stats,live,now,b
   // The machine may be busy only during the initial group scan. Never
   // strand a long queue on one reader because of that single observation.
   const managed=!!resize && !!capacity && pending.length>=parallelThreshold
+  const withChannels=pending.some(item=>item.channel==='linked')
   let ceiling=16, grow=true, checkAt=0, retryAt=Infinity, failures=0
   const recheckLater=()=>{
     retryAt=now()+Math.min(240000,30000*2**Math.min(3,failures++))
@@ -72,7 +73,10 @@ export async function* readQueue({runId,pending,resize,capacity,stats,live,now,b
     const info=await capacity!()
     if(!info || !Number.isInteger(info.ceiling) || info.ceiling<0 || info.ceiling>16) return false
     const previous=ceiling
-    ceiling=info.ceiling || 16
+    // A matched peer alone isn't a successful channel read. Paired WebView2
+    // views can return a valid identity before the full card and feed arrive.
+    // A short-lived Debug trial can opt in to more lanes. Expiry drains them.
+    ceiling=info.ceiling || (withChannels && info.singleForChannels ? 1 : 16)
     grow=info.grow && !info.pressure
     if(info.pressure) ceiling=Math.min(ceiling,Math.max(1,Math.floor(width/2)))
     if(ceiling>previous && width<ceiling) {

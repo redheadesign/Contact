@@ -202,6 +202,28 @@ try {
   }, [row(82, 'Second'), row(83, 'Third')])
   assert.deepEqual((await read()).members.map(m => m.id), ['81', '82', '83'])
 
+  await profile({ rows: row(101, 'First') + row(102, 'Second'), count: '3 members' })
+  const prepared = await page.evaluate(async () => {
+    const [fixed, recycled] = document.querySelectorAll('#list .chatlist-chat')
+    const layout = fixed.getClientRects.bind(fixed)
+    let checks = 0
+    fixed.getClientRects = () => { checks++; return layout() }
+    let phase = 0
+    const roster = await webkRoster('-55', () => window.abortScan, true, async ms => {
+      if (checks && phase++ === 0) recycled.dataset.peerId = '104'
+      else if (phase === 2) {
+        recycled.dataset.peerId = '103'
+        recycled.querySelector('.peer-title').dataset.peerId = '103'
+      }
+      await new Promise(resolve => setTimeout(resolve, ms))
+    })
+    return { roster, checks, touched: window.touched }
+  })
+  assert.deepEqual(prepared, {
+    roster: { status: 'ok', members: [{ id: '101' }, { id: '102' }, { id: '103' }] },
+    checks: 1, touched: ['members'],
+  })
+
   await profile({ rows: row(20, 'Hidden'), hidden: true })
   assert.deepEqual(await read(), { status: 'hidden', members: [] })
   assert.deepEqual(await page.evaluate(() => window.touched), [])

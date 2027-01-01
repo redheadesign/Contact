@@ -84,9 +84,10 @@ async function webkGroups(cancelled, skipPhotos = false, wait) {
   const missing = new Set()
   const end = Date.now() + 30000
   const finish = status => ({ status, groups: ['ok', 'partial'].includes(status) ? [...found.values()] : [] })
-  const pause = () => wait ? wait(110) : new Promise(resolve => setTimeout(resolve, 110))
+  const frame = skipPhotos ? 64 : 110
+  const pause = () => wait ? wait(frame) : new Promise(resolve => setTimeout(resolve, frame))
   let folder
-  for (let tries = 0; tries < 25; ++tries) {
+  for (let tries = 0; tries < Math.ceil(2750 / frame); ++tries) {
     if (cancelled()) return finish('cancelled')
     if (webkGroupsLocked()) return finish('login')
     folder = webkGroupFolder()

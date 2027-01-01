@@ -139,6 +139,11 @@ try {
   const virtual = await list()
   assert.equal(virtual.status, 'ok')
   assert.deepEqual(virtual.groups.map(g => g.title), Array.from({ length: 29 }, (_, i) => 'Group ' + i))
+  const idsOnly = await page.evaluate(() => webkGroups(() => window.abortScan, true))
+  assert.equal(idsOnly.status, 'ok')
+  assert.deepEqual(idsOnly.groups.map(({ id, title }) => [id, title]),
+    virtual.groups.map(({ id, title }) => [id, title]))
+  assert.ok(idsOnly.groups.every(group => !group.avatar))
   assert.deepEqual(await page.evaluate(() => window.presses), [])
   await page.evaluate(() => setTimeout(() => { window.abortScan = true }, 250))
   assert.deepEqual(await list(), { status: 'cancelled', groups: [] })
