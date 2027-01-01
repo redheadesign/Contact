@@ -92,6 +92,178 @@ describe('current employment, synthetic controls', () => {
   })
 })
 
+describe('details next to an employment statement', () => {
+  it.each([
+    ['Я работаю в Сбере и веду канал о дизайне', 'Сбер'],
+    ['Работаю в Альфа-Банке (малый бизнес)', 'Альфа-Банк'],
+    ['Я в Т-Банке отвечаю за дизайн', 'Т-Банк'],
+    ['Работаю дизайнером в Т-Банке с 2023 года', 'Т-Банк'],
+    ['Веду продуктовую аналитику в Яндексе', 'Яндекс'],
+    ['Product Designer at T-Bank (ex-Yandex)', 'Т-Банк'],
+    ['Продуктовый дизайнер в Авито. Ищу стажёра в свою команду', 'Авито'],
+    ['Я работаю в Альфа-Банке. Для связи пишите в личку', 'Альфа-Банк'],
+    ['Клиент — Т-Банк. Дизайнер в Ozon', 'Ozon'],
+    ['Product Designer at Yandex Market since 2020', 'Яндекс Маркет'],
+    ['Я аналитик в Сбере, отдел мониторинга рисков. Раньше занимался логистикой.', 'Сбер'],
+    ['Сейчас я продакт в Авито, до этого делал игры.', 'Авито'],
+    ['После трёх лет в Сбере перешла в Яндекс. Сейчас здесь проектирую карты.', 'Яндекс'],
+    ['Инженер данных в штате Сбера, сейчас занимаюсь качеством витрин.', 'Сбер'],
+    ['Моё основное место работы — Т-Банк. Пилю SDK для мобильных разработчиков.', 'Т-Банк'],
+    ['Работаю в Т-Банке с марта 2022 года, отвечаю за переводы', 'Т-Банк'],
+    ['Я работаю в VK Tech. Мы ищем разработчика в команду платформы данных.', 'VK Tech'],
+    ['I work at Apple. Hiring for our design team in London.', 'Apple'],
+    ['Работаю в Яндекс Маркете — развиваю кабинет продавца', 'Яндекс Маркет'],
+    ['Дизайнер в СберТехе — команда внутренних сервисов', 'СберТех'],
+    ['I joined T-Bank in 2022 and still work there as a data analyst.', 'Т-Банк'],
+    ["I'm a software engineer at Microsoft (Azure, developer experience).", 'Microsoft'],
+    ['I currently work at Google, in the Search infrastructure group.', 'Google'],
+    ['I work at JetBrains on the IDE performance team. Previously at Google.', 'JetBrains'],
+    ['Senior Product Manager at Amazon — seller tools. Before this I was a designer at Apple.', 'Amazon'],
+    ['I work at Figma as a product designer on the editor team. Ex-Microsoft.', 'Figma'],
+    ['Работаю менеджером продукта в Wildberries с осени 2021-го.', 'Wildberries'],
+    ['Я работаю в МТС уже четвёртый год. Для связи по митапам пишите в личку.', 'МТС'],
+  ])('links the employer to the original source for %s', (bio, company) => {
+    const c = card({bio})
+    const batch = makeBatch([c])
+    const index = batch.companies.indexOf(company) + 1
+    expect(analyzeContact(c)).toMatchObject({company, confidence:'high'})
+    expect(index).toBeGreaterThan(0)
+    expect(acceptRow(c, batch, [1,1,index,0,[1],[]])?.company).toBe(company)
+    for (const other of batch.companies.filter(v => v !== company)) {
+      expect(acceptRow(c, batch, [1,1,batch.companies.indexOf(other)+1,0,[1],[]])?.company).toBe('')
+    }
+  })
+
+  it.each([
+    'Работаю в Альфа-Банке (подрядчик)',
+    'Работаю в Ozon (бывший сотрудник)',
+    'Работаю в Т-Банке с 2019 по 2022',
+    'Дизайнер в Т-Банке с 2099 года',
+    'Работаю в Telegram с 2020 года',
+    'Я в Figma отвечаю за дизайн',
+    'Коллега в Яндексе отвечает за дизайн',
+    'Работаю в Сбере и веду канал. Уволилась',
+    'Работаю в Яндексе и веду канал как подрядчик',
+    'Дизайнер в Ozon. Ищу работу в Т-Банке',
+    'Клиент — Т-Банк. Дизайнер в Т-Банке',
+    'Product Designer at Ozon (ex-Ozon)',
+    'Дизайнер в Т-Банке (экс-аналитик)',
+    'Ищу стажёра. Дизайнер в Сбере',
+    'Ищу стажёра в свою команду. Дизайнер в Т-Банке',
+    'Ищу коллегу в Сбер. Для связи пишите в личку',
+    'Вакансия. Дизайнер в Яндексе с 2023 года',
+    'Работаю в Яндекс Маркете с декабря 2099 года',
+    'Работаю в СберТехе по договору',
+    'Работаю в Т-Банке (внештатный сотрудник)',
+    'Работаю в Т-Банке с марта 2021 года по ноябрь 2022 года',
+    'Я работаю в Ozon. Ищу новую работу в свою команду',
+    'Я работаю в Ozon. Ищу клиента в свою команду',
+    'Мой друг, теперь дизайнер в Т-Банке',
+    'Сестра, теперь в Яндексе',
+    'She, now CTO at Ozon',
+    'I joined an Ozon webinar in 2023',
+    'I joined Google in 2020 and left in 2023',
+    'I work at Apple on a contract',
+    'I work at Google. Hiring for our client in Berlin',
+    'I am a contractor at Google on the developer tools team',
+    'I work at Notion as a freelance designer',
+    'Дизайнер в Ozon. Раньше работал в Ozon.',
+  ])('does not drop a material qualifier in %s', bio => {
+    const c = card({bio})
+    const batch = makeBatch([c])
+    expect(analyzeContact(c).company).toBe('')
+    for (const [i] of batch.companies.entries())
+      expect(acceptRow(c, batch, [1,1,i+1,0,[1],[]])?.company).toBe('')
+  })
+  it('keeps incidental recruiting and client roles out of the accepted answer', () => {
+    const c = card({bio:'Я аналитик в Сбере. Мы ищем разработчика в команду продуктов.'})
+    expect(analyzeContact(c)).toMatchObject({role:'аналитик',company:'Сбер'})
+    const batch = makeBatch([c])
+    expect(batch.roles).toContain('аналитик')
+    expect(batch.people[0].fragments[0].text).toContain('ищем')
+    const intro = card({bio:'Работаю в Альфа-Банке. Для связи пишите на example@example.invalid'})
+    expect(analyzeContact(intro).company).toBe('Альфа-Банк')
+    expect(JSON.stringify(makeBatch([intro]))).not.toContain('example')
+  })
+
+  it('distinguishes a first-person responsibility from a literal title', () => {
+    for (const bio of ['Яндекс — мой работодатель с 2022 года', 'Веду дизайн платежей в Яндексе',
+      'Строю дизайн-систему в Яндексе', 'Работаю в Яндексе над инфраструктурой',
+      'My day job is building maps at Yandex', 'Уже третий год работаю в Яндексе']) {
+      expect(analyzeContact(card({bio}))).toMatchObject({company:'Яндекс',role:''})
+    }
+    for (const bio of ['Мой друг ведёт дизайн в Яндексе', 'Яндекс — мой работодатель с 2099 года',
+      'Я работаю в Яндексе по договору', 'My day job is building maps for Yandex',
+      'Я работаю в Figma над прототипом', 'Строю дизайн-систему для Яндекса',
+      'Дизайнер в Ozon. Сейчас на контракте', 'I work at Google as a contractor']) {
+      expect(analyzeContact(card({bio})).company).toBe('')
+    }
+  })
+
+  it('preserves title and seniority when the current project follows the employer', () => {
+    expect(analyzeContact(card({bio:'Engineering manager at Alfa-Bank, currently leading the mobile team.'})))
+      .toMatchObject({company:'Альфа-Банк',role:'Engineering manager'})
+    expect(analyzeContact(card({bio:'Staff product designer at T-Bank'})))
+      .toMatchObject({company:'Т-Банк',role:'Staff product designer'})
+  })
+})
+
+describe('a cited Codex decision and local validation', () => {
+  const vote = (c: Contact, name: string, relation = 1) => {
+    const batch = makeBatch([c])
+    const index = batch.companies.indexOf(name) + 1
+    expect(index).toBeGreaterThan(0)
+    return acceptRow(c, batch, [1,relation,index,0,[1],[]])!
+  }
+  it.each([
+    ['С весны я в команде Альфа-Банка, отвечаю за доступность мобильного приложения.', 'Альфа-Банк'],
+    ['Руковожу группой машинного обучения в Яндексе. Здесь пишу про поиск.', 'Яндекс'],
+    ['Живу в Казани, работаю в Сбере инженером по нагрузочному тестированию.', 'Сбер'],
+    ['Я из Ozon, веду команду разработки личного кабинета продавца.', 'Ozon'],
+    ['В Авито я отвечаю за антифрод. До этого занимался доставкой в Ozon.', 'Авито'],
+    ['Joined Microsoft last summer and still work here as a cloud architect.', 'Microsoft'],
+  ])('only promotes a narrative with an explicit, cited decision: %s', (bio,company) => {
+    const c = card({bio})
+    expect(analyzeContact(c).company).toBe('')
+    expect(vote(c,company,5).company).toBe('')
+    expect(vote(c,company,7).company).toBe('')
+    const accepted = vote(c,company)
+    expect(accepted.company).toBe(company)
+    expect(evidenceDetails(accepted).label).toBe('Указано в профиле')
+    expect(JSON.stringify(makeBatch([c]))).not.toContain('modelClaim')
+    expect(analyzeContact({...accepted,bio:'Личный блог'}).company).toBe('')
+    expect(vote({...c,manual:['company'],company:'МТС'},company).company).toBe('МТС')
+  })
+
+  it.each([
+    ['Моя подруга руководит командой в Яндексе.', 'Яндекс'],
+    ['Я из Ozon, собираю марки.', 'Ozon'],
+    ['Я из Ozon, отвечаю за дизайн как подрядчик.', 'Ozon'],
+    ['Я в команде клиента Т-Банка, проектирую интерфейсы.', 'Т-Банк'],
+    ['Я в команде Яндекса, веду команду дизайна. Оплата по договору.', 'Яндекс'],
+    ['Я руковожу группой разработчиков в Сбере, но уже уволился.', 'Сбер'],
+    ['Руковожу группой в другой компании. В гостях CTO из Сбера.', 'Сбер'],
+    ['В Авито я отвечаю за антифрод. До этого занимался доставкой в Ozon.', 'Ozon'],
+    ['Joined Microsoft for a webinar and still work here as a freelancer.', 'Microsoft'],
+    ['Инженер данных в штате Сбера до 2020 года.', 'Сбер'],
+  ])('rejects a wrong positive vote: %s', (bio,company) => {
+    expect(vote(card({bio}), company).company).toBe('')
+  })
+
+  it('only credits the supported publication and invalidates a changed source', () => {
+    const p = post('Руковожу командой дизайна в Сбере.')
+    const source = card({channelPosts:[p]})
+    const reviewed = vote(source,'Сбер')
+    expect(evidenceDetails(reviewed).label).toBe('В публикации')
+    expect(analyzeContact({...reviewed,channelPosts:[{...p,forwarded:true}]}).company).toBe('')
+    expect(vote(card({channelTitle:p.text}),'Сбер').company).toBe('')
+    expect(vote(card({intro:p.text}),'Сбер').company).toBe('')
+    const batch = makeBatch([source])
+    expect(acceptRow(source,batch,[1,1,1,0,[2],[]])).toBeNull()
+    expect(acceptRow({...source,channelPosts:[]},batch,[1,1,1,0,[1],[]])).toBeNull()
+  })
+})
+
 describe('local discovery', () => {
   it('uses the cited publication, never another post or a remote URL, and keeps IDs off the wire', () => {
     const c = card({

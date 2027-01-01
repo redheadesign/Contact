@@ -1,5 +1,6 @@
-import { canonicalCompany, companyBrand, knownCompanies } from './companies'
+import { canonicalCompany, companyBrand, companyKey, knownCompanies } from './companies'
 import { normalize, title, workContext, workingTitle } from './text'
+import { claimedWorkplace, continuedEmployment, profileNote, responsibility, workplaceDetail } from './workplaceDetails'
 import type { Batch, Fragment, Row } from './batchTypes'
 import type { Contact } from './model'
 
@@ -23,12 +24,12 @@ export type Proof = {
   basis?: Fragment[]
 }
 
-const past = /(?:^|[^\p{L}])(?:ex|former(?:ly)?|previously|left|quit|worked|used to|no longer|бывш\p{L}*|экс|уш[её]л\p{L}*|ушл[аи]|увол\p{L}*|покинул[аи]?|был[аи]?|работал[аи]?|раньше|ранее|уход\p{L}*|не работаю|больше не|уже не|прошл\p{L}*)(?!\p{L})/iu
+const past = /(?:^|[^\p{L}])(?:ex|former(?:ly)?|previously|left|quit|worked|used to|no longer|before (?:this|that) i was|до этого|бывш\p{L}*|экс|уш[её]л\p{L}*|ушл[аи]|увол\p{L}*|покинул[аи]?|был[аи]?|работал[аи]?|раньше|ранее|уход\p{L}*|не работаю|больше не|уже не|прошл\p{L}*)(?!\p{L})/iu
 function former(text: string) {
   const until = text.match(/(?:до\s+|until\s+|(?:19|20)\d\d\s*[-–—]\s*)((?:19|20)\d\d)(?!\d)/iu)
   return past.test(text) || !!until && Number(until[1]) <= new Date().getFullYear()
 }
-const thirdParty = /(?:^|[^\p{L}])(?:looking|hiring|job|vacanc\p{L}*|internships?|customer|client|contractor|consultant|agency|partner|repost|forwarded|ищу|ищем|нужен|нужна|требуется|ваканси\p{L}*|нанима\p{L}*|найм\p{L}*|клиент\p{L}*|подряд\p{L}*|аутсорс\p{L}*|агентств\p{L}*|консульт\p{L}*|партн[её]р\p{L}*|для|репост|переслан\p{L}*|реклам\p{L}*|фриланс\p{L}*|собеседовани\p{L}*|проект с|совместно с|мечтаю|хочу|не|not|never)(?!\p{L})/iu
+const thirdParty = /(?:^|[^\p{L}])(?:looking|hiring|job|vacanc\p{L}*|internships?|interview\p{L}*|customer|client|contract(?:or)?|freelanc\p{L}*|consultant|agency|partner|repost|forwarded|ищу|ищем|нужен|нужна|требуется|ваканси\p{L}*|нанима\p{L}*|найм\p{L}*|клиент\p{L}*|подряд\p{L}*|внештатн\p{L}*|самозанят\p{L}*|договор\p{L}*|контракт\p{L}*|аутстафф\p{L}*|аутсорс\p{L}*|агентств\p{L}*|консульт\p{L}*|партн[её]р\p{L}*|для|репост|переслан\p{L}*|реклам\p{L}*|фриланс\p{L}*|собеседовани\p{L}*|проект с|совместно с|мечтаю|хочу|не|not|never)(?!\p{L})/iu
 const ambiguous = /^(?:альф[аеыу]|alpha|alfa|москв[аые]|спб|санкт-петербург\p{L}*|росси[ия]|казан[ьи]|moscow|london|remote|IT|ИТ|fintech|банке|финтехе|команде|компании|офисе)$/iu
 const employerSlugs = new Set(['alfa','tbank','sber','yandex','ozon','wb','avito','mts','kaspersky','vk','headhunter','google','microsoft','jetbrains','revolut','amazon'])
 const tool = /^(?:figma|фигм[ае]|telegram|телеграмм?е?|notion|jira|slack|photoshop|illustrator|miro|excel|powerpoint|blender)$/iu
@@ -50,8 +51,8 @@ function unique(values: string[]) {
 
 const clauses = /[\n;|!?•·,]+|\.\s+/
 const move = /(?:^|[;.!?|\n]\s*)(?:я )?(?:переш[её]л|перешла|перехожу)\s+(?:из [^,;.\n]+? )?в (.+)$/iu
-const now = /(?:^|[,;.!?|\n]\s*)(?:а )?(я )?(?:теперь|сейчас|ныне|now|currently)\s+/iu
-const oldJob = /^(?:ex|экс|former(?:ly)?|previously|ранее|раньше|работал[аи]?|(?:i )?worked)[-‑–—\s]/iu
+const now = /(?:^|[,;.!?|\n]\s*)(?:а )?(я )?(?:теперь|сейчас|ныне|now|currently)\s+(?!(?:leading|building|working on|работаю над|развиваю|занимаюсь|здесь) )/iu
+const oldJob = /^(?:ex|экс|former(?:ly)?|previously|before (?:this|that) i was|до этого|ранее|раньше|работал[аи]?|(?:i )?worked)[-‑–—\s]/iu
 
 // Only drop a separate historical clause if it names a different employer.
 // A date range, anonymous departure or denial still invalidates the claim.
@@ -66,6 +67,10 @@ function separateHistory(text: string) {
   for (const previous of old) {
     const names: string[] = []
     safeText(previous, names, [])
+    // A previous activity without an employer ("used to make games") does
+    // not contradict the separate present-tense job. Never ignore an exit.
+    const activity = previous.match(/^(?:раньше|ранее|до этого) (?:я )?(?:занимал(?:ся|ась)|делал[аи]?|разрабатывал[аи]?) ([\p{L} -]{1,60})\.?$/iu)
+    if (!names.length && activity && !past.test(activity[1]) && !thirdParty.test(activity[1])) continue
     if (!names.length || names.some(name => currentNames.includes(name))) return text
   }
   return active
@@ -74,10 +79,20 @@ function separateHistory(text: string) {
 function current(input: string) {
   // A later departure invalidates the entire earlier job, including its title.
   let text = input.trim().replace(/[^\S\n]+/g, ' ')
+    // A personal job description is distinct from a request for a job.
+    .replace(/^my (?:day )?job is (?=(?:building|designing|leading|developing) )/iu, 'I am ')
+    // Let separateHistory check that the former employer is actually different.
+    .replace(/\s+\(((?:ex|экс|formerly)[-‑–—\s][^()\n]{1,90})\)\.?$/iu, ' | $1')
   const moved = text.match(move)
   if (moved) text = 'теперь в ' + moved[1]
+  const tenure = text.match(/^после [\p{L}\d -]{1,24} (?:лет|года|месяцев) в (.{1,70}?) (?:я )?переш(?:ла|[её]л) в (.+)$/iu)
+  if (tenure && employer(tenure[1], 'label')) text = 'теперь в ' + tenure[2]
   const parts = text.split(now)
   if (parts.length > 1) {
+    // Don't detach a job from a third-person subject before a comma.
+    const subject = parts.at(-3) ?? ''
+    if (!parts.at(-2) && !/^(?:я |i |работаю )/iu.test(parts.at(-1)!) &&
+        /(?:^|\s)(?:друг|подруга|коллега|брат|сестра|сын|дочь|муж|жена|он|она|he|she|friend|colleague)$/iu.test(subject.trim())) return ''
     const latest = parts.at(-1)!
     // Keep an explicit «я» in authored posts. The captured subject is the
     // penultimate split item, and may be absent.
@@ -88,17 +103,71 @@ function current(input: string) {
   return past.test(text) && clauses.test(text) ? separateHistory(text) : text
 }
 
+// A standalone contact line or a clearly separate recruiting note can follow
+// a bio. Never shorten the quoted fragment or silence a denial or departure.
+// A named client must not become the author's employer in the same statement.
+function profileClauses(text: string, clients: Set<string>) {
+  const parts = text.split(/[\n;|•·]+|[.!?]\s+/).map(s => s.trim()).filter(Boolean)
+  if (parts.length < 2) return text
+  return parts.filter((part, i) => {
+    if (profileNote(part, i > 0)) return false
+    // "I build a tool for developers" is about the audience, not a second
+    // employment relationship. A named client or contractor still blocks it.
+    if (i > 0 && /^(?:делаю|разрабатываю|пилю|строю|создаю) [\p{L} -]{1,50} для (?:[\p{L}-]+ )?(?:разработчиков|дизайнеров|инженеров|пользователей|аналитиков)\.?$/iu.test(part) &&
+        !thirdParty.test(part.replace(/ для /iu,' '))) {
+      const mentions: string[] = []
+      safeText(part, mentions, [])
+      if (!mentions.length) return false
+    }
+    const client = part.match(/^(?:клиент|client)\s*[:—–-]\s*(.+)$/iu)
+    if (!client) return true
+    const name = employer(client[1], 'label')
+    if (!name) return true
+    clients.add(name)
+    return false
+  }).join(' | ')
+}
+
+// Limit extra detail to a known employer and a bounded qualifier. Don't turn
+// arbitrary text after a brand into proof of employment or infer a job title
+// from an area of responsibility.
+function workplace(input: string, context: 'label' | 'in' | 'claim') {
+  const base = workplaceDetail(input)
+  if (!base) return employer(input, context)
+  const key = companyKey(base).replace(/[‑–]/g, '-')
+  return knownCompanies.has(key) ? employer(base, context) : ''
+}
+
 function declarations(active: string, message = false) {
   const companies: string[] = [], roles: string[] = []
-  if (former(active) || thirdParty.test(active)) return {companies, roles}
-  for (const raw of active.split(clauses)) {
-    const phrase = raw.trim().replace(/^привет[!. ,]+/i, '').replace(/\.$/, '')
-    const self = /^(?:я|i am|i'm)\s*[—,:-]?\s+/i
+  if (former(active)) return {companies, roles}
+  const clients = new Set<string>()
+  if (thirdParty.test(active)) {
+    if (message) return {companies, roles}
+    active = profileClauses(active, clients)
+    if (thirdParty.test(active)) return {companies, roles}
+  }
+  const parts = active.replace(/\([^()\n]{1,80}\)/gu, note => note.replace(/,\s*/g,' ')).split(clauses)
+  for (const raw of parts) {
+    const phrase = continuedEmployment(raw.trim().replace(/^привет[!. ,]+/i, '').replace(/\.$/, '')
+      .replace(/^i (?:currently|now|still) (?=work at )/i, 'I '))
+    const self = /^(?:я|i(?: am|['’]m)(?: an?)?)\s*[—,:-]?\s+/i
     if (message && !self.test(phrase) && !/^(?:работаю|i work at|теперь в) /i.test(phrase)) continue
     const line = phrase.replace(self, '')
-    const statement = line.match(/^(?:работаю (?:в (?:(?:компании|команде) )?|на )|теперь в |(?:i )?work(?:ing)? (?:at|for) |(?:компания|employer|company)\s*[:=]\s*)(.+)$/i)
+    const team = responsibility(line) ||
+      (self.test(phrase) && line.match(/^(?:building|designing|leading|developing) [\p{L} -]{2,45} at (.{1,90})$/iu)?.[1])
+    if (team) {
+      companies.push(employer(team, 'label'))
+      continue
+    }
+    const statement = line.match(/^(?:работаю (?:в (?:(?:компании|команде) )?|на )|теперь в |(?:i )?work(?:ing)? (?:at|for) |employed by |(?:компания|employer|company)\s*[:=]\s*)(.+)$/i)
     if (statement) {
       let organization = statement[1]
+      const position = organization.match(/^(.{1,90}?) as (?:an? )?([\p{L} /-]{2,60}?)(?: on [\p{L} -]{1,50} team)?$/iu)
+      if (position && title.test(position[2]) && /^(?:(?:i )?work(?:ing)? (?:at|for)|employed by) /i.test(line)) {
+        organization = position[1]
+        roles.push(position[2])
+      }
       if (/^работаю /i.test(line)) {
         const words = organization.split(' ')
         for (const size of [2, 1]) {
@@ -111,20 +180,21 @@ function declarations(active: string, message = false) {
         }
       }
       const bareIn = /^(?:работаю|теперь) в (?!компании |команде )/i.test(line)
-      companies.push(employer(organization, bareIn ? 'in' : 'claim'))
+      companies.push(workplace(organization, bareIn ? 'in' : 'claim'))
       continue
     }
     const pair = line.replace(/^теперь |^работаю /i, '')
-      .match(/^(.{1,70}?)(\s+(?:в компании|в|из|at|from|—)\s+|\s*@\s*)(.{1,90})$/i)
+      .match(/^(.{1,70}?)(\s+(?:в компании|в штате|в|из|at|from|—)\s+|\s*@\s*)(.{1,90})$/i)
     const rawRole = pair ? pair[1] : line.replace(/^(?:теперь|работаю) /i, '').replace(/\s*\([^()]+\)$/, '')
     const role = /^работаю /i.test(line) ? workingTitle(rawRole) || rawRole : rawRole
     if (!title.test(role)) continue
     roles.push(role)
     if (pair) {
       const link = normalize(pair[2])
-      companies.push(employer(pair[3], link === 'из' || link === 'from' ? 'label' : link === 'в' ? 'in' : 'claim'))
+      companies.push(workplace(pair[3], link === 'из' || link === 'from' ? 'label' : link === 'в' ? 'in' : 'claim'))
     }
   }
+  if (companies.some(name => clients.has(name))) return {companies: [], roles: []}
   return {companies: unique(companies), roles: unique(roles)}
 }
 export function identify(text: string, fromMessage = false) {
@@ -135,6 +205,7 @@ export function identify(text: string, fromMessage = false) {
 type Signal = {
   // Kept out of the Fragment that is sent to Codex.
   target?: string
+  modelClaim?: string
   fragment: Fragment
   companies: string[]
   roles: string[]
@@ -235,7 +306,19 @@ function signals(c: Contact) {
     seen.set(key, index)
     const fragment: Fragment = { id: index + 1, source, text, ...(date ? { date } : {}) }
     const direct = label ? {companies: [], roles: []} : declarations(active, source !== 'bio')
-    list[index] = {fragment, target, companies: unique(companies), roles: unique(roles), direct,
+    const names = unique(companies)
+    let modelClaim: string | undefined
+    if (!label && !blocked && !ended && names.length && !direct.companies.length && (source !== 'intro' || date)) {
+      const claim = employer(claimedWorkplace(active), 'label')
+      if (claim && names.includes(claim)) {
+        // Keep the full masked text on the wire, but an explicitly separated
+        // former employer must never receive credit for the current claim.
+        const activeNames: string[] = []
+        if (names.length > 1 && raw !== active) safeText(active, activeNames, [])
+        if (names.length === 1 || activeNames.length && activeNames.every(n => n === claim)) modelClaim = claim
+      }
+    }
+    list[index] = {fragment, target, companies: names, roles: unique(roles), direct, modelClaim,
       team: team.test(active), work: work.test(active), ended, blocked, label}
   }
   add('bio', c.bio)
@@ -315,9 +398,14 @@ function corroborates(parts: Signal[], value: string, field: 'companies' | 'role
   return sources.size >= 2 && parts.some(s => s.team)
 }
 function supported(parts: Signal[], value: string, field: 'companies' | 'roles', relation: number) {
+  if (field === 'companies' && relation === 1 && parts.some(s => s.modelClaim === value)) return true
   const direct = parts.some(s => has(s.direct[field], value))
   return field === 'companies' && relation === 7 ? corroborates(parts, value, field) :
     direct || (field === 'roles' && corroborates(parts, value, field))
+}
+function confirmedBy(c: Contact, s: Signal, name: string) {
+  return has(s.direct.companies, name) || (s.modelClaim === name && c.proof?.relation === 1 &&
+    c.proof.company?.value === name && c.proof.company.grounds.some(g => sameFragment(g,s.fragment)))
 }
 function live(list: Signal[], finding: Finding | undefined, field: 'companies' | 'roles', relation: number) {
   if (!finding?.grounds.length) return ''
@@ -386,7 +474,7 @@ function evaluate(c: Contact, list: Signal[]): Insight {
   const company = !ended && (!proof?.basis || proof.company) && companies[0] || ''
   const reason = roleManual && !list.some(s => s.companies.length) ? undefined : proof?.review
   if (company) {
-    const direct = list.find(s => has(s.direct.companies, company))
+    const direct = list.find(s => confirmedBy(c, s, company))
     const based = direct && direct.fragment.source !== 'bio'
       ? sourceLabels[direct.fragment.source] + ' содержит прямое указание места работы.'
       : proof?.relation === 7 && !active.companies.length
@@ -471,7 +559,7 @@ export function evidenceDetails(c: Contact, field: 'company' | 'role' = 'company
     c.source === 'Пример' || c.source === 'Вручную' && !c.tgId && !!c.role)
   const key = field === 'company' ? 'companies' : 'roles'
   const value = row[field]
-  const direct = list.find(s => has(s.direct[key], value))
+  const direct = list.find(s => field === 'company' ? confirmedBy(c, s, value) : has(s.direct.roles, value))
   const indirect = !direct && !!value && c.proof?.[field]?.value === value
   const origin = direct?.fragment.source
   const explicit = origin === 'post' ? 'В публикации' : origin === 'channel' ? 'В описании канала' :

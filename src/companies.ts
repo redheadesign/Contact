@@ -40,7 +40,7 @@ employer(
   'tinkoff', 'tinkoff bank', 'tinkoff.ru',
 )
 employer('Яндекс', 'yandex', 'yandex', 'yandex.ru', 'яндексе', 'яндекса')
-employer('Яндекс Маркет', 'yandex', 'yandex market', 'яндекс.маркет')
+employer('Яндекс Маркет', 'yandex', 'yandex market', 'яндекс.маркет', 'яндекс маркете', 'яндекс маркета')
 employer('Яндекс Лавка', 'yandex', 'yandex lavka')
 employer('Яндекс Практикум', 'yandex', 'yandex practicum')
 employer('Яндекс Go', 'yandex', 'yandex go')
@@ -51,7 +51,8 @@ employer(
   'Сбер', 'sber', 'сбере', 'сбера', 'сбербанк', 'сбербанка', 'сбербанке',
   'сбербанк россии', 'sber', 'sberbank', 'sberbank.ru',
 )
-employer('СберТех', 'sber', 'sbertech')
+employer('СберТех', 'sber', 'sbertech', 'сбертехе', 'сбертеха')
+employer('JetBrains', 'jetbrains')
 employer('Ozon', 'ozon', 'озон', 'озоне', 'озона', 'ozon.ru')
 employer('Ozon Банк', 'ozon', 'озон банк', 'ozon bank')
 employer('Авито', 'avito', 'avito', 'avito.ru')
