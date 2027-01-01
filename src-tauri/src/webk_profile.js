@@ -112,7 +112,8 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
         // the conversation itself as a readiness signal for a person.
         const tail = peer !== id && chat.querySelector(
           '.bubbles.scrolled-down .bubbles-inner.is-broadcast:not(.bubbles-remover)')
-        const posts = tail && visible(tail)
+        const feedReady = !!tail && visible(tail)
+        const posts = feedReady
           ? tail.querySelectorAll('.bubble.channel-post[data-peer-id][data-mid][data-timestamp]') : []
         // Web K's ContactActions renders this row only after the full
         // stranger profile has resolved. Test presence, never click or
@@ -121,7 +122,8 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
           '.row.row-with-icon.hover-danger-effect:has(.row-icon) .row-title.danger')
         const channelPending = peer === id && !link &&
           !!pane.querySelector('.personal-channel, .personal-channel-name')
-        const snapshot = JSON.stringify([about, link?.channelId, link?.channelTitle, complete, channelPending,
+        const lastMessage = !!posts.length && !!posts[posts.length - 1].querySelector('.message')
+        const snapshot = JSON.stringify([about, link?.channelId, link?.channelTitle, complete, channelPending, feedReady, lastMessage,
           posts.length, posts[posts.length - 1]?.dataset.mid])
         const busy = pane.querySelector('.profile-name[aria-busy="true"], .personal-channel[aria-busy="true"]')
         if (previous !== snapshot || busy) {
@@ -132,13 +134,12 @@ async function webkProfile(id, channel, stop, wait = () => new Promise(resolve =
         // grace period. A late transition must settle independently.
         let delay = 900
         if (peer === id) {
-          if (channelPending) delay = 1800
+          if (channelPending) delay = 4200
           else if (complete) delay = 420
-          else if (!link && !about) delay = 1800
+          else if (!link && !about) delay = 4200
           else delay = about && link ? 550 : 700
-        } else if (posts.length && about && posts[posts.length - 1].querySelector('.message')) {
-          delay = 350
-        }
+        } else if (!feedReady || !posts.length) delay = 3200
+        else if (lastMessage && about) delay = 350
         if (!busy && now - ready >= delay && now - stableSince >= 250) {
           if (metrics && complete && !channelPending) metrics.complete = true
           if (metrics) metrics[peer === id ? 'settle' : 'feedSettle'] = now - ready

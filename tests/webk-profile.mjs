@@ -93,7 +93,7 @@ try {
       window.metrics = {}
       window.pending = webkProfile('42',null,() => window.abortScan,undefined,true,window.metrics)
     })
-    await page.clock.runFor(4500)
+    await page.clock.runFor(6500)
     return page.evaluate(async () => ({result: await window.pending, metrics: window.metrics}))
   }
   const fast = await measured(resolvedRow)
@@ -108,11 +108,29 @@ try {
     resolvedRow+'<div class="personal-channel-name">Loading</div>',
   ]) {
     const observed=await measured(slow)
-    assert.ok(!observed.metrics.complete && observed.metrics.settle>=1800)
+    assert.ok(!observed.metrics.complete && observed.metrics.settle>=4200)
   }
   const full = await measured(personal+resolvedRow+info(card.bio))
   assert.deepEqual(full.result,card)
   assert.equal(full.metrics.complete,true)
+  // Under load Web K can expose a username seconds before the bio
+  // and a broadcast header long before its last post is rendered.
+  await setup({user:''})
+  await page.evaluate(({body,post})=>{
+    setTimeout(()=>document.querySelector('.profile-content').insertAdjacentHTML('beforeend',body),2850)
+    const open=window.onhashchange
+    window.onhashchange=()=>{
+      open()
+      if(location.hash==='#-10')setTimeout(()=>{
+        document.querySelector('.bubbles-inner').insertAdjacentHTML('beforeend',post)
+      },2200)
+    }
+  },{body:info(card.bio)+personal+resolvedRow,post:post(4,'Late post','42')})
+  assert.deepEqual(await read(),{...card,channel:'@News_Design',channelBio:'Design news',
+    channelPosts:[{text:'Late post',date:date(4),authored:true}]})
+  await setup({user:''})
+  await page.evaluate(()=>setTimeout(()=>{window.abortScan=true},2200))
+  assert.deepEqual(await read(null),{status:'cancelled'})
 
   await setup({user:
     '<div class="search-super">' + info('Other bio') + '</div>' +
