@@ -51,6 +51,13 @@ export async function exerciseProfiles(page, snapshot) {
   assert.equal(await meter.getAttribute('aria-valuemax'),'4')
   assert.equal(await meter.getAttribute('aria-valuenow'),'1')
   await snapshot(page,'telegram-progress')
+  const fraction = await meter.evaluate(async el => {
+    const fill = el.querySelector('[data-slot=progress-bar-fill]')
+    await Promise.allSettled(fill.getAnimations().map(a => a.finished))
+    const track = fill.parentNode.getBoundingClientRect()
+    return (fill.getBoundingClientRect().right - track.left) / track.width
+  })
+  assert.ok(Math.abs(fraction - .25) < .003)
   await button('Пауза').click()
   await page.getByText('Обновление на паузе').waitFor()
   assert.deepEqual(await page.evaluate(()=>[window.fixture.batches.length, window.fixture.data.profileRun.items[0].state]),[0,'ready'])

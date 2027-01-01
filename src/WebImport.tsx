@@ -268,9 +268,8 @@ export function WebImport({ contacts, save, add, direct, photoMode, analyze, del
         </ProgressBar>
         <Button variant="ghost" className="link" onPress={() => { cancel(); wait(undefined) }}>Отменить</Button>
       </> : <>
-        <h2>{photoMode ? 'Фото контактов' : 'Вход в Telegram'}</h2>
-        <p className="muted">{photoMode ? 'Выберите чаты для обновления фотографий.' :
-          'Войдите, чтобы выбрать чаты и сохранить участников.'}</p>
+        <h2>{photoMode ? 'Фото контактов' : 'Контакты из чатов'}</h2>
+        {photoMode && <p className="muted">Выберите чаты для обновления фотографий.</p>}
         <Button variant="primary" className="primary" onPress={() => void connect()}>
           {error ? <><RefreshCw size={17} /> Повторить</> : <><QrCode size={17} /> Войти по QR-коду</>}
         </Button>

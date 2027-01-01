@@ -1,8 +1,8 @@
 /* Desktop frame. Each column owns its own scroll position. */
 :root {
   --rail: #f5f6fa;
-  --sub: #696e7b;
-  --picked: #eaf1ff;
+  --sub: #606574;
+  --picked: #e7f0ff;
   --quiet: #f3f5f8;
   --rail-width: 84px;
 }
@@ -31,12 +31,23 @@
   z-index: auto;
 }
 .rail {
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   align-items: center;
   height: 100%;
   gap: 5px;
   padding: 19px 6px 12px;
+}
+.rail-highlight {
+  position: absolute;
+  inset: 0 6px auto;
+  pointer-events: none;
+  z-index: -1;
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  border-radius: 15px;
+  transition: transform 0s var(--settle);
 }
 .contact-mark { margin-bottom: 20px; }
 .rail-item svg.lucide { width: 21px; height: 21px; }
@@ -64,8 +75,8 @@
   background: var(--well);
   color: var(--ink);
 }
-.rail-item[aria-current], .rail-updates {
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
+.rail .rail-item[aria-current], .rail .rail-updates {
+  background: transparent;
   color: var(--accent);
 }
 .workspace { height: 100%; width: 100%; min-width: 0; min-height: 0; }
@@ -111,6 +122,12 @@
   margin-right: auto;
   font-size: clamp(22px, 6.7cqi, 27px);
   letter-spacing: -.042em;
+}
+.directory-header h1[title] {
+  white-space: normal;
+  text-wrap: balance;
+  font-size: clamp(17px, 5.65cqi, 25px);
+  line-height: 1.17;
 }
 .directory .icon {
   width: 36px;
@@ -217,7 +234,8 @@
   background: var(--paper);
   --gutter: clamp(16px, 5cqi, 42px);
 }
-.pane { --measure: 510px; }
+.pane { --measure: 462px; }
+.pane:is(.pane-profile, .pane-add, .pane-edit) { --measure: 510px; }
 .pane[hidden] { display: none; }
 .pane-header {
   min-height: 74px;
@@ -228,12 +246,32 @@
   padding: 12px max(12px, 4cqi);
 }
 .pane-header > h2 { font-size: 21px; overflow-wrap: anywhere; }
+.pane-body > .stack > .button.link:last-child { align-self: center; }
+.pane-body > .stack > .mcp-config {
+  padding: 18px 18px 10px;
+  background: var(--quiet);
+}
+.mcp-config small { margin-top: 6px; }
+.mcp-config .link { align-self: start; padding-inline: 0; }
+.pane-mcp .check + .muted, .pane-mcp .option + .muted { margin-top: -7px; }
+.share-report { font-variant-numeric: tabular-nums; gap: 8px; }
+.share-report p:nth-child(-n+3) { display: flex; justify-content: space-between; gap: 12px; }
+.share-report p:nth-child(4) { border-top: 1px solid var(--line); padding-top: 10px; }
+.share-report p:nth-child(n+4) { color: var(--sub); }
+.share-report b { color: var(--ink); }
 .pane-header .icon {
   width: 36px;
   height: 36px;
   min-width: 36px;
   background: var(--quiet);
   color: var(--ink);
+}
+@container detail (width > 680px) {
+  .pane:not(.pane-profile) .pane-header {
+    width: var(--measure);
+    margin-inline: auto;
+    padding-inline: 0;
+  }
 }
 .pane-header:has(#telegram-toolbar:not(:empty)) > :not(#telegram-toolbar),
 #telegram-toolbar:empty { display: none; }
@@ -262,14 +300,37 @@
   justify-content: space-between;
 }
 .pane-settings .option > span small { margin: 0; }
-.pane-settings .option > svg:first-child { color: var(--ink); }
-.pane-settings .option { border-radius: 12px; }
-.pane-settings .privacy { margin-top: 14px; border-top: 1px solid var(--line); }
+.pane-settings .options { gap: 16px; }
+.settings-group {
+  background: var(--quiet);
+  border-radius: 18px;
+  padding: 4px;
+}
+.settings-group .option { position: relative; border-radius: 14px; min-height: 54px; }
+.settings-group .option > svg:first-child { color: var(--ink); }
+.settings-group .option + .option::before {
+  content: '';
+  position: absolute;
+  inset: -1px 14px auto 44px;
+  border-top: 1px solid var(--line);
+}
+.settings-group .option:is(:hover, [data-pressed]) { background: var(--paper); }
+.settings-group .option:is(:hover, [data-pressed])::before,
+.settings-group .option:is(:hover, [data-pressed]) + .option::before { visibility: hidden; }
 .pane-profile .pane-scroll { padding-block-start: clamp(20px, 4vh, 60px); }
 .pane-profile .pane-header + .pane-scroll { padding-block-start: 0; }
 .pane-assistant, .pane-tg, .pane-archive, .pane-analysis { --measure: 610px; }
 :is(.pane-assistant, .pane-archive) .pane-body { height: 100%; }
-.detail-pane .welcome { margin: auto; box-shadow: none; padding: 30px 20px; gap: 16px; }
+.detail-pane .welcome { margin: auto; box-shadow: none; padding: 30px 20px; gap: 14px; }
+.welcome .primary { width: min(100%, 290px); min-height: 46px; }
+.pane-tg .pane-scroll:has(.telegram-login) { display: flex; flex-direction: column; }
+.pane-tg .pane-body:has(.telegram-login) {
+  margin-block: auto;
+  padding-bottom: min(9vh, 68px);
+}
+.pane-body .connect.telegram-login { margin-block: 0; }
+.pane-tg .web-alternatives .button { font-weight: 500; color: var(--sub); }
+.pane-tg .web-alternatives .button:hover { color: var(--accent); }
 .welcome h2 { color: var(--ink); margin-bottom: 6px; text-wrap: balance; }
 .detail-pane .toast {
   position: absolute;
@@ -322,7 +383,4 @@
 }
 @media (prefers-color-scheme: dark) {
   :root { --rail: #191a1f; --sub: #acafbb; --picked: #263c61; --quiet: #2a2b33; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .directory .list-view__item, .shell button { transition: none; }
 }

@@ -12,6 +12,7 @@ import { exerciseAssistant } from './assistant-flow.mjs'
 import { exerciseSummary } from './summary-flow.mjs'
 import { exerciseProfiles } from './profile-flow.mjs'
 import { exerciseSharedChats } from './shared-chat-flow.mjs'
+import { exerciseMotion } from './motion-flow.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
@@ -536,6 +537,14 @@ async function exerciseInsights(page) {
   assert.equal(await list.evaluate(node => node.scrollTop), top)
   await button('Т-Банк 2').click()
   assert.equal(await page.locator('.roster .list-view__item').count(),2)
+  const chip = button('Альфа-Банк 2')
+  const position = await chip.boundingBox()
+  await chip.click()
+  assert.equal(await page.locator('.roster .list-view__item').count(),2)
+  assert.equal(await row('Анна').count(),0)
+  await button('Т-Банк 2').click()
+  assert.deepEqual(await chip.boundingBox(), position)
+  await snapshot(page, 'switch-filter')
   assert.equal(await row('Ирина').count(),0)
   await row('Анна').click()
   await button('Почему Т-Банк').click()
@@ -546,7 +555,7 @@ async function exerciseInsights(page) {
   assert.equal(await page.getByRole('dialog').count(),0)
   assert.equal(await page.evaluate(()=>window.fixture.data.contacts[0].company),'Т-Банк')
   await button('Сбросить фильтры').click()
-  await exerciseBattery(page)
+  await exerciseBattery(page, snapshot)
   await button('Разбор контактов').click()
   await button('Состав картотеки').click()
   await dialog('Разбор контактов').getByText('Компании',{exact:true}).waitFor()
@@ -569,6 +578,7 @@ async function exerciseInsights(page) {
   await snapshot(page,'with-photo')
   await page.evaluate(()=>{window.fixture.pending={id:'fixture-insight',tool:'analyze_contacts',filters:{}}})
   await dialog('Сводка для ассистента').waitFor()
+  await snapshot(page, 'mcp-summary')
   assert.equal(await page.evaluate(()=>window.fixture.summary),undefined)
   await button('Передать сводку').click()
   await dialog('Сводка для ассистента').waitFor({state:'hidden'})
@@ -598,6 +608,7 @@ async function exercise(page) {
     const confirm = pane.getByRole('button', { name: 'Сохранить', exact: true })
     await pane.waitFor()
     assert.ok(await confirm.isDisabled())
+    await snapshot(page, 'save')
     await pane.getByText(/разрешение сохранить/).click()
     if (allowExport) await pane.getByText(/выгрузка в JSON/).click()
     await confirm.click()
@@ -617,6 +628,13 @@ async function exercise(page) {
   assert.deepEqual(await page.evaluate(() => window.fixture.installs), [])
   await click('Настройки')
   await snapshot(page, 'settings')
+  for (const [label, name] of [[/^Пароль приложения/, 'password'],
+    [/^Перенести картотеку/, 'transfer'], [/^Импортировать файл/, 'import']]) {
+    await dialog('Настройки').getByRole('button', { name:label }).click()
+    await snapshot(page, name)
+    await click('Назад')
+    await dialog('Настройки').waitFor()
+  }
   await dialog('Настройки')
     .getByRole('button', { name: /^Обновления/ })
     .click()
@@ -624,6 +642,7 @@ async function exercise(page) {
   await page.waitForFunction(() => window.fixture.auto === false)
   await click('Обновить и перезапустить')
   await page.getByText('Проверка подписи не пройдена').waitFor()
+  await snapshot(page, 'update-failed')
   assert.deepEqual(await page.evaluate(() => window.fixture.installs), [version])
   await click('Назад')
   await dialog('Настройки')
@@ -637,6 +656,7 @@ async function exercise(page) {
   await click('Подключить Telegram')
   assert.equal(await page.getByText(/Выбрать файл JSON|Из файла Telegram Desktop/).count(), 0)
   await click('Подключить через API')
+  await snapshot(page,'telegram-api')
   await page.getByLabel('API ID').evaluate((input) => {
     const clipboardData = new DataTransfer()
     clipboardData.setData('text/plain', 'App api_id:\n42\nApp api_hash:\n' + '0'.repeat(32))
@@ -649,6 +669,7 @@ async function exercise(page) {
   await click('Показать QR-код')
   await page.locator('svg').filter({ hasText: 'QR-код для входа в Telegram' }).waitFor()
   await page.getByLabel('Пароль Telegram').fill('fixture-telegram')
+  await snapshot(page, 'telegram-password')
   await click('Войти')
   await row('Другая группа').waitFor()
   await snapshot(page, 'groups')
@@ -706,6 +727,7 @@ async function exercise(page) {
   await row('Ева Тестова').locator('[data-slot="checkbox-control"]').click()
   assert.ok(await checked('Ева Тестова').isChecked())
   assert.ok(!(await checked('Алёна Примерова').isChecked()))
+  await row('Алёна Примерова').getByRole('img', { name:'В картотеке' }).waitFor()
   await snapshot(page, 'selection')
   await click('Сохранить выбранных 2')
   await confirmSave(false)
@@ -792,6 +814,7 @@ async function exercise(page) {
   await click('Другие действия')
   await click('Обновить')
   await dialog('Обновление профиля').getByText('CEO', { exact: true }).waitFor()
+  await snapshot(page, 'refresh')
   await click('Применить изменения')
   await closed()
   const refreshed = (await contacts()).find((c) => c.tgId === '1001')
@@ -839,6 +862,7 @@ async function exercise(page) {
     assert.equal((await exports()).length, 1, 'Нельзя писать файл до подтверждения')
   }
   await request('mock-cancel')
+  await snapshot(page, 'approve')
   await click('Отмена')
   await closed()
   assert.deepEqual(await page.evaluate(() => window.fixture.cancelled), ['mock-cancel'])
@@ -850,10 +874,12 @@ async function exercise(page) {
   console.log('OK: JSON, права выгрузки, отмена и подтверждение MCP')
   await click('Настройки')
   await click('Отключить Telegram')
+  await snapshot(page,'logout')
   await click('Отключить')
   await closed()
   await button('Добавить контакт').click()
   await page.locator('svg').filter({ hasText: 'QR-код для входа в Telegram' }).waitFor()
+  await snapshot(page,'telegram-qr')
   assert.equal(await page.getByLabel('API ID').count(), 0)
   assert.deepEqual(
     await page.evaluate(() => [window.fixture.logins, window.fixture.setups]),
@@ -941,6 +967,8 @@ try {
     await exerciseSummary(page, snapshot)
     await page.goto(origin + '/?profiles#manual')
     await exerciseProfiles(page,snapshot)
+    await page.goto(origin + '/?motion#manual')
+    await exerciseMotion(page,snapshot)
     assert.deepEqual(errors, [])
   } catch (error) {
     if (process.env.CONTACT_TEST_SCREENS)

@@ -2,10 +2,10 @@ import { Button } from './Kit'
 import { Input } from '@heroui/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ListView, EmptyState } from '#contact-list'
-import { Camera, Download, Search, SlidersHorizontal, X, Plus, UserRound } from 'lucide-react'
-import { type Contact, type Filters } from './model'
+import { Camera, Download, Search, SlidersHorizontal, X, Plus } from 'lucide-react'
+import { hasFilters, type Contact, type Filters } from './model'
 import { matchesIndexed, type ContactIndex } from './insights'
-import { QuickFilters } from './Analysis'
+import { QuickFilters, quickOptions } from './Analysis'
 import { companyBrand } from './companies'
 import { BatterySort, orderByBattery, type BatteryOrder } from './BatterySort'
 import { Battery, ContactName, Portrait, filterText } from './parts'
@@ -49,8 +49,12 @@ export function Directory({
   const scroll = useRef<HTMLDivElement>(null)
   const { rows, visible, focused, order, sort, more } = directory
   const { query, ...other } = f
-  const filtered = !!(other.insight || other.company || other.conference ||
-    other.role || other.hasChannel !== undefined || other.minCompleteness)
+  const filtered = hasFilters(f)
+  // Keep one-tap choices in place while switching. A compound filter still
+  // has its own summary, so no extra criteria can be cleared accidentally.
+  const shortcuts = inDemo ? [] : quickOptions(index)
+  const selected = shortcuts.find(({kind, value}) =>
+    f[kind] === value && !hasFilters({ ...f, [kind]: undefined }))
   useEffect(() => {
     const shortcut = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.code === 'KeyK') {
@@ -96,7 +100,7 @@ export function Directory({
                   }
                 }} />
               {query && <Button isIconOnly variant="ghost" aria-label="Очистить поиск"
-                onPress={() => set({ ...f, query: '' })}><X size={15} /></Button>}
+                onPress={() => { set({ ...f, query: '' }); input.current?.focus() }}><X size={15} /></Button>}
             </div>
             <BatterySort order={order} onChange={value => {
               sort(value)
@@ -107,23 +111,23 @@ export function Directory({
               <SlidersHorizontal size={18} />
             </Button>
           </div>
-          {filtered ? (
+          {filtered && !selected ? (
             <div className="applied">
               <span title={filterText(other)}>{filterText(other)}</span>
               <Button isIconOnly variant="ghost" aria-label="Сбросить фильтры" onPress={() => set({ query })}>
                 <X size={15} />
               </Button>
             </div>
-          ) : !inDemo && <QuickFilters index={index} filters={f} choose={set} />}
+          ) : <QuickFilters items={shortcuts} selected={selected} query={query} choose={set} />}
         </>
       )}
-      {!rows.length ? (
+      {!index.byId.size ? null : !rows.length ? (
         <EmptyState className="directory-empty">
-          {index.byId.size ? <>
-            <Search size={24} />
-            <h2>Никого не нашли</h2>
-            <Button variant="ghost" className="link" onPress={() => set({})}>Сбросить поиск и фильтры</Button>
-          </> : <><UserRound size={25} /><h2>Пока нет контактов</h2></>}
+          <Search size={24} />
+          <h2>Никого не нашли</h2>
+          <Button variant="ghost" className="link" onPress={() => { set({}); input.current?.focus() }}>
+            {query ? filtered ? 'Сбросить поиск и фильтры' : 'Очистить запрос' : 'Показать всех'}
+          </Button>
         </EmptyState>
       ) : (
         <>

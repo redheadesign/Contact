@@ -87,23 +87,26 @@
 }
 
 .profile-identity .profile-company {
-  display: inline;
+  display: inline-block;
   white-space: normal;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   height: auto;
   min-width: 0;
-  min-height: 0;
+  min-height: 26px;
   padding: 0;
   font: inherit;
+  line-height: 26px;
   color: inherit;
   vertical-align: baseline;
-  text-decoration: underline dotted;
-  text-underline-offset: 3px;
-  text-decoration-color: color-mix(in srgb, currentColor 50%, transparent);
+  text-decoration: none;
   border-radius: 2px;
 }
 
 .profile-company:is(:hover, [aria-expanded=true]) {
   color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .profile-controls,
@@ -226,7 +229,7 @@
 }
 
 .profile-channel {
-  margin-bottom: 22px;
+  margin-bottom: 16px;
 }
 .profile-channel h3 {
   color: var(--sub);
@@ -240,7 +243,7 @@
   align-items: center;
   gap: 16px;
   padding: 13px 13px 13px 18px;
-  background: var(--soft);
+  background: var(--quiet);
   border-radius: 19px;
   font-size: 14px;
   letter-spacing: -.018em;
@@ -324,7 +327,7 @@
   border-radius: 13px;
 }
 .profile-bio {
-  margin: 0 auto 20px;
+  padding-block: 16px;
   font-size: 15px;
   line-height: 1.55;
   letter-spacing: -.01em;
@@ -332,17 +335,22 @@
   text-wrap: pretty;
 }
 
-.profile-facts > * {
+.profile-facts {
+  padding-inline: clamp(13px, 4cqi, 20px);
+  border-radius: 20px;
+  background: var(--quiet);
+}
+.profile-facts > * + * {
   border-top: 1px solid var(--line);
 }
 
 .profile-facts .profile-fact {
   display: flex;
   width: 100%;
-  min-height: 56px;
-  align-items: baseline;
+  min-height: 52px;
+  align-items: center;
   justify-content: space-between;
-  padding-block: 16px;
+  padding-block: 14px;
   gap: 12px;
   font-size: 14px;
   font-weight: 535;
@@ -384,7 +392,7 @@
   padding: 4px 12px 4px 5px;
   gap: 7px;
   border-radius: 100px;
-  background: var(--soft);
+  background: var(--paper);
   color: var(--ink);
   font-size: 13px;
   font-weight: 525;
@@ -392,7 +400,13 @@
   white-space: nowrap;
 }
 .profile-groups button.chat-bubble:is(:hover, [data-hovered]) {
-  background: var(--well);
+  background: var(--picked);
+  color: var(--accent);
+}
+.profile-groups .chat-overflow {
+  color: var(--accent);
+  padding-inline: 13px;
+  font-variant-numeric: tabular-nums;
 }
 .chat-bubble .avatar {
   width: 24px;
@@ -408,7 +422,7 @@
 
 .profile-fact .link {
   height: auto;
-  min-height: 0;
+  min-height: 26px;
   padding: 0;
   white-space: normal;
   text-align: right;
@@ -421,7 +435,9 @@
   align-items: center;
   border-radius: 0;
   color: var(--sub);
+  outline-offset: -2px;
 }
+.profile-meta .profile-fact:is(:hover, [data-focus-visible]) { color: var(--accent); }
 
 .profile-meta .meter {
   margin-left: auto;
@@ -438,11 +454,9 @@
 }
 
 .profile-details {
-  padding: 14px 16px;
+  padding: 0 0 16px;
   display: grid;
   gap: 10px;
-  border-radius: 15px;
-  background: var(--soft);
   color: var(--sub);
   font-size: 13px;
 }
@@ -557,7 +571,5 @@
   .profile-portrait {
     margin-bottom: 6px;
   }
-  .profile-bio {
-    margin-bottom: 12px;
-  }
+  .profile-bio { padding-block: 12px; }
 }

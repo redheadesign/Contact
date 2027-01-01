@@ -3,7 +3,7 @@ import { Checkbox, Form, Input, Spinner } from '@heroui/react'
 import {
   ArrowLeft,
   ArrowRight,
-  Check,
+  Bookmark,
   ChevronRight,
   LockKeyhole,
   MessagesSquare,
@@ -56,7 +56,7 @@ export function ChatToolbar({ title, back, label, children }: {
 export function SavedMark() {
   return (
     <span className="chat-known" role="img" aria-label="В картотеке" title="В картотеке">
-      <Check size={16} />
+      <Bookmark size={15} fill="currentColor" />
     </span>
   )
 }

@@ -105,12 +105,10 @@
   gap: 6px;
 }
 .chat-pane .chat-known {
-  width: 24px;
+  width: 18px;
   height: 24px;
   flex: none;
-  border-radius: 50%;
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--sub);
   justify-content: center;
 }
 .chat-pane .chat-known > svg {
@@ -138,14 +136,14 @@
   flex: none;
 }
 .chat-results .checkbox__control {
-  box-shadow: 0 0 0 1px var(--line);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--sub) 65%, transparent);
   border-radius: 50%;
 }
 .chat-results .checkbox[data-selected] .checkbox__indicator > svg {
   color: white;
 }
 .chat-pane .list-view .list-view__item:has(.checkbox[data-selected]) {
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  background: var(--picked);
   box-shadow: inset 0 1px var(--paper), inset 0 -1px var(--paper);
 }
 .chat-pane .chat-submit {

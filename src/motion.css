@@ -1,0 +1,66 @@
+/* Keep long rows and text stable. Compact controls can move under the finger. */
+button:is(.primary, .secondary, .icon, .chat-bubble, .run-pause, .profile-back) {
+  --pressure: .985;
+}
+button:is(.icon, .profile-more, .profile-logo, .chat-bubble) { --pressure: .95; }
+button:is(.primary, .secondary, .icon, .chat-bubble, .run-pause, .profile-back, .profile-logo):is(:active, [data-pressed]):not(:disabled, [aria-disabled=true]) {
+  scale: var(--pressure);
+  transition-duration: var(--press);
+}
+.rail-item > svg, .option > svg:last-child, .profile-back > svg, .pane-header > button > svg {
+  transition: transform 165ms var(--settle);
+}
+.rail-item:is(:active, [data-pressed]) > svg { transform: scale(.9); }
+button.link:is(:active, [data-pressed]) { text-decoration: underline; }
+.search { transition: box-shadow var(--respond), background-color var(--respond); }
+.search input:is(:focus, [data-focus-visible]) { box-shadow: none; outline: none; }
+.search:has(input:focus-visible) { box-shadow: 0 0 0 2px var(--accent); }
+@media (hover: hover) {
+  .primary:not(:disabled, [aria-disabled=true]):hover {
+    background-color: color-mix(in srgb, var(--action) 91%, black);
+  }
+  .option:not(:disabled):hover > svg:last-child { transform: translateX(2px); }
+  .pane-header > button:hover > svg { transform: translateX(-2px); }
+  .profile-controls .secondary:not(:disabled):hover, .run-card .run-pause:hover {
+    background: var(--well);
+  }
+}
+@keyframes reveal {
+  from { opacity: .6; translate: 0 -4px; }
+  to { opacity: 1; translate: 0 0; }
+}
+@keyframes lift {
+  from { opacity: .25; translate: 0 7px; }
+  to { opacity: 1; translate: 0 0; }
+}
+@keyframes confirm {
+  from { opacity: .5; scale: .8; }
+  65% { scale: 1.05; }
+  to { opacity: 1; scale: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .profile-commands, .profile-evidence, .profile-confirmed, .run-card > .analysis-run,
+  .directory .applied, .index-pill > b svg {
+    animation: reveal 175ms var(--settle);
+  }
+  .toast, .pane-error, .web-login [role=status] {
+    animation: lift 180ms var(--settle);
+  }
+  .profile-confirmed svg, .run-card[data-state=complete] .run-status svg {
+    animation: confirm 240ms var(--settle);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Keep the kit's finish events for popovers and disclosures. */
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+    animation-duration: .01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+  }
+  button:is(:active, [data-pressed]) { scale: 1 !important; }
+  .rail-item > svg, .option > svg:last-child, .pane-header > button > svg { transform: none !important; }
+}

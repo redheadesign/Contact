@@ -1,7 +1,7 @@
 import { Button } from './Kit'
-import { Form, TextArea } from '@heroui/react'
+import { Disclosure, Form, TextArea } from '@heroui/react'
 import { invoke } from '@tauri-apps/api/core'
-import { ArrowUp, ArrowUpLeft, ChevronRight, History, LockKeyhole, Pin, PinOff, RotateCcw, Sparkles, Trash2 } from 'lucide-react'
+import { ArrowUp, ArrowUpLeft, ChevronRight, History, LockKeyhole, Pin, RotateCcw, Sparkles, Trash2 } from 'lucide-react'
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Preferences } from './Analysis'
 import { CodexOptions } from './CodexOptions'
@@ -116,7 +116,7 @@ export function CodexChat({ contacts, index, history, change, select, goal, pin 
             title={pinned ? 'Открепить цель' : 'Закрепить цель для новых разборов'}
             aria-label={pinned ? 'Открепить цель' : 'Закрепить цель'}
             onPress={() => pin(pinned ? undefined : { question: latest.question, intent: latest.intent })}>
-            {pinned ? <PinOff size={16}/> : <Pin size={16}/>}
+            <Pin size={16} fill={pinned ? 'currentColor' : 'none'} />
           </Button>}
           {history.length > 1 && (
             <Button className="icon" variant="ghost" isIconOnly aria-expanded={expanded}
@@ -148,10 +148,10 @@ export function CodexChat({ contacts, index, history, change, select, goal, pin 
             {goal && <Button variant="ghost" className="codex-example" onPress={() => change([goal])}>
               <Pin size={16}/><span>{goal.question}</span>
             </Button>}
-            <Button variant="ghost" className="codex-example" isDisabled={pending}
+            {goal?.question !== example && <Button variant="ghost" className="codex-example" isDisabled={pending}
               onPress={() => { setDraft(example); input.current?.focus() }}>
               <span>{example}</span><ArrowUpLeft size={17} />
-            </Button>
+            </Button>}
           </div>
         ) : (
           <>
@@ -201,12 +201,21 @@ export function CodexChat({ contacts, index, history, change, select, goal, pin 
         )}
       </div>
       {pending && <small role="status">Codex разбирает запрос…</small>}
-      <div className="codex-effort" inert={pending}><CodexOptions /></div>
+      <div className="codex-effort" hidden={found === false} inert={pending}>
+        <Disclosure>
+          <Disclosure.Heading>
+            <Disclosure.Trigger aria-label="Настройки Codex">
+              <span>{model || 'Модель по умолчанию'}</span><Disclosure.Indicator />
+            </Disclosure.Trigger>
+          </Disclosure.Heading>
+          <Disclosure.Content><Disclosure.Body><CodexOptions /></Disclosure.Body></Disclosure.Content>
+        </Disclosure>
+      </div>
       <Form className="codex-composer" onSubmit={event => {
         event.preventDefault()
         void send()
       }}>
-        <TextArea ref={input} aria-label="Вопрос для Codex" aria-describedby="codex-privacy"
+        <TextArea autoFocus ref={input} aria-label="Вопрос для Codex" aria-describedby="codex-privacy"
           rows={1} maxLength={1000} value={draft} readOnly={pending}
           placeholder={latest ? 'Уточните запрос' : 'Компания, должность или цель'}
           onChange={event => setDraft(event.target.value)} onKeyDown={event => {
@@ -228,7 +237,7 @@ export function CodexChat({ contacts, index, history, change, select, goal, pin 
       </Form>
       <small id="codex-privacy">
         <LockKeyhole size={13} /> {found === false ? 'Codex не найден. Доступен локальный поиск.'
-          : 'Для поиска Codex получает только два последних вопроса.'}
+          : 'Codex получит только два последних вопроса'}
       </small>
     </div>
   )

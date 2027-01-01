@@ -71,7 +71,7 @@ export function ProfileMeter({queue, live, running, problem, pause, summary, pro
           {eta && <small title="До завершения проверки Telegram">≈ {eta}</small>}
         </span>
       </div>
-      <ProgressBar.Track><ProgressBar.Fill /></ProgressBar.Track>
+      <MeterTrack done={done} total={total} />
     </ProgressBar>
     <div className="run-caption">
       <span>Получено {number(loaded)}</span>
@@ -93,6 +93,13 @@ export function ProfileMeter({queue, live, running, problem, pause, summary, pro
     {problem && <p className="error" role="alert">{problem}</p>}
     {children}
   </Card>
+}
+
+function MeterTrack({ done, total }: { done: number; total: number }) {
+  const ratio = total ? Math.max(0, Math.min(1, done / total)) : 0
+  return <ProgressBar.Track>
+    <ProgressBar.Fill className="run-fill" style={{ transform: 'translateX(' + (ratio - 1) * 100 + '%)' }} />
+  </ProgressBar.Track>
 }
 
 type Props = {
@@ -140,7 +147,7 @@ export function ProgressCard({ summary, progress, running, pause, problem, child
           <ProgressBar.Output>{queue.answered && !queue.percent ? '<0,1' : number(queue.percent)}%</ProgressBar.Output>
           <span>Ответов {ratio}</span>
         </div>
-        <ProgressBar.Track><ProgressBar.Fill /></ProgressBar.Track>
+        <MeterTrack done={queue.answered} total={queue.total} />
       </ProgressBar>
       <div className="run-caption">
         <span>Партия {number(batch)} из {number(queue.batches)}</span>
@@ -149,10 +156,10 @@ export function ProgressCard({ summary, progress, running, pause, problem, child
       </div>
     </> : run.cloud || counts.codex ? <>
       <div className="run-result"><strong>{number(counts.codex)}</strong> из {number(run.items.length)}</div>
-      <div className="run-caption">
+      {!!counts.reused && <div className="run-caption">
         <span>Новых ответов {number(answered)}</span>
-        {!!counts.reused && <span>Из кэша {number(counts.reused)}</span>}
-      </div>
+        <span>Из кэша {number(counts.reused)}</span>
+      </div>}
     </> : <div className="run-caption">
       <span>На устройстве {number(run.items.length)}</span>
     </div>}

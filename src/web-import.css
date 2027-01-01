@@ -20,6 +20,7 @@
 }
 .connect.web-login h2 {
   font-size: 25px;
+  margin-bottom: 10px;
 }
 .connect.web-login p,
 .direct-login .qr-instruction {
@@ -104,18 +105,15 @@
   border-top: 1px solid var(--line);
   box-shadow: 0 32px 0 14px var(--paper);
 }
-.chat-pane .cloud-option .checkbox:not([data-selected]) .checkbox__control {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sub) 50%, transparent);
-}
 .chat-pane .import-actions:has([data-slot="disclosure-trigger"][aria-expanded="true"]) {
   max-height: calc(100dvh - 122px);
 }
 .import-buttons {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 4px 14px;
+  justify-items: center;
+  gap: 5px;
 }
 .import-buttons .link {
   height: 32px;
@@ -125,6 +123,8 @@
 .import-buttons .chat-submit {
   position: static;
   box-shadow: none;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
 }
 .import-buttons small {
   font-size: 12px;

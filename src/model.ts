@@ -72,6 +72,11 @@ export type Filters = {
   hasChannel?: boolean
   minCompleteness?: number
 }
+
+export function hasFilters(f: Filters) {
+  return !!(f.insight || f.company || f.conference || f.role ||
+    f.hasChannel !== undefined || f.minCompleteness)
+}
 export type Profile = Metadata & {
   id: string
   name: string

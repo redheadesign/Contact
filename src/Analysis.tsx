@@ -10,7 +10,7 @@ import { dialogMessage, type ProfileProgress, type ProfileRun } from './profileQ
 import { Segment } from '#contact-list'
 import { Button, CheckField } from './Kit'
 import { Disclosure, TextArea } from '@heroui/react'
-import { Clock, ListRestart, ChevronRight, UsersRound, BriefcaseBusiness, Building2, Camera, CircleHelp, Archive, ScanSearch, Sparkles, Monitor, FileQuestion, CircleCheck } from 'lucide-react'
+import { Clock, ListRestart, ChevronRight, UsersRound, BriefcaseBusiness, Building2, Camera, CircleHelp, Archive, ScanSearch, Sparkles, Monitor, FileQuestion, CircleCheck, X } from 'lucide-react'
 import { CompanyLogo } from './CompanyLogo'
 import { type ContactIndex, type Facet } from './insights'
 import { type Filters } from './model'
@@ -24,19 +24,21 @@ const symbols = {
   role: BriefcaseBusiness,
   conference: UsersRound,
 }
-function pills(index: ContactIndex) {
-  const result: { kind: Key; row: Facet }[] = []
-  function add(kind: Key, items: Facet[], limit: number) {
-    for (const row of items) {
-      if (result.length >= limit) break
-      if (row.count > 1 && row.count < index.byId.size) result.push({ kind, row })
+type Shortcut = { kind: Key | 'insight'; value: string; label: string; count: number }
+export function quickOptions(index: ContactIndex) {
+  const result: Shortcut[] = []
+  function add(kind: Key, items: Facet[], minimum = 2) {
+    for (const { name, count } of items) {
+      if (result.length >= 3) break
+      if (count >= minimum && count < index.byId.size)
+        result.push({ kind, value: name, label: name, count })
     }
   }
-  add('company', index.companies, 3)
-  add('conference', index.groups, 3)
-  add('role', index.roles, 3)
-  if (!result.length && index.companies.length > 1)
-    for (const row of index.companies.slice(0, 3)) result.push({kind:'company',row})
+  add('company', index.companies)
+  add('conference', index.groups)
+  add('role', index.roles)
+  if (!result.length && index.companies.length > 1) add('company', index.companies, 1)
+  if (index.review) result.push({kind:'insight', value:'review', label:'Проверить', count:index.review})
   return result
 }
 function Icon({ kind, name }: { kind: Key; name: string }) {
@@ -44,11 +46,10 @@ function Icon({ kind, name }: { kind: Key; name: string }) {
   if (kind === 'company') return <CompanyLogo company={name} decorative />
   return <Mark size={16} aria-hidden />
 }
-export function QuickFilters({ index, filters, choose }: {
-  index: ContactIndex; filters: Filters; choose: FilterAction
+export function QuickFilters({ items, selected, query, choose }: {
+  items: Shortcut[]; selected?: Shortcut; query?: string; choose: FilterAction
 }) {
-  const items = pills(index)
-  if (!items.length && !index.review) return null
+  if (!items.length) return null
   return (
     <div className="index-tools" role="group" aria-label="Быстрые фильтры">
       <div className="index-scroll" onWheel={event => {
@@ -56,27 +57,22 @@ export function QuickFilters({ index, filters, choose }: {
         if (!event.ctrlKey && !event.deltaX && bar.scrollWidth > bar.clientWidth)
           bar.scrollLeft += event.deltaY
       }}>
-        {items.map(({ kind, row }) => {
-          const active = filters[kind] === row.name
+        {items.map(item => {
+          const { kind, value, label, count } = item
+          const active = selected === item
           return (
-            <Button key={kind + row.name} size="sm" variant="ghost" className="index-pill"
-              aria-pressed={active} aria-label={row.name + ' ' + row.count} title={row.name}
-              onPress={() => choose({ ...filters, [kind]: active ? undefined : row.name,
-                insight: kind === 'company' ? undefined : filters.insight })}>
-              <Icon kind={kind} name={row.name} />
-              <span>{row.name}</span><b>{number(row.count)}</b>
+            <Button key={kind + value} size="sm" variant="ghost" className="index-pill"
+              aria-pressed={active} aria-label={active ? 'Сбросить фильтры' : label + ' ' + count}
+              aria-description={active ? label + ' ' + number(count) : undefined}
+              title={kind === 'insight' ? 'Нужно проверить' : label}
+              onPress={() => choose(active ? { query } : { query, [kind]: value })}>
+              {kind === 'insight' ? <CircleHelp size={15}/> : <Icon kind={kind} name={label}/>}
+              <span>{label}</span>
+              <b aria-hidden>{number(count)}{active && <X size={14} />}</b>
             </Button>
           )
         })}
-        {!!index.review && (
-          <Button size="sm" variant="ghost" className="index-pill" title="Нужно проверить"
-            aria-label={'Проверить ' + index.review} aria-pressed={filters.insight === 'review'}
-            onPress={() => choose({ ...filters, company: undefined, insight: filters.insight === 'review' ? undefined : 'review' })}>
-            <CircleHelp size={15} /> <span>Проверить</span><b>{number(index.review)}</b>
-          </Button>
-        )}
       </div>
-
     </div>
   )
 }
@@ -129,7 +125,6 @@ function AnalysisOptions({prefs}: {prefs:Tuning}) {
     <TextArea rows={2} maxLength={400} value={prefs.instruction} aria-label="Инструкция для Codex"
       placeholder="Что учесть? Например, различать продуктовый и графический дизайн"
       onChange={event => prefs.setInstruction(event.target.value)} />
-    <small>Инструкция уточняет компанию и должность. Она не меняет состав очереди.</small>
   </>
 }
 
@@ -353,7 +348,14 @@ export function Analysis({ index, choose, photos, total, refresh, summary, missi
         {summary.run.notices.map((text,i) => <small key={i}>{text}</small>)}
         <Results summary={summary} select={select} scope={scope} choose={choose} />
         {!pending && tools}
-        {!pending && run && <div className="run-again">{actions}</div>}
+        {!pending && run && <Disclosure className="run-again">
+          <Disclosure.Heading>
+            <Disclosure.Trigger>
+              <ListRestart size={18} /> Повторить разбор <Disclosure.Indicator />
+            </Disclosure.Trigger>
+          </Disclosure.Heading>
+          <Disclosure.Content><Disclosure.Body>{actions}</Disclosure.Body></Disclosure.Content>
+        </Disclosure>}
       </> : <>
         {run ? actions : <div className="launch-total"><strong>0</strong><span>контактов</span></div>}
         {!!index.byId.size && <Disclosure className="launch-details">

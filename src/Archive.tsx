@@ -49,7 +49,7 @@ export function ArchiveList({ cards, reviews, select, restore, busy }: {
 
   return <div className="archive-list">
     <div className="search"><Search size={17} />
-      <Input aria-label="Поиск в архиве" placeholder="Поиск в архиве" value={query}
+      <Input autoFocus aria-label="Поиск в архиве" placeholder="Поиск в архиве" value={query}
         onChange={event => filter(event.target.value)} />
       {query && <Button isIconOnly variant="ghost" size="sm" aria-label="Очистить поиск в архиве"
         onPress={() => filter('')}><X size={15} /></Button>}

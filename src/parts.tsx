@@ -32,6 +32,7 @@ import { CompanyLogo, LogoField, type LogoChange } from './CompanyLogo'
 import './profile.css'
 import {
   accepted,
+  hasFilters,
   fields,
   uniq,
   handle,
@@ -59,6 +60,7 @@ export function Battery({ c, detail = false }: { c: Contact; detail?: boolean })
     'Заполнено ' + n + ' из 5' + (missing.length ? '. Не хватает полей — ' + missing.join(', ') : '')
   return (
     <Meter
+      render={props => <div {...props} role="meter" />}
       aria-label={label}
       value={n}
       maxValue={5}
@@ -186,9 +188,9 @@ export function FilterForm({
         onChange={(value) => set({ ...f, minCompleteness: Number(value) })}
       />
       <div className="actions">
-        <Button variant="secondary" type="button" className="secondary" onPress={() => apply({})}>
+        {hasFilters(f) && <Button variant="secondary" type="button" className="secondary" onPress={() => apply({})}>
           Сбросить
-        </Button>
+        </Button>}
         <Button type="submit" variant="primary" className="primary">
           Показать {count(f)}
         </Button>
@@ -429,6 +431,7 @@ function CommonChats({ c, demo, photos, collecting, fail }: {
 }) {
   const operation = useRef<AbortController | null>(null)
   const [loading, setLoading] = useState('')
+  const [expanded, expand] = useState(false)
   const [resolved, remember] = useState<Map<string, WebChat>>(() => new Map())
   useEffect(() => () => { operation.current?.abort() }, [])
   const chats = commonChats(c)
@@ -465,7 +468,7 @@ function CommonChats({ c, demo, photos, collecting, fail }: {
     <div className="profile-fact common-chats">
       <span>{label}</span>
       <div className="profile-groups" role="group" aria-label={label}>
-        {chats.map(row => {
+        {(chats.length > 6 && !expanded ? chats.slice(0, 5) : chats).map(row => {
           const title = row.title
           const chat = !row.id ? resolved.get(title) : undefined
           const id = chat?.id ?? row.id
@@ -483,6 +486,11 @@ function CommonChats({ c, demo, photos, collecting, fail }: {
             {preview}
           </ChipButton>
         })}
+        {chats.length > 6 && <ChipButton size="sm" variant="secondary" className="chat-bubble chat-overflow"
+          aria-expanded={expanded} aria-label={expanded ? 'Свернуть список' : 'Показать все ' + chats.length}
+          onPress={() => expand(!expanded)}>
+          {expanded ? 'Свернуть' : '+' + (chats.length - 5)}
+        </ChipButton>}
       </div>
     </div>
   )
@@ -613,7 +621,7 @@ export function ProfilePane({
             aria-label={webProfile ? 'Открыть в Telegram Web' : 'Написать в Telegram'}
             onPress={message}
           >
-            <Send size={16} /> {webProfile ? 'Telegram Web' : 'Написать'}
+            <Send size={16} /> {webProfile ? 'Открыть чат' : 'Написать'}
           </Button>
         )}
         {saved && (
@@ -727,8 +735,8 @@ export function ProfilePane({
         <small role="status" className="profile-confirmed"><Check size={16} /> Подтверждено</small>
       )}
       <ChannelCard c={c} demo={demo} fail={setWebError} />
-      {c.bio && <p className="profile-bio">{c.bio}</p>}
       <div className="profile-facts">
+        {c.bio && <p className="profile-bio" dir="auto">{c.bio}</p>}
         {c.telegram && (
           <div className="profile-fact">
             <span>Telegram</span>

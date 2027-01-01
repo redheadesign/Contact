@@ -4,14 +4,12 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import {
   ArrowDownCircle,
-  Search,
   Send,
   FileDown,
   FileUp,
   FolderOpen,
   Unplug,
   ArrowUpRight,
-  ShieldCheck,
   Plug,
   Copy,
   Check,
@@ -43,6 +41,7 @@ import { portable, validateTransfer } from './transfer'
 import { Updates, useUpdates, type UpdatesInfo } from './Updates'
 import { Resizable, EmptyState } from '#contact-list'
 import { Navigation, Pane } from './Workspace'
+import { useDetailMotion } from './useMotion'
 import { Illustration } from './Illustration'
 import { CompanyLogos, type LogoChange } from './CompanyLogo'
 import { companyKey, companyLogoKey } from './companies'
@@ -450,8 +449,10 @@ export function Desk(props: {
     const confirmed = { ...current, [field]: value, updatedAt:clock(),
       manual: [...new Set([...current.manual, field])] }
     void task(() => save({...data, contacts: data.contacts.map(c=>c.id === current.id ? confirmed : c)}),
-      () => { view(confirmed); notify((field === 'company' ? 'Компания' : 'Должность') +
-        (value ? ' подтверждена' : ' отклонена')) })
+      () => {
+        view(confirmed)
+        if (!value) notify(field === 'company' ? 'Компания отклонена' : 'Должность отклонена')
+      })
   }
   async function edit(c: Contact, logo?: LogoChange) {
     const contacts = data.contacts.some((x) => x.id === c.id)
@@ -613,7 +614,10 @@ export function Desk(props: {
     go('tg')
   }
   const focused = !page && tab === 'contacts' ? directory.focused : undefined
+  const showDirectory = !!(active.length || scope || demo)
   const screen = page || (focused ? 'profile' : undefined)
+  const detailPane = useDetailMotion(page || (tab === 'tg' ? 'tg' : 'directory'),
+    screen === 'profile' ? current.id : undefined)
   const isSettings = page && ['settings', 'mcp', 'import', 'export', 'password', 'updates'].includes(page)
   const section = tab === 'tg' ? 'tg' : isSettings ? 'settings'
     : page === 'assistant' || page === 'archive' || page === 'analysis' ? page
@@ -659,7 +663,8 @@ export function Desk(props: {
       <main className="shell">
         <Navigation
           selected={page === 'updates' && updates.notice ? 'updates' : section}
-          count={archived.length} demo={demo} update={!demo && !!updates.notice}
+          count={archived.length} minimal={demo || (!data.contacts.length && !summary && !data.profileRun)}
+          update={!demo && !!updates.notice}
           navigate={next => {
             if (working.current) return
             fromSettings.current = false
@@ -682,7 +687,7 @@ export function Desk(props: {
           } : undefined}
         />
         <Resizable orientation="horizontal" className="workspace">
-          <Resizable.Panel id="people" defaultSize="39%" minSize="278px" maxSize="490px">
+          {showDirectory && <Resizable.Panel id="people" defaultSize="39%" minSize="278px" maxSize="490px">
             <div className="people-pane" inert={busy}>
               {demo && <div className="demo">
                 <span>Вымышленные данные</span>
@@ -720,10 +725,10 @@ export function Desk(props: {
                 exportRows={cards => { navigate('json'); prepare(cards) }}
               />
             </div>
-          </Resizable.Panel>
-          <Resizable.Handle className="divider" aria-label="Ширина списка контактов" />
+          </Resizable.Panel>}
+          {showDirectory && <Resizable.Handle className="divider" aria-label="Ширина списка контактов" />}
           <Resizable.Panel id="details" minSize="338px">
-            <div className="detail-pane">
+            <div className="detail-pane" ref={detailPane}>
               {tab === 'tg' && (
                 <Pane name="tg" title="Telegram" back={back} hidden={!!page}>
                   {pictures ? (
@@ -770,7 +775,7 @@ export function Desk(props: {
                   <div className="people" aria-hidden>
                     {['demo-1', 'demo-0', 'demo-2'].map(id => <Illustration key={id} id={id} />)}
                   </div>
-                  <h2>Добавьте первый контакт</h2>
+                  <h2>Добавьте контакты</h2>
                   <Button variant="primary" className="primary" onPress={() => jump('tg')}>
                     <Send size={16} /> Подключить Telegram
                   </Button>
@@ -779,20 +784,13 @@ export function Desk(props: {
                   </Button>}
                 </EmptyState>
               )}
-              {tab === 'contacts' && !screen && !!active.length && (
-                <EmptyState className="start welcome">
-                  <Search size={30} />
-                  <Button variant="ghost" className="link" onPress={() => navigate('filters')}>Изменить фильтры</Button>
-                </EmptyState>
-              )}
               {screen && (
                 <Pane key={screen === 'profile' ? current.id : screen} name={screen}
                   title={screen === 'analysis' && summary && !data.profileRun ? 'Сводка' : !page && scope ? 'Сводка' : titles[screen]}
                   back={page || scope ? back : undefined}>
                   {page === 'processing' && !msg && <PreparingAnalysis />}
                   {page === 'assistant' && <CodexChat contacts={active} index={index} history={dialogue}
-                    goal={data.goal} pin={goal => void task(() => save({...data, goal}),
-                      () => notify(goal ? 'Цель закреплена' : 'Цель откреплена'))}
+                    goal={data.goal} pin={goal => void task(() => save({...data, goal}))}
                     change={setDialogue} select={c => localContact(c, 'assistant')} />}
                   {page === 'archive' && <ArchiveList cards={archived} reviews={data.reviews || {}}
                     select={c => localContact(c, 'archive')} restore={c => move(c)} busy={busy} />}
@@ -1003,44 +1001,46 @@ export function Desk(props: {
                       </div>
                     ) : (
                       <div className="options">
-                        <Option
-                          icon={<FileUp />}
-                          title="Перенести картотеку"
-                          sub="Зашифрованный файл"
-                          click={() => open('export')}
-                        />
-                        <Option
-                          icon={<FileDown />}
-                          title="Импортировать файл"
-                          click={() => { pauseAnalysis(); open('import') }}
-                        />
-                        <Option
-                          icon={<Plug />}
-                          title="Личный MCP"
-                          sub={db.mcp ? 'Включён' : 'Codex и Claude'}
-                          click={() => open('mcp')}
-                        />
-                        <Option
-                          icon={<LockKeyhole />}
-                          title="Пароль приложения"
-                          sub={hasPass ? 'Включён' : 'Не задан'}
-                          click={() => open('password')}
-                        />
-                        {updates.version && (
+                        <div className="settings-group">
                           <Option
-                            icon={<ArrowDownCircle />}
-                            title="Обновления"
-                            sub={updates.next ? 'Доступна ' + updates.next : 'Contact ' + updates.version}
-                            click={() => { fromSettings.current = true; open('updates') }}
+                            icon={<FileUp />}
+                            title="Перенести картотеку"
+                            sub="Зашифрованный файл"
+                            click={() => open('export')}
                           />
-                        )}
-                        <Option icon={<Eye />} title="Посмотреть пример" click={() => toggleDemo(true)} />
-                        {ready && (
-                          <Option icon={<Unplug />} title="Отключить Telegram" click={() => open('logout')} />
-                        )}
-                        <div className="privacy">
-                          <ShieldCheck size={15} />
-                          Картотека хранится на этом устройстве
+                          <Option
+                            icon={<FileDown />}
+                            title="Импортировать файл"
+                            click={() => { pauseAnalysis(); open('import') }}
+                          />
+                        </div>
+                        <div className="settings-group">
+                          <Option
+                            icon={<Plug />}
+                            title="Личный MCP"
+                            sub={db.mcp ? 'Включён' : 'Codex и Claude'}
+                            click={() => open('mcp')}
+                          />
+                          <Option
+                            icon={<LockKeyhole />}
+                            title="Пароль приложения"
+                            sub={hasPass ? 'Включён' : 'Не задан'}
+                            click={() => open('password')}
+                          />
+                          {ready && (
+                            <Option icon={<Unplug />} title="Отключить Telegram" click={() => open('logout')} />
+                          )}
+                        </div>
+                        <div className="settings-group">
+                          {updates.version && (
+                            <Option
+                              icon={<ArrowDownCircle />}
+                              title="Обновления"
+                              sub={updates.next ? 'Доступна ' + updates.next : 'Contact ' + updates.version}
+                              click={() => { fromSettings.current = true; open('updates') }}
+                            />
+                          )}
+                          <Option icon={<Eye />} title="Посмотреть пример" click={() => toggleDemo(true)} />
                         </div>
                       </div>
                     ))}
@@ -1088,34 +1088,6 @@ export function Desk(props: {
                   )}
                   {page === 'mcp' && (
                     <div className="stack">
-                      <p className="muted">
-                        Подключите Contact в Codex или Claude. Каждый запрос нужно подтвердить здесь.
-                      </p>
-                      <div className="note">
-                        <small>Команда</small>
-                        <code>{props.executable}</code>
-                        <small>Аргумент</small>
-                        <code>--mcp</code>
-                      </div>
-                      <Button
-                        variant="ghost"
-                        className="link"
-                        onPress={() =>
-                          void navigator.clipboard
-                            .writeText(props.executable)
-                            .then(() => notify('Путь скопирован'))
-                            .catch(() => fail('Скопируйте путь из поля выше.'))
-                        }
-                      >
-                        <Copy size={14} />
-                        Скопировать путь
-                      </Button>
-                      <Option
-                        icon={<FolderOpen />}
-                        title="Папка JSON"
-                        sub={db.exportDir || 'Выберите локальную папку'}
-                        click={() => void task(folder)}
-                      />
                       <CheckField
                         isSelected={!!db.mcp}
                         isDisabled={busy}
@@ -1126,18 +1098,39 @@ export function Desk(props: {
                       >
                         Принимать запросы MCP
                       </CheckField>
-                      <p className="muted">Для сводки вызовите analyze_contacts. Папка JSON не нужна.</p>
+                      <p className="muted">Каждый запрос требует подтверждения в Contact.</p>
+                      <div className="note mcp-config">
+                        <b>Подключение к Codex или Claude</b>
+                        <small>Команда</small>
+                        <code>{props.executable}</code>
+                        <small>Аргумент</small>
+                        <code>--mcp</code>
+                        <Button variant="ghost" className="link" onPress={() =>
+                          void navigator.clipboard.writeText(props.executable)
+                            .then(() => notify('Путь скопирован'))
+                            .catch(() => fail('Скопируйте путь из поля выше.'))}>
+                          <Copy size={14} /> Скопировать путь
+                        </Button>
+                      </div>
+                      <Option
+                        icon={<FolderOpen />}
+                        title="Папка JSON"
+                        sub={db.exportDir || 'Выберите локальную папку'}
+                        click={() => void task(folder)}
+                      />
                       <p className="muted">
-                        Файлы JSON открываются без пароля. Исключите эту папку из облачной синхронизации и
-                        доступа ассистента.
+                        JSON без пароля. Исключите папку из синхронизации и закройте к ней доступ ассистента.
                       </p>
+                      <p className="muted">Для сводки <code>analyze_contacts</code> папка не нужна.</p>
                     </div>
                   )}
                   {page === 'shareSummary' && request && (
                     <div className="stack">
-                      <p>Передать через MCP только эту сводку? Ассистент может обрабатывать её в облаке. Карточки, фото и ники останутся на компьютере.</p>
-                      <div className="note">
-                        <p>Контактов {counts.total}<br />Без компании {counts.unknown}<br />Проверить {counts.review}</p>
+                      <p>Ассистент может обработать сводку в облаке. Карточки, фото и ники останутся на компьютере.</p>
+                      <div className="note share-report">
+                        <p>Контактов <b>{counts.total.toLocaleString('ru-RU')}</b></p>
+                        <p>Без компании <b>{counts.unknown.toLocaleString('ru-RU')}</b></p>
+                        <p>Проверить <b>{counts.review.toLocaleString('ru-RU')}</b></p>
                         {(['companies','groups','roles'] as const).map((field,i) => !!counts[field].length &&
                           <p key={field}><b>{['Компании','Чаты','Должности'][i]}</b><br/>
                           {counts[field].map(x => x.name + ' (' + x.count + ')').join(', ')}</p>)}

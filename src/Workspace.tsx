@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { Button } from './Kit'
 import { Navbar } from '#contact-list'
+import { useRailMotion } from './useMotion'
 import { ArrowLeft, ChevronLeft, UsersRound, ScanSearch, Sparkles, Archive, Settings, Lock, ArrowDownCircle, type LucideIcon } from 'lucide-react'
 
 type Section = 'contacts' | 'tg' | 'analysis' | 'assistant' | 'archive' | 'settings' | 'updates'
@@ -17,14 +18,15 @@ const main: Link[] = [
   { id: 'archive', icon: Archive, title: 'Архив', short: 'Архив' },
 ]
 
-export function Navigation({ selected, navigate, demo, update, lock, count }: {
+export function Navigation({ selected, navigate, minimal, update, lock, count }: {
   selected: Section
   navigate: (id: Section) => void
-  demo: boolean
+  minimal: boolean
   update: boolean
   lock?: () => void
   count: number
 }) {
+  const rail = useRailMotion(selected, update, !!lock)
   const item = ({ id, icon: Icon, title, short }: Link) => (
     <Button key={id} className={'rail-item rail-' + id} variant="ghost"
       aria-current={(selected === 'tg' ? 'contacts' : selected) === id ? 'page' : undefined}
@@ -36,13 +38,14 @@ export function Navigation({ selected, navigate, demo, update, lock, count }: {
   )
   return (
     <Navbar>
-      <div className="rail">
+      <div ref={rail} className="rail">
+        <div className="rail-highlight" aria-hidden />
         <svg className="contact-mark" width="34" height="34" viewBox="0 0 32 32" role="img" aria-label="Contact">
           <rect x="1" y="1" width="30" height="30" rx="9" fill="#1464fa" />
           <path d="M20 9a8 8 0 1 0 0 14" stroke="white" fill="none" style={{ strokeWidth: 3.6 }} strokeLinecap="round" />
           <circle cx="22" cy="16" r="3" fill="white" />
         </svg>
-        {(demo ? main.slice(0, 1) : main).map(item)}
+        {(minimal ? main.slice(0, 1) : main).map(item)}
         <div className="rail-space" />
         {update && item({ id: 'updates', icon: ArrowDownCircle, title: 'Доступно обновление', short: 'Обновить' })}
         {lock && <Button className="rail-item rail-lock" variant="ghost" title="Заблокировать"

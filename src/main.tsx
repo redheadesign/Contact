@@ -7,6 +7,7 @@ import '@fontsource-variable/inter/wght.css'
 import './style.css'
 import { Desk } from './Desk'
 import './workspace.css'
+import './motion.css'
 import type { Data } from './model'
 import type { UpdatesInfo } from './Updates'
 
