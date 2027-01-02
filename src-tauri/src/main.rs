@@ -501,6 +501,8 @@ fn main() {
         queue_cancel,
         approve_analysis,
         assistant::codex_ask,
+        assistant::lookup::codex_lookup,
+        assistant::lookup::open_professional_source,
         assistant::codex_analyze,
         assistant::codex_cancel,
         assistant::codex_status,

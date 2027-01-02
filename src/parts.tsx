@@ -4,8 +4,9 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { commonChats, lookupChat, type ChatList, type WebChat } from './commonChats'
 import { connectWeb } from './webConnection'
 import { isPhoto } from './photos'
-import type { Insight } from './insights'
-import { evidenceDetails } from './evidence'
+import { lookupKey, type Insight } from './insights'
+import { EmployerLookup } from './EmployerLookup'
+import { companyBadge, evidenceDetails } from './evidence'
 import { channelDetails, citationLink, isGroupId } from './telegramCards'
 import demoTransfer from './demo-transfer.svg'
 import {
@@ -21,7 +22,9 @@ import {
   Archive,
   Heart,
   ArchiveRestore,
-  Megaphone,
+  Building2,
+  BriefcaseBusiness,
+  ChevronDown,
   X,
 } from 'lucide-react'
 import { invoke } from '@tauri-apps/api/core'
@@ -163,9 +166,13 @@ export function FilterForm({
         <FilterSelect
           key={field}
           label={label}
-          value={f[field] || ''}
-          options={choices(contacts.flatMap((c) => (field === 'conference' ? c.conferences : c[field])))}
-          onChange={(value) => set({ ...f, [field]: value, insight: field === 'company' && value ? undefined : f.insight })}
+          value={field === 'company' && f.insight === 'lookup' ? ':lookup' : f[field] || ''}
+          options={field === 'company' ? [['', 'Все'], [':lookup', 'Уточнить через Codex'],
+            ...choices(contacts.map(c => c.company)).slice(1)] :
+            choices(contacts.flatMap((c) => field === 'conference' ? c.conferences : c[field]))}
+          onChange={(value) => set(field === 'company'
+            ? {...f,company:value === ':lookup' ? '' : value, insight:value === ':lookup' ? 'lookup' : undefined}
+            : {...f,[field]:value})}
         />
       ))}
       <FilterSelect
@@ -232,6 +239,8 @@ export function Editor({
     }
     if (key === 'channel' || next.channel !== c.channel) {
       next.channelTitle = undefined
+      next.channelAvatar = undefined
+      next.channelPreview = undefined
       next.channelPeerId = undefined
       next.channelBio = undefined
       next.channelPosts = undefined
@@ -393,7 +402,7 @@ function ChannelCard({ c, demo, fail }: { c: Contact; demo: boolean; fail: (mess
             <path fill="#84b4ff" d="M3 3 9 10 9 19 3 12Z" />
             <path fill="#dcff7d" d="M9 10 17 8 17 16 9 19Z" />
           </svg>
-        ) : <Megaphone size={16} />}
+        ) : <Portrait c={{ name: title.replace(/^@/, ''), avatar: channel.avatar }} />}
       </span>
       <span className="channel-name">
         <strong>{title}</strong>
@@ -405,7 +414,6 @@ function ChannelCard({ c, demo, fail }: { c: Contact; demo: boolean; fail: (mess
   )
   return (
     <section className="profile-channel" aria-label={label}>
-      <h3>{label}</h3>
       <div className={'channel-card' + (post ? ' with-post' : '')}>
         <div className="channel-copy">
           {(username || peer) && !demo ? (
@@ -415,11 +423,12 @@ function ChannelCard({ c, demo, fail }: { c: Contact; demo: boolean; fail: (mess
           {post && (postTarget && !demo ? (
             <Button className="channel-post" variant="ghost" aria-label={'Открыть публикацию. ' + text}
               onPress={() => void open(postTarget)}>
-              <span>{text}</span><ArrowUpRight size={15} />
+              <span>{text}</span>
+              {thumbnail && <img className="channel-thumbnail" src={thumbnail} alt="" />}
             </Button>
-          ) : <p className="channel-post"><span>{text}</span></p>)}
+          ) : <p className="channel-post"><span>{text}</span>
+            {thumbnail && <img className="channel-thumbnail" src={thumbnail} alt="" />}</p>)}
         </div>
-        {thumbnail && post && <img className="channel-thumbnail" src={thumbnail} alt="" />}
       </div>
     </section>
   )
@@ -542,23 +551,27 @@ export function ProfilePane({
   const [webError, setWebError] = useState('')
   type Field = 'company' | 'role'
   const [confirming, setConfirming] = useState<Field>()
-  const [details, setDetails] = useState<Field | null>()
-  const { role, company } = insight ?? c
+  const [details, setDetails] = useState<Field>()
+  const role = insight?.role ?? c.role
+  const company = insight ? companyBadge(insight) : c.company
   const canDecide = saved && !demo && !!insight
   const showRole = role && (canDecide || !c.name.toLowerCase().includes(role.toLowerCase()))
-  const autoField = canDecide && insight.review
-    ? insight.roleSuggestion && !insight.suggestion ? 'role' : 'company' : null
-  const field = details === undefined ? autoField : details
+  const pinned = canDecide && (company || insight.suggestion || insight.review)
+    ? !company && insight.roleSuggestion && !insight.suggestion ? 'role' : 'company' : undefined
+  const field = details ?? pinned
   const isRole = field === 'role'
   const suggested = isRole ? role || insight?.roleSuggestion : company || insight?.suggestion
   const confirm = isRole ? confirmRole : confirmCompany
   const reject = isRole ? rejectRole : rejectCompany
   const evidence = canDecide && field ? evidenceDetails(c, field) : undefined
   const manual = isRole ? c.manual.includes('role') : insight?.confidence === 'manual'
-  const toggle = (choice: Field) => setDetails(field === choice ? null : choice)
+  const toggle = (choice: Field) => setDetails(details === choice ? undefined : choice)
   const username = !demo && handle(c.telegram)
   const webProfile = !demo && !c.telegram && c.source === 'Telegram Web' && /^[1-9]\d{0,15}$/.test(c.tgId)
   const restore = review?.archived ? move : undefined
+  const query = canDecide && !restore && insight ? lookupKey(c, insight) : ''
+  const lookup = query && confirmCompany && <EmployerLookup key={c.id + query} id={c.id} query={query}
+    confirm={name=>{setConfirming('company'); setDetails(undefined); confirmCompany(name)}}/>
   const canWrite = username || webProfile
   const justConfirmed = confirming && c.manual.includes(confirming) && c[confirming]
   const missing = missingFields(c)
@@ -580,26 +593,26 @@ export function ProfilePane({
           <Portrait c={c} big />
           {company && canDecide ? (
             <Button className="profile-logo" isIconOnly variant="ghost"
-              aria-label={'Источник компании ' + company} aria-expanded={field === 'company'}
+              aria-label={'Источник компании ' + company} aria-expanded={details === 'company'}
               onPress={() => toggle('company')}>
               <CompanyLogo company={company} decorative />
             </Button>
           ) : <CompanyLogo company={company} demo={demo} />}
         </div>
-        <h2>{c.name}</h2>
+        <h2>{c.name}{isPhoto(c.statusIcon) && <img className="premium-icon" src={c.statusIcon} alt="Статус Premium" />}</h2>
         {(showRole || company) && (
           <p>
             {showRole && (canDecide ? (
-              <Button variant="ghost" className="profile-company" aria-expanded={field === 'role'}
+              <Button variant="ghost" className="profile-company" aria-expanded={details === 'role'}
                 aria-label={'Почему ' + role} onPress={() => toggle('role')}>
                 {role}
               </Button>
             ) : role)}
             {showRole && company && ', '}
             {company && (canDecide ? (
-              <Button variant="ghost" className="profile-company" aria-expanded={field === 'company'}
+              <Button variant="ghost" className="profile-company" aria-expanded={details === 'company'}
                 aria-label={'Почему ' + company} onPress={() => toggle('company')}>
-                {company}
+                {insight.confidence === 'medium' ? 'Возможно, ' + company : company}
               </Button>
             ) : company)}
           </p>
@@ -671,16 +684,24 @@ export function ProfilePane({
             </>
           )}
           <Button variant="ghost" className="danger" onPress={remove}><Trash2 size={16} /> Удалить контакт</Button>
+          {!pinned && lookup}
         </div>
       )}
       {warning && <p className="error">{warning}</p>}
       {webError && <p className="error" role="alert">{webError}</p>}
       {evidence && insight && field && (
         <div className="profile-evidence">
-          <div className="line">
-            <strong>{suggested || (isRole ? 'Должность' : 'Компания')}</strong>
-            <small data-level={isRole ? manual ? 'manual' : role ? 'high' : 'low' : insight.confidence}>{evidence.label}</small>
-          </div>
+          <Button variant="ghost" className="evidence-heading" aria-expanded={!!details}
+            onPress={() => toggle(field)}>
+            {!isRole && suggested ? <CompanyLogo company={suggested} decorative /> :
+              <span className="evidence-icon">{isRole ? <BriefcaseBusiness size={19}/> : <Building2 size={19}/>}</span>}
+            <span className="evidence-name">
+              <strong>{suggested || (isRole ? 'Должность' : 'Компания')}</strong>
+              <small>{evidence.label}</small>
+            </span>
+            <ChevronDown size={17} aria-hidden />
+          </Button>
+          {details && <div className="evidence-details">
           {evidence.lines.map((line, i) => {
             const link = !demo && citationLink(c, line)
             if (!link) return <small key={i}>{line.text}</small>
@@ -718,20 +739,15 @@ export function ProfilePane({
                 <X size={15} /> Отклонить
               </Button>
             )}
-            {autoField && field !== autoField && (
-              <Button className="link" variant="ghost" onPress={() => setDetails(undefined)}>
-                {autoField === 'role' ? 'Проверить должность' : 'Проверить компанию'}
-              </Button>
+            {insight.roleSuggestion && !isRole && (
+              <Button className="link" variant="ghost" onPress={() => setDetails('role')}>Проверить должность</Button>
             )}
           </div>
+          {lookup}
+          </div>}
         </div>
       )}
-      {!evidence && autoField && (
-        <Button className="link profile-check" variant="ghost" onPress={() => setDetails(undefined)}>
-          {autoField === 'role' ? 'Проверить должность' : 'Проверить компанию'}
-        </Button>
-      )}
-      {justConfirmed && (
+      {justConfirmed && confirming !== field && (
         <small role="status" className="profile-confirmed"><Check size={16} /> Подтверждено</small>
       )}
       <ChannelCard c={c} demo={demo} fail={setWebError} />
@@ -894,7 +910,7 @@ export function filterText(f: Filters) {
       f.company,
       f.conference,
       f.insight === 'review' ? 'Проверить компанию' : f.insight === 'unknown' ? 'Без компании' :
-        f.insight === 'missing' ? 'Профиль не загружен полностью' : '',
+        f.insight === 'missing' ? 'Профиль не загружен полностью' : f.insight === 'lookup' ? 'Уточнить через Codex' : '',
       f.hasChannel == null ? '' : f.hasChannel ? 'С каналом' : 'Канал не указан',
       f.minCompleteness ? 'От ' + f.minCompleteness + ' из 5' : '',
     ]

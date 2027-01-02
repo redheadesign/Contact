@@ -9,7 +9,14 @@
   flex: none;
   justify-content: space-between;
 }
-.index-scroll { width: 100%; }
+.index-scroll {
+  width: 100%;
+  flex-wrap: wrap;
+  max-height: 108px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
 .index-tools .index-pill {
   flex: 0 1 auto;
   min-width: 0;
@@ -29,16 +36,6 @@
 .index-scroll .index-pill[aria-pressed=true] > b { color: transparent; }
 .index-scroll .index-pill > b svg { position: absolute; inset: 0; margin: auto; color: var(--accent); }
 .index-scroll:has(> :nth-child(3)) [data-kind=insight] .index-label { display: none; }
-.index-scroll .index-pill[data-show=name] { flex-shrink: 1; min-width: 48px; }
-.index-scroll .index-pill[data-show=text] { flex: 1 1 0; min-width: 48px; padding-inline: 6px; }
-.index-scroll [data-show=text] > :first-child,
-.index-scroll [data-show=text] > b > span,
-.index-scroll [data-show=text][aria-pressed=false] > b { display: none; }
-.index-scroll .index-pill:is([data-show=brand], [data-show=icon]) .index-label { display: none; }
-.index-scroll .index-pill[data-show=icon] { width: 36px; }
-.index-scroll :is([data-show=name], [data-show=icon]) > b { position: absolute; left: 10px; }
-.index-scroll :is([data-show=name], [data-show=icon]) > b > span { display: none; }
-.index-scroll :is([data-show=name], [data-show=icon])[aria-pressed=true] > :first-child { visibility: hidden; }
 .index-tools .index-pill:is([aria-pressed=true], :hover, [data-hovered]) {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 12%, var(--paper));

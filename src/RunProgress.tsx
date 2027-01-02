@@ -41,7 +41,7 @@ export function ProfileMeter({queue, live, running, problem, pause, summary, pro
   const {done, total, loaded, unavailable, phase, etaMinutes} = live ?? profileProgress(queue)
   const title = phase==='sources' && live?.group
     ? 'Читаем участников чата ' + live.group[0] + ' из ' + live.group[1]
-    : profilePhases[phase]
+    : queue.previewOf && phase==='reading' ? 'Обновляем статусы и превью' : profilePhases[phase]
   const eta = running && phase === 'reading' && etaMinutes
     ? [etaMinutes >= 60 && Math.floor(etaMinutes / 60) + ' ч', etaMinutes % 60 && etaMinutes % 60 + ' мин']
       .filter(Boolean).join(' ')
@@ -52,12 +52,12 @@ export function ProfileMeter({queue, live, running, problem, pause, summary, pro
   const answered = summary?.counts.codex ?? 0
   const batch = Math.ceil((queue.prepared ?? 0) / batchSize)
   const pending = summary?.groups.pending.length ?? 0
-  const stage = running && !problem && pending && progress?.runId === queue.id ? progress : undefined
+  const stage = !queue.previewOf && running && !problem && pending && progress?.runId === queue.id ? progress : undefined
   const status = !running ? 'Ответы Codex' :
     stage ? phaseLabels[stage.phase] : pending ? 'Готовим запрос для Codex' :
     batch === batches ? 'Codex' : 'Codex ждёт партию ' + number(batch + 1)
   const deferred = queue.items.reduce((n,i) => n + (i.state==='queued' && i.retry ? 1 : 0), 0)
-  const showModel = (running && !problem && (!!stage || !!pending || batches > 1)) || !!answered
+  const showModel = !queue.previewOf && ((running && !problem && (!!stage || !!pending || batches > 1)) || !!answered)
   return <Card className="run-card" data-state={running ? 'active' : problem ? 'error' : 'paused'}>
     <div className="run-heading">
       <div className="run-status" role="status">

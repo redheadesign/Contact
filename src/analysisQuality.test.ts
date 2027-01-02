@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { acceptRow, analyzeContact, makeBatch, evidenceDetails } from './evidence'
+import { acceptRow, analyzeContact, companyBadge, makeBatch, evidenceDetails } from './evidence'
 import { citationLink } from './telegramCards'
 import { indexContacts } from './insights'
 import { localIntent, recommend } from './matching'
@@ -8,6 +8,48 @@ import { empty, type Contact } from './model'
 const card = (extra: Partial<Contact>): Contact => ({
   ...empty(), name: 'Тест', source: 'Telegram Web', ...extra,
 })
+describe('visible employer evidence', () => {
+  const stated = card({bio:'Product designer at Сбер — мобильные продукты, UX designer, UI Designer'})
+  const saved = (c: Contact, relation: number): Contact => ({...c,
+    proof:{relation,review:'Прямое подтверждение не найдено.',basis:makeBatch([c]).people[0].fragments}})
+  it('recovers the badge in older model reviews and leaves a manual rejection alone', () => {
+    const c = saved(stated,1)
+    expect(companyBadge(analyzeContact(c))).toBe('Сбер')
+    expect(evidenceDetails(c).lines.map(l=>l.text).join(' ')).not.toContain('не найдено')
+    expect(companyBadge(analyzeContact({...c,manual:['company']}))).toBe('')
+    expect(companyBadge(analyzeContact({...c,manual:['company'],company:'Ozon'}))).toBe('Ozon')
+  })
+  it('distinguishes a current employer from unrelated history outside the catalog', () => {
+    const current = card({bio:'Product designer at Сбер CRM, ex-Designer at DemoStudio'})
+    expect(companyBadge(analyzeContact(saved(current,1)))).toBe('Сбер')
+    expect(companyBadge(analyzeContact(saved(card({bio:'Product designer at Сбер CRM, ex: UI Designer, ex – Brand Designer'}),1)))).toBe('Сбер')
+    expect(companyBadge(analyzeContact(card({bio:'Product designer at Сбер CRM, ex-Sber'})))).toBe('')
+    expect(companyBadge(analyzeContact(card({bio:'Ex-Product designer at Сбер CRM, Designer'})))).toBe('')
+    expect(companyBadge(analyzeContact(card({bio:'Ex. Product designer at Сбер CRM'})))).toBe('')
+  })
+  it('separates a Premium hint from employment and treats matching evidence as corroboration', () => {
+    const c = card({statusBrand:'Сбер'})
+    const row = analyzeContact(c)
+    expect(row).toMatchObject({confidence:'medium',review:true,company:'',badgeSource:'status'})
+    expect(companyBadge(row)).toBe('Сбер')
+    expect(makeBatch([c]).companies).toEqual([])
+    expect(evidenceDetails({...c,bio:'Product designer at Сбер'}).lines.some(l=>l.text.includes('Premium'))).toBe(true)
+    expect(companyBadge(analyzeContact({...c,bio:'Дизайнер в Авито'}))).toBe('Авито')
+  })
+  it.each(['ex Product designer at Сбер','Product designer at Сбер, проект завершён',
+    'Хочу работать в Сбере','Клиент — Сбер','Ищу дизайнера в Сбер',
+    'Product designer at Сбер | Designer at Avito','Не работаю в Сбере',
+  ])('does not turn a status into a badge when contradicted by %s', bio => {
+    expect(companyBadge(analyzeContact(card({bio,statusBrand:'Сбер'})))).toBe('')
+  })
+  it.each([2,3,4,6])('honors negative conclusions (%i) for the same evidence', relation => {
+    expect(companyBadge(analyzeContact(saved({...stated,statusBrand:'Сбер'},relation)))).toBe('')
+  })
+  it('does not promote a profession or brand in a nickname or a generic star', () => {
+    expect(companyBadge(analyzeContact(card({name:'Дизайнер | Сбер',statusBrand:'⭐'})))).toBe('')
+  })
+})
+
 const post = (text: string, days = 1) => ({
   text, authored: true, date: new Date(Date.now() - days * 86400000).toISOString(),
 })

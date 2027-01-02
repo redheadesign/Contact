@@ -29,6 +29,25 @@ function fixture(data:Data) {
 }
 
 describe('Telegram profiles to Codex',()=>{
+  it('retains cached previews only for the same channel and exact post',()=>{
+    const photo = 'data:image/jpeg;base64,/9j/AAAA'
+    const date = '2024-01-01T00:00:00.000Z'
+    const result = {status:'ok' as const,id:'1',bio:'',linked:true,channelId:'-45',
+      channelTitle:'Example',channelState:'available' as const}
+    const p = {text:'Caption',date,authored:true,target:'post:45:7',thumbnail:photo}
+    const c=enrich(card(1),{...result,channelAvatar:photo,statusLabel:'Сбер',statusIcon:photo,channelPosts:[p]})
+    expect(c).toMatchObject({statusBrand:'Сбер',statusIcon:photo,channelAvatar:photo})
+    const same = enrich(c,{...result,channelPosts:[{...p,thumbnail:undefined}]})
+    expect(same.channelPosts?.[0].thumbnail).toBe(photo)
+    const missingCaption=enrich(c,{...result,channelPosts:[{...p,text:'',authored:false}]})
+    expect(missingCaption.channelPosts?.[0]).toMatchObject({text:'Caption',authored:false})
+    const replaced = enrich(c,{...result,channelId:'-99'})
+    expect(replaced.channelAvatar).toBeUndefined()
+    expect(replaced.channelPosts).toBeUndefined()
+    expect(replaced.statusBrand).toBeUndefined()
+    expect(replaced.statusIcon).toBeUndefined()
+    expect(JSON.stringify(portable(c))).not.toContain('base64')
+  })
   it('limits missing-header recovery to one focused source scan and one retry scan',async()=>{
     const state=fixture(fresh(42))
     const reads=new Map<string,number>(), visits:string[]=[]

@@ -16,6 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::Manager;
+pub mod lookup;
 
 const MISSING: &str = "Установите Codex и войдите в свой аккаунт.";
 const UNAVAILABLE: &str = "Codex недоступен. Проверьте подключение, вход и версию Codex CLI.";
@@ -76,6 +77,7 @@ impl Job {
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Ask,
+    Lookup,
     Analyze,
     Models,
 }
@@ -175,6 +177,8 @@ fn parse_models(bytes: &[u8]) -> Vec<Model> {
 #[derive(Default)]
 pub struct Assistant {
     ask: Mutex<Option<Ticket>>,
+    lookup: Mutex<Option<Ticket>>,
+    last_source: Mutex<Option<String>>,
     analyze: Mutex<Option<Ticket>>,
     models: Mutex<Option<Ticket>>,
     catalog: Mutex<Vec<Model>>,
@@ -184,6 +188,7 @@ impl Assistant {
     fn slot(&self, kind: Kind) -> &Mutex<Option<Ticket>> {
         match kind {
             Kind::Ask => &self.ask,
+            Kind::Lookup => &self.lookup,
             Kind::Analyze => &self.analyze,
             Kind::Models => &self.models,
         }
@@ -201,6 +206,11 @@ impl Assistant {
 
     pub fn cancel(&self) {
         self.cancel_kind(Kind::Ask);
+        self.cancel_kind(Kind::Lookup);
+        self.last_source
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         self.cancel_kind(Kind::Analyze);
         self.cancel_kind(Kind::Models);
         self.catalog
@@ -817,8 +827,9 @@ fn base_command(exe: &Path, workdir: &Path) -> Command {
     cmd
 }
 
-fn command(exe: &Path, workdir: &Path, effort: Effort, model: Option<&str>) -> Command {
+fn command(exe: &Path, workdir: &Path, effort: Effort, model: Option<&str>, kind: Kind) -> Command {
     let mut cmd = base_command(exe, workdir);
+    let lookup = matches!(kind, Kind::Lookup);
     cmd.args([
         "exec",
         "--ephemeral",
@@ -826,7 +837,7 @@ fn command(exe: &Path, workdir: &Path, effort: Effort, model: Option<&str>) -> C
         "--no-read-memories",
         "--no-subagents",
         "--web-search",
-        "disabled",
+        if lookup { "live" } else { "disabled" },
         "--sandbox",
         "read-only",
         "--skip-git-repo-check",
@@ -839,6 +850,9 @@ fn command(exe: &Path, workdir: &Path, effort: Effort, model: Option<&str>) -> C
         "-c",
         "history.persistence=\"none\"",
     ]);
+    if lookup {
+        cmd.arg("--json");
+    }
     if let Some(id) = model {
         cmd.args(["--model", id]);
     }
@@ -922,6 +936,7 @@ fn execute(
     let (exe, dir) = signed_in_cli(ticket)?;
     let output_schema = match kind {
         Kind::Ask => schema(),
+        Kind::Lookup => lookup::schema(),
         Kind::Analyze => analysis_schema(),
         Kind::Models => return Err(UNAVAILABLE.into()),
     };
@@ -929,7 +944,7 @@ fn execute(
     fs::write(dir.path().join("schema.json"), output_schema.to_string())
         .map_err(|_| UNAVAILABLE)?;
     run_cli(
-        command(&exe, dir.path(), effort, model),
+        command(&exe, dir.path(), effort, model, kind),
         Some(input),
         Some(kind),
         ticket,
@@ -1049,6 +1064,7 @@ fn run_cli(
     let (timeout, limit) = match kind {
         None => (Duration::from_secs(15), MAX_REPLY), // login status
         Some(Kind::Ask) => (TIMEOUT, MAX_REPLY),
+        Some(Kind::Lookup) => (Duration::from_secs(180), MAX_ANALYSIS_REPLY),
         Some(Kind::Analyze) => (ANALYSIS_TIMEOUT, MAX_ANALYSIS_REPLY),
         Some(Kind::Models) => (Duration::from_secs(12), MAX_CATALOG),
     };
@@ -1110,7 +1126,7 @@ fn run_cli(
                 };
                 if bytes.as_ref().is_some_and(|b| b.len() > limit) {
                     return Err(match kind {
-                        Kind::Ask => INVALID,
+                        Kind::Ask | Kind::Lookup => INVALID,
                         Kind::Analyze => SPLIT,
                         Kind::Models => UNAVAILABLE,
                     }
@@ -1201,7 +1217,13 @@ mod tests {
         assert!(prompt("  ", None).is_err());
         assert!(prompt("отмена\0", None).is_err());
         assert!(prompt("тест", Some(&"я".repeat(1001))).is_err());
-        let cmd = command(Path::new("codex"), Path::new("work"), Effort::Auto, None);
+        let cmd = command(
+            Path::new("codex"),
+            Path::new("work"),
+            Effort::Auto,
+            None,
+            Kind::Ask,
+        );
         let args: Vec<_> = cmd.get_args().map(|arg| arg.to_str().unwrap()).collect();
         assert!(args.contains(&"--ignore-user-config"));
         assert!(args.contains(&"--ephemeral"));
@@ -1226,7 +1248,13 @@ mod tests {
         assert!(serde_json::from_value::<Effort>(json!("high --model=other")).is_err());
         for value in ["low", "medium", "high", "xhigh"] {
             let level = serde_json::from_value::<Effort>(json!(value)).unwrap();
-            let cmd = command(Path::new("codex"), Path::new("work"), level, None);
+            let cmd = command(
+                Path::new("codex"),
+                Path::new("work"),
+                level,
+                None,
+                Kind::Analyze,
+            );
             let expected = format!("model_reasoning_effort=\"{value}\"");
             assert!(cmd.get_args().any(|arg| arg.to_str() == Some(&expected)));
         }
@@ -1299,6 +1327,7 @@ mod tests {
             Path::new("work"),
             Effort::High,
             Some(id),
+            Kind::Analyze,
         );
         let args: Vec<_> = cmd.get_args().map(|arg| arg.to_str().unwrap()).collect();
         assert!(args.windows(2).any(|p| p == ["--model", id]));

@@ -3,6 +3,11 @@ import { normalize } from './text'
 export { identify, normalize }
 
 type Metadata = {
+  // Local Telegram previews. Never included in the portable or provider schema.
+  statusIcon?: string
+  statusBrand?: string
+  channelAvatar?: string
+  channelPreview?: NonNullable<Metadata['channelPosts']>[number]
   channelPeerId?: string
   channelTitle?: string
   channelBio?: string
@@ -64,7 +69,7 @@ export type Review = {
   keep?: boolean
 }
 export type Filters = {
-  insight?: 'review' | 'unknown' | 'missing'
+  insight?: 'review' | 'unknown' | 'missing' | 'lookup'
   query?: string
   role?: string
   company?: string
@@ -185,6 +190,10 @@ export function fromProfile(p: Profile, conference: string, existing?: Contact):
     ...channel,
     channelState: p.channelState,
     channelTitle: keepChannel ? c.channelTitle : p.channelTitle,
+    channelAvatar: keepChannel ? c.channelAvatar : p.channelAvatar,
+    channelPreview: keepChannel ? c.channelPreview : p.channelPreview,
+    statusIcon: checked ? p.statusIcon : c.statusIcon,
+    statusBrand: checked ? p.statusBrand : c.statusBrand,
     channelPeerId: keepChannel ? c.channelPeerId : p.channelPeerId,
     channelBio: keepChannel ? c.channelBio : p.channelBio ?? (same ? c.channelBio : undefined),
     channelPosts: keepChannel ? c.channelPosts : p.channelPosts ?? (same ? c.channelPosts : undefined),

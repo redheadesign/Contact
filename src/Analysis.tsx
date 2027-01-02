@@ -27,18 +27,17 @@ const symbols = {
 }
 type Shortcut = { kind: Key | 'insight'; value: string; label: string; count: number }
 export function quickOptions(index: ContactIndex) {
-  const result: Shortcut[] = []
-  function add(kind: Key, items: Facet[], minimum = 2) {
+  const result: Shortcut[] = index.companies.map(({ name, count }) =>
+    ({ kind: 'company', value: name, label: name, count }))
+  // Only the fallback suggestions are ranked and limited. A company with
+  // a single contact is just as selectable here as in the summary.
+  for (const [kind, items] of [['conference', index.groups], ['role', index.roles]] as const) {
     for (const { name, count } of items) {
       if (result.length >= 3) break
-      if (count >= minimum && count < index.byId.size)
+      if (count > 1 && count < index.byId.size)
         result.push({ kind, value: name, label: name, count })
     }
   }
-  add('company', index.companies)
-  add('conference', index.groups)
-  add('role', index.roles)
-  if (!result.length && index.companies.length > 1) add('company', index.companies, 1)
   if (index.review) result.push({kind:'insight', value:'review', label:'Проверить', count:index.review})
   return result
 }
@@ -51,42 +50,12 @@ export function QuickFilters({ items, selected, query, choose }: {
   items: Shortcut[]; selected?: Shortcut; query?: string; choose: FilterAction
 }) {
   const bar = useRef<HTMLDivElement>(null)
-  const [condensed, setCondensed] = useState(false)
   useLayoutEffect(() => {
     const node = bar.current
-    if (!node) return
-    // Drop secondary counts before shortening names. Check the actual font
-    // and labels, since the same pane can hold three logos or long chat names.
-    const buttons = Array.from(node.querySelectorAll('button'))
-    const facets = buttons.filter(b => b.dataset.kind !== 'insight')
-    const clipped = () => facets.some(b => {
-      const label = b.querySelector('.index-label')
-      return label && label.scrollWidth > label.clientWidth
-    })
-    const fit = () => {
-      for (const b of facets) delete b.dataset.show
-      if (node.scrollWidth <= node.clientWidth) {
-        setCondensed(clipped())
-        return
-      }
-      setCondensed(true)
-      for (const b of facets) b.dataset.show = 'name'
-      if (!clipped()) return
-      const brands = facets.filter(b => b.querySelector('[data-brand]:not([data-brand=initial])'))
-      for (const b of facets) b.dataset.show = brands.includes(b) ? 'brand' : 'text'
-      if (node.scrollWidth > node.clientWidth) {
-        for (const b of brands) b.dataset.show = 'icon'
-      }
-    }
-    fit()
-    const observer = new ResizeObserver(fit)
-    observer.observe(node)
-    document.fonts.addEventListener('loadingdone', fit)
-    return () => {
-      observer.disconnect()
-      document.fonts.removeEventListener('loadingdone', fit)
-    }
-  }, [items])
+    if (!node || !selected) return
+    const active = node.querySelector<HTMLElement>('[aria-pressed=true]')
+    if (active) active.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+  }, [selected])
   if (!items.length) return null
   return (
     <div className="index-tools" role="group" aria-label="Быстрые фильтры">
@@ -99,7 +68,6 @@ export function QuickFilters({ items, selected, query, choose }: {
               aria-pressed={active} aria-label={active ? 'Сбросить фильтры' : label + ' ' + count}
               aria-description={active ? label + ' ' + number(count) : undefined}
               title={(kind === 'insight' ? 'Нужно проверить' : label) + ' (' + number(count) + ')'}
-              hideHint={kind !== 'insight' && !condensed && !active}
               onPress={() => choose(active ? { query } : { query, [kind]: value })}>
               {kind === 'insight' ? <CircleHelp size={15}/> : <Icon kind={kind} name={label}/>}
               <span className="index-label">{label}</span>
@@ -192,7 +160,7 @@ export function AnalysisConsent({ cloud, change, resume, collection = false }: {
 }
 
 type Readiness = { eligible: number; unchecked: number }
-type ProfileAction = {queue?:ProfileRun; live?:ProfileProgress; start:()=>void; count:number; debugResume?:boolean}
+type ProfileAction = {queue?:ProfileRun; live?:ProfileProgress; start:()=>void; count:number; debugResume?:boolean;previews?:()=>void}
 const plurals = new Intl.PluralRules('ru')
 const peopleLabel = (n:number) => {
   const form = plurals.select(n)
@@ -205,7 +173,8 @@ function Launch({size, readiness, run, profiles, repeat}: {
   const prefs = useContext(Preferences)
   const [mode, choose] = useState(profiles?.count ? 'web' : 'saved')
   const source = mode === 'web' && !profiles?.count ? 'saved' : mode
-  const local = source === 'local', deep = source === 'web'
+  const previews = source === 'previews' && !!profiles?.previews
+  const local = source === 'local' || previews, deep = source === 'web'
   // A collection is still started only by its explicit primary action. Never
   // carry this default over to an unrelated analysis of saved cards.
   const [collect, allowCollection] = useState(true)
@@ -213,7 +182,9 @@ function Launch({size, readiness, run, profiles, repeat}: {
   const cloud = deep ? collect : saved
   const modes:[string,string][] = [['saved','Только Codex'],['local','На устройстве']]
   if (profiles?.count) modes.unshift(['web','Telegram и Codex'])
+  if (profiles?.previews) modes.push(['previews','Статусы и превью Telegram'])
   const start = () => {
+    if (previews) return profiles.previews?.()
     if (!local && !cloud) return
     if (!deep) allowSaved(false)
     if (deep) profiles?.start()
@@ -238,7 +209,8 @@ function Launch({size, readiness, run, profiles, repeat}: {
         <Disclosure.Content><Disclosure.Body><AnalysisOptions prefs={prefs}/></Disclosure.Body></Disclosure.Content>
       </Disclosure>}
     </div>
-    {local ? <small>Проверим сохранённые карточки без отправки в OpenAI.</small> : deep ?
+    {previews ? <small>Ответы Codex сохранятся. Чаты могут стать прочитанными.</small> :
+      local ? <small>Проверим сохранённые карточки без отправки в OpenAI.</small> : deep ?
       <AnalysisConsent cloud={collect} change={allowCollection} collection resume /> :
       <div className="cloud-option">
         <CheckField isSelected={saved} onChange={allowSaved}>Есть согласие каждого автора на разбор в OpenAI</CheckField>
@@ -247,7 +219,7 @@ function Launch({size, readiness, run, profiles, repeat}: {
     {source === 'saved' && readiness && <small role="status">С данными для Codex {number(readiness.eligible)} из {number(size)}</small>}
     {deep && profiles && profiles.count !== size && <small>С профилем Telegram {number(profiles.count)} из {number(size)}</small>}
     <Button variant="primary" className="primary launch-go" isDisabled={!local && !cloud} onPress={start}>
-      {deep ? 'Обновить и разобрать все' : 'Разобрать все'}
+      {previews ? 'Обновить превью' : deep ? 'Обновить и разобрать все' : 'Разобрать все'}
     </Button>
   </section>
 }
@@ -323,7 +295,7 @@ function Results({ summary, choose, scope, select }: {
       return <section className="run-chips" key={field}>
         <h3>{field === 'company' ? 'Компании' : 'Профессии'}</h3>
         <div className="index-tools">
-          {facets.slice(0,5).map(row => <Button variant="ghost" key={row.name} className="index-pill"
+          {(field === 'company' ? facets : facets.slice(0,5)).map(row => <Button variant="ghost" key={row.name} className="index-pill"
             onPress={() => choose({ [field]: row.name })}>
             {field === 'company' && <CompanyLogo company={row.name} decorative />}
             <span>{row.name}</span><b>{number(row.count)}</b>
@@ -334,8 +306,8 @@ function Results({ summary, choose, scope, select }: {
   </>
 }
 
-function Resume({collection, dialog, resume, debugQueue}: {
-  collection: boolean; dialog: boolean; resume: () => void; debugQueue?: ProfileRun
+function Resume({collection, dialog, resume, debugQueue, previews}: {
+  collection: boolean; dialog: boolean; resume: () => void; debugQueue?: ProfileRun; previews?:boolean
 }) {
   const [cloud, grant] = useState(collection)
   const action = useRef(resume)
@@ -348,7 +320,7 @@ function Resume({collection, dialog, resume, debugQueue}: {
   return <div className="analysis-run">
     {dialog && <Button variant="ghost" className="link"
       onPress={()=>void invoke('telegram_web').catch(()=>{})}>Открыть Telegram Web</Button>}
-    <AnalysisConsent cloud={cloud} change={grant} collection={collection} resume />
+    {!previews && <AnalysisConsent cloud={cloud} change={grant} collection={collection} resume />}
     <Button variant="primary" className="primary resume-go" isDisabled={!cloud}
       onPress={() => { if (cloud) resume() }}>
       Продолжить
@@ -369,7 +341,7 @@ export function Analysis({ index, choose, photos, total, refresh, summary, missi
   if (profiles?.queue) return <div className="analysis-body">
     <ProfileMeter queue={profiles.queue} live={profiles.live} running={running} pause={pause} problem={problem}
       summary={summary} progress={progress}>
-      {!running && <Resume collection dialog={problem === dialogMessage} resume={resume}
+      {!running && <Resume collection dialog={problem === dialogMessage} resume={resume} previews={!!profiles.queue.previewOf}
         debugQueue={profiles.debugResume && !problem ? profiles.queue : undefined} />}
     </ProfileMeter>
   </div>

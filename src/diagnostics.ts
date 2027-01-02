@@ -3,7 +3,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { begin } from './batches'
 import { canonicalCompany, companyKey } from './companies'
-import { analyzeContact, hasCodexEvidence, identify, recentOriginalPost, makeBatch, roleKey, employmentCue } from './evidence'
+import { analyzeContact, companyBadge, hasCodexEvidence, identify, recentOriginalPost, makeBatch, roleKey, employmentCue } from './evidence'
 import { keyFor, type Contact, type Data } from './model'
 import { enrich, type ProfileReply } from './profileQueue'
 import { readQueue, type Throughput } from './profileReaders'
@@ -41,6 +41,17 @@ export async function inspect(data: Data): Promise<Counts> {
     role: 0,
     manual: 0,
     autoCompany: 0,
+    companyBadges: 0,
+    companyFilters: 0,
+    probableBadges: 0,
+    badgesWithStatus: 0,
+    statusIcons: 0,
+    channelAvatars: 0,
+    postThumbnails: 0,
+    directWithoutBadge: 0,
+    directConflicting: 0,
+    directExcluded: 0,
+    directUnclassified: 0,
     unclear: 0,
     reviewed: 0,
     withSignals: 0,
@@ -71,6 +82,7 @@ export async function inspect(data: Data): Promise<Counts> {
     if (item.state === 'unavailable') m.unavailable++
   }
   const sourceChats = new Set<string>()
+  const brands = new Set<string>()
   const active: Contact[] = []
   Object.assign(m, {
     usernames: 0,
@@ -182,6 +194,20 @@ export async function inspect(data: Data): Promise<Counts> {
     const nameOnly = parts.size === 1 && parts.has('name')
     const checked = c.profileState === 'checked'
     const direct = identify(c.bio)
+    const badge = companyBadge(row)
+    if (badge) brands.add(companyKey(badge))
+    m.companyBadges += count(badge)
+    m.probableBadges += count(row.confidence === 'medium')
+    m.badgesWithStatus += count(badge && badge === c.statusBrand)
+    m.statusIcons += count(c.statusIcon)
+    m.channelAvatars += count(c.channelAvatar)
+    m.postThumbnails += count((c.channelPreview ?? c.channelPosts?.[0])?.thumbnail)
+    if (direct.company && !badge && !c.manual.includes('company')) {
+      m.directWithoutBadge++
+      if (row.confidence === 'conflict') m.directConflicting++
+      else if ([2,3,4].includes(c.proof?.relation ?? 0)) m.directExcluded++
+      else m.directUnclassified++
+    }
     m.nameOnly += count(nameOnly)
     m.employerNameOnly += count(nameOnly && batch.companies.length)
     m.weakAccepted += count(nameOnly && !c.manual.length && !!(row.company || row.role))
@@ -268,6 +294,7 @@ export async function inspect(data: Data): Promise<Counts> {
     m.rejectedAuto += count(!c.manual.includes('company') && c.company && !row.company)
   }
   m.sourceChats = sourceChats.size
+  m.companyFilters = brands.size
   m.analysisMs = ms(t)
   if (!active.length) return m
   const p = performance.now()

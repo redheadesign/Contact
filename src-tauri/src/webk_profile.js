@@ -1,3 +1,43 @@
+// Conservative shape checks on the visible status frame only. The palette
+// alone (a heart, star, dot, etc.) is never sufficient. Coordinates use
+// CompanyLogo's 24-unit viewBox, normalized to the painted area.
+function webkStatusBrand(pixels) {
+  const mask = new Uint8Array(4096)
+  let left = 64, top = 64, right = 0, bottom = 0
+  for (let i = 0; i < mask.length; i++) {
+    const r = pixels[4*i], g = pixels[4*i+1], b = pixels[4*i+2]
+    if (pixels[4*i+3] < 145) continue
+    const x = i % 64, y = Math.floor(i / 64)
+    left = Math.min(left,x); top = Math.min(top,y)
+    right = Math.max(right,x); bottom = Math.max(bottom,y)
+    mask[i] = Math.min(r,g,b) > 194 ? 1 : Math.max(r,g,b) < 80 ? 2 :
+      r > 165 && g > 137 && Math.min(r,g)-b > 70 ? 3 :
+      r > 160 && r - Math.max(g,b) > 84 ? 4 :
+      g > 112 && g-r > 60 && g-b > 25 ? 5 : 6
+  }
+  const w = right-left+1, h = bottom-top+1
+  if (w < 16 || h < 16) return null
+  if (Math.abs(w-h) > 10) return ''
+  const matches = (color, points) => {
+    for (let i=0; i<points.length; i+=2) {
+      const x = left + Math.floor(points[i]*w/24), y = top + Math.floor(points[i+1]*h/24)
+      let n = 0
+      for (let j=-1; j<=1; j++) for (let k=-1; k<=1; k++) n += mask[(y+j)*64+x+k] === color
+      if (n < 4) return false
+    }
+    return true
+  }
+  if (matches(3,[5,4, 18,4, 6,12, 18,12, 8,17, 16,17]) &&
+      matches(2,[6,7, 12,7, 18,7, 12,10, 12,13, 12,16])) return 'Т-Банк'
+  if (matches(4,[6,8, 18,8, 12,10, 12,16, 5,11, 19,11]) &&
+      matches(1,[12,5, 9.5,9, 14.5,9, 12,13, 7,15, 17,15, 8,19.5, 16,19.5])) return 'Альфа-Банк'
+  const ring = [4,12, 12,4, 20,12, 12,20, 8.5,10.5, 12,13, 16,10]
+  const field = [8,7.5, 14,8, 9,15, 15,15, 12,17]
+  if ((matches(1,ring) && matches(5,field)) ||
+      (matches(5,ring) && matches(1,field))) return 'Сбер'
+  return ''
+}
+
 // One authorized profile per job. Use only Web K's rendered profile pane and,
 // when separately allowed, its own PersonalChannel row (peerProfile.tsx).
 // Opening #peer may mark that dialog read. Never inspect a user's chat body.
@@ -90,6 +130,18 @@ function* webkProfileSteps(id, channel, stop, retry = true, metrics) {
   }
   const messageBody = el => el.querySelector(':scope > .bubble-content-wrapper > .bubble-content')
   const messageNode = body => body?.querySelector(':scope > .message')
+  const picture = (root, selector, peer, inspect) => {
+    if (!root || !shown(root)) return
+    for (const media of root.querySelectorAll(selector)) {
+      if (media.closest('[data-peer-id]')?.dataset.peerId !== peer || !shown(media) ||
+          media.closest('.reply,.webpage,.reactions,.spoiler,.avatar-photo-thumbnail') ||
+          !inspect && media.closest('.emoji-status')) continue
+      const jpeg = webkPreview(media, inspect)
+      if (jpeg) return jpeg
+    }
+  }
+  const avatarSelector = 'img.avatar-photo,canvas.avatar-photo'
+  const attachment = ':scope > .attachment:not(.is-spoiler):not(.document-container) :is(img.media-photo,canvas.media-photo,video.media-video,img.media-video),:scope > .attachment:is(img.media-photo,video.media-video)'
   const plain = node => {
     if (node.nodeType === Node.TEXT_NODE) return node.nodeValue
     if (node.nodeType !== Node.ELEMENT_NODE ||
@@ -254,8 +306,21 @@ function* webkProfileSteps(id, channel, stop, retry = true, metrics) {
   // is blank. Keep it out of automatic archival until confirmed.
   const result = { status: 'ok', id, bio: about, ...(username ? { username } : {}), ...link,
     channelState: link ? 'available' : !about || user.pane.querySelector('.personal-channel') ? 'unknown' : 'none' }
+  const status = user.pane.querySelector('.profile-name .peer-title .emoji-status')
+  if (status && shown(status) && status.closest('[data-peer-id]')?.dataset.peerId === id) {
+    let brand
+    const icon = picture(status, 'canvas, img, video', id, frame => {
+      brand = webkStatusBrand(frame)
+      return brand !== null
+    })
+    if (icon) result.statusIcon = icon
+    const label = clean(icon && brand || status.getAttribute('aria-label') || status.title ||
+      status.querySelector('img[alt]')?.alt || status.dataset.stickerEmoji || '', 48)
+    if (label) result.statusLabel = label
+  }
   if (!link || channel === null || (webkGroupId(channel) && channel !== link.channelId)) return result
   const target = link.channelId
+  const channelAvatar = picture(user.pane.querySelector('.personal-channel'), avatarSelector, target)
   const feedStarted = Date.now()
   const feed = yield* open(target)
   if (metrics) metrics.channel = Date.now() - feedStarted
@@ -267,6 +332,8 @@ function* webkProfileSteps(id, channel, stop, retry = true, metrics) {
   const area = broadcast(feed.chat)
   if (!area) return { ...result, channelState: 'unknown' }
   if (handle) result.channel = handle
+  const avatar = channelAvatar || picture(header(target)?.closest('.chat-info'), avatarSelector, target)
+  if (avatar) result.channelAvatar = avatar
   result.channelBio = bio(feed.pane)
 
   // Only the already rendered tail of this broadcast. No scrolling through
@@ -279,22 +346,24 @@ function* webkProfileSteps(id, channel, stop, retry = true, metrics) {
       if (!Number.isSafeInteger(stamp) || stamp <= 0 || stamp * 1000 > Date.now()) continue
       const body = messageBody(bubble)
       const message = messageNode(body)
-      if (!message || !shown(message)) continue
+      if (!body || message && !shown(message)) continue
       // Some forwarded-as-channel posts have a name but no sender peer ID.
       if (body.querySelector(':scope > .name:not([data-peer-id])')) continue
-      const raw = plain(message).trim()
+      const raw = message ? plain(message).trim() : ''
       const text = clean(raw, 500)
-      if (!text) continue
+      const thumbnail = picture(body, attachment, target)
+      if (!text && !thumbnail) continue
       // The channel owner and the author are different concepts. Anonymous
       // posts and truncated text are previews only, never employment evidence.
       const author = body.querySelector(':scope > .name[data-peer-id]')
-      const authored = same(author, id) && same(author.querySelector('.peer-title'), id) && text === raw
+      const authored = !!text && same(author, id) && same(author.querySelector('.peer-title'), id) && text === raw
       // Web K represents regular channel messages as 2^32 + server ID.
       // Keep fractional, temporary, ephemeral and unrecognised IDs unlinked.
       const mid = bubble.dataset.mid
       const serverId = Number(mid) - 0x100000000
       const exact = /^[1-9]\d{9}$/.test(mid) && serverId > 0 && serverId <= 0x7fffffff
       posts.set(mid, { text, date: new Date(stamp * 1000).toISOString(), authored,
+        ...(thumbnail ? {thumbnail} : {}),
         ...(exact ? { serverId } : {}) })
     }
   }

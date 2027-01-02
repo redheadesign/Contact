@@ -70,16 +70,17 @@ export function channelDetails(c: Contact) {
   const title = c.channelTitle?.trim() || c.channel.trim()
   if (!title) return
   const profile = c.channelSource === 'Профиль' || c.channelSource === 'Профиль и описание'
-  const label = profile ? 'Канал из профиля'
+  const label = profile ? 'Канал'
     : c.channelSource === 'Описание' ? 'Канал из описания' : 'Личный канал'
   // An old title may look like a username. Only use an explicit handle, and
   // never turn a title that simply happens to start with @ into a deep link.
   const username = c.channel.startsWith('@') && c.channel !== c.channelTitle ? handle(c.channel) : ''
   const post = profile && c.channelState !== 'unknown' && c.channelState !== 'none'
-    ? c.channelPosts?.[0] : undefined
+    ? c.channelPreview ?? c.channelPosts?.[0] : undefined
   const postTarget = postLink(post?.target, c.channelPeerId)
   const thumbnail = isPhoto(post?.thumbnail) ? post.thumbnail : ''
-  return { title, label, username, post: post?.text.trim() || thumbnail ? post : undefined, postTarget, thumbnail }
+  const avatar = profile && c.channelState === 'available' && isPhoto(c.channelAvatar) ? c.channelAvatar : undefined
+  return { title, label, username, avatar, post: post?.text.trim() || thumbnail ? post : undefined, postTarget, thumbnail }
 }
 
 // Telegram Web sometimes only supplies the channel, TDLib may also give an

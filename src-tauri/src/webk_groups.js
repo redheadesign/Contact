@@ -54,6 +54,11 @@ function webkGroupPhoto(row, id) {
   if (!media || media.closest('.chatlist-chat') !== row ||
       media.closest('[data-peer-id]')?.dataset.peerId !== id ||
       !webkGroupVisible(media) || getComputedStyle(media).opacity === '0') return
+  return webkPreview(media)
+}
+
+// Only resample a rendered frame. Never request media or follow its URL.
+function webkPreview(media, inspect) {
   try {
     let width = media.width, height = media.height
     if (media instanceof HTMLImageElement) {
@@ -64,13 +69,23 @@ function webkGroupPhoto(row, id) {
       }
       width = media.naturalWidth
       height = media.naturalHeight
-    }
+    } else if (media instanceof HTMLVideoElement) {
+      if (media.readyState < 2 || !media.currentSrc) return
+      const url = new URL(media.currentSrc)
+      if (!['https:', 'blob:'].includes(url.protocol) || url.origin !== 'https://web.telegram.org') return
+      width = media.videoWidth
+      height = media.videoHeight
+    } else if (!(media instanceof HTMLCanvasElement)) return
     const side = Math.min(width, height)
     if (side < 16 || Math.max(width, height) > 8192) return
     const canvas = document.createElement('canvas')
     canvas.width = canvas.height = 64
-    const ctx = canvas.getContext('2d', {alpha:false})
+    const ctx = canvas.getContext('2d')
     ctx.drawImage(media, (width - side)/2, (height - side)/2, side, side, 0, 0, 64, 64)
+    if (inspect && !inspect(ctx.getImageData(0,0,64,64).data)) return
+    ctx.globalCompositeOperation = 'destination-over'
+    ctx.fillStyle = '#fff'
+    ctx.fillRect(0,0,64,64)
     const avatar = canvas.toDataURL('image/jpeg', 0.68)
     if (avatar.length <= 4096 && avatar.startsWith('data:image/jpeg;base64,')) return avatar
   } catch {

@@ -46,12 +46,14 @@ import { EmptyArt } from './EmptyArt'
 import { CompanyLogos, type LogoChange } from './CompanyLogo'
 import { companyKey, companyLogoKey } from './companies'
 import { analyzeContact, indexContacts, matchesIndexed } from './insights'
+import { companyBadge } from './evidence'
 import { Analysis, Preferences, report } from './Analysis'
 import { PreparingAnalysis } from './RunProgress'
 import { hasCodexEvidence } from './evidence'
 import { WebImport } from './WebImport'
 import { connectWeb } from './webConnection'
-import { hasPeer, startProfiles, type ProfileProgress } from './profileQueue'
+import { hasPeer, startPreviews, startProfiles, type ProfileProgress } from './profileQueue'
+import { watchRequest } from './debugResume'
 import { codexPauseMessage, runProfilePipeline } from './profilePipeline'
 import { LocalPhotos } from './parts'
 import { collectPhotos, type Photo } from './photos'
@@ -377,6 +379,22 @@ export function Desk(props: {
     controller.current?.abort()
     controller.current = null
   }, [])
+
+  function collectPreviews() {
+    if (working.current || controller.current || demo || latest.current !== db) return
+    setProblem('')
+    selectScope()
+    open('analysis')
+    void task(()=>save(startPreviews(db),true),()=>void resumeAnalysis())
+  }
+  useEffect(()=>{
+    const previous=db.analysis
+    if (!native || demo || !updates.debug || !updates.unattended || updates.next || hasPass || busy ||
+        request || changes || running || tab!=='contacts' || page && page!=='analysis' ||
+        db.profileRun || !previous?.profiles || remaining(previous) || previous.stopped) return
+    return watchRequest(previous.id,previous.items.length,
+      (runId,pending)=>invoke<boolean>('debug_resume_tick',{runId,pending,previews:true}),collectPreviews)
+  },[db,native,demo,hasPass,updates.debug,updates.unattended,updates.next,busy,request,changes,running,tab,page])
 
   function startProfileAnalysis() {
     if (working.current || controller.current || demo) return
@@ -834,6 +852,7 @@ export function Desk(props: {
                   {page === 'analysis' && <Analysis run={active.length ? runAnalysis : undefined} index={index} photos={photoCount} total={totalTg}
                     profiles={!demo ? {queue:data.profileRun, live:profileMeter, count:active.filter(hasPeer).length,
                       start:startProfileAnalysis,
+                      previews:data.analysis?.profiles && !data.analysis.stopped ? collectPreviews : undefined,
                       debugResume:!!updates.debug && !busy && !request && !changes && !hasPass && !updates.next
                     } : undefined}
                     summary={summary} scope={scope} select={selectScope} missing={active.filter(profileMissing).length}
@@ -880,7 +899,7 @@ export function Desk(props: {
                       start={filters}
                       contacts={subset.map(c => {
                         const insight = visibleIndex.byId.get(c.id)!
-                        return {...c, company: insight.company, role: insight.role}
+                        return {...c, company: companyBadge(insight), role: insight.role}
                       })}
                       count={(f) => subset.filter(c => matchesIndexed(c, f, visibleIndex.byId.get(c.id)!)).length}
                       apply={(f) => {

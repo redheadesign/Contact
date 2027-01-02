@@ -134,6 +134,12 @@ function installBridge(releaseVersion) {
     async invoke(cmd, payload = {}) {
       const args = structuredClone(payload)
       switch (cmd) {
+        case 'codex_lookup':
+          state.lookups.push(args)
+          return {company:'Т-Банк',url:'https://example.org/team',evidence:'Указано в портфолио'}
+        case 'open_professional_source':
+          state.source=args.url
+          return
         case 'codex_models':
           return [{id:'demo-a',name:'Model A',efforts:['low','high']},{id:'demo-b',name:'Model B',efforts:[]}]
         case 'codex_status':
@@ -497,6 +503,54 @@ async function exerciseWebGroups(page) {
   console.log('OK: импорт и разбор WebK, повторный выбор, границы выборки и подтверждение должности')
 }
 
+async function exerciseEmployers(page) {
+  const button = name => page.getByRole('button',{name,exact:true})
+  const row = name => page.locator('.roster .list-view__item').filter({hasText:name})
+  await page.evaluate(()=>{
+    const canvas=document.createElement('canvas')
+    canvas.width=canvas.height=64
+    canvas.getContext('2d').fillRect(0,0,64,64)
+    const photo=canvas.toDataURL('image/jpeg',.65)
+    const contacts=Array.from({length:34},(_,i)=>({
+      id:crypto.randomUUID(),tgId:String(90+i),name:'Тест '+i,telegram:'@fixture_'+i,
+      company:i ? 'Студия '+i : '',role:'',bio:i ? '' : 'Дизайн интерфейсов',
+      channel:'',channelSource:'',conferences:[],source:'Telegram Web',manual:i?['company']:[],
+      exportable:false,profileState:'checked',updatedAt:'2026-03-01T10:00:00.000Z',
+    }))
+    Object.assign(contacts[0],{statusBrand:'Сбер',statusIcon:photo,
+      channel:'@demo_channel',channelTitle:'Канал',channelSource:'Профиль',channelState:'available',
+      channelPeerId:'-782',channelAvatar:photo,
+      channelPreview:{text:'Последняя публикация',date:'2026-11-28T15:00:00Z',target:'post:782:7',thumbnail:photo}})
+    window.fixture.lookups=[]
+    window.fixture.data={contacts,deleted:{}}
+  })
+  await page.getByLabel('Пароль',{exact:true}).fill('fixture-vault')
+  await button('Открыть').click()
+  await button('Сбер 1').waitFor()
+  const chips=page.locator('.index-scroll button[data-kind=company]')
+  assert.equal(await chips.count(),34)
+  await chips.last().click()
+  await page.waitForFunction(()=>document.querySelectorAll('.roster .list-view__item').length===1)
+  await button('Сбросить фильтры').click()
+  await row('Тест 0').click()
+  await page.locator('.profile-evidence').getByText('Вероятно, по статусу').waitFor()
+  assert.equal(await page.getByText('Канал из профиля',{exact:true}).count(),0)
+  assert.equal(await page.locator('.channel-icon img,.channel-thumbnail,.premium-icon').count(),3)
+  await button('Почему Сбер').click()
+  await page.getByText(/В веб-поиск Codex уйдёт только @fixture_0/).waitFor()
+  assert.deepEqual(await page.evaluate(()=>window.fixture.lookups),[])
+  await button('Найти компанию').click()
+  await button('Подтвердить Т-Банк').waitFor()
+  const [lookup]=await page.evaluate(()=>window.fixture.lookups)
+  assert.deepEqual(lookup,{id:await page.evaluate(()=>window.fixture.data.contacts[0].id),query:'@fixture_0',effort:'auto'})
+  assert.equal(await page.evaluate(()=>window.fixture.data.contacts[0].company),'')
+  await button('Открыть источник https://example.org/team').click()
+  assert.equal(await page.evaluate(()=>window.fixture.source),'https://example.org/team')
+  await button('Подтвердить Т-Банк').click()
+  await button('Т-Банк 1').waitFor()
+  assert.equal(await page.evaluate(()=>window.fixture.data.contacts[0].company),'Т-Банк')
+}
+
 async function exerciseInsights(page) {
   const button = name => page.getByRole('button', {name,exact:true})
   const dialog = name => page.getByRole('region',{name,exact:true})
@@ -823,7 +877,8 @@ async function exercise(page) {
   await closed()
   await page.locator('.roster [data-brand="custom"] img').waitFor()
   await saved.click()
-  await dialog('Контакт').locator('[data-brand="custom"] img').waitFor()
+  await dialog('Контакт').locator('.profile-portrait [data-brand="custom"] img').waitFor()
+  await dialog('Контакт').locator('.profile-evidence [data-brand="custom"] img').waitFor()
   await click('Другие действия')
   await click('Обновить')
   await dialog('Обновление профиля').getByText('CEO', { exact: true }).waitFor()
@@ -971,6 +1026,8 @@ try {
     await exerciseWebGroups(page)
     await page.goto(origin + '/?shared-chats#manual')
     await exerciseSharedChats(page,snapshot)
+    await page.goto(origin + '/?employers#manual')
+    await exerciseEmployers(page)
     await page.goto(origin + '/?index#manual')
     await exerciseInsights(page)
     await page.goto(origin + '/?assistant#manual')

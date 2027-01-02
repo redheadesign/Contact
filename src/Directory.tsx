@@ -8,6 +8,7 @@ import { hasFilters, type Contact, type Filters } from './model'
 import { directorySearch, type ContactIndex } from './insights'
 import { QuickFilters, quickOptions } from './Analysis'
 import { companyBrand } from './companies'
+import { companyBadge } from './evidence'
 import { BatterySort, orderByBattery, type BatteryOrder } from './BatterySort'
 import { Battery, ContactName, Portrait, filterText } from './parts'
 
@@ -229,7 +230,8 @@ function Roster({ rows, index, inDemo, select, status }:
 
 function RowContent({ c, index, inDemo, status }: Pick<Props, 'index'|'inDemo'|'status'> & { c: Contact }) {
   const insight = index.byId.get(c.id)!
-  const {company, role} = insight
+  const {role} = insight
+  const company = companyBadge(insight)
   const brand = company && companyBrand(company)
   const inName = (text: string) => c.name.toLowerCase().includes(text.toLowerCase())
   const work = [

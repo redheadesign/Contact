@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { analyzeContact, directorySearch, indexContacts, matchesIndexed } from './insights'
+import { analyzeContact, directorySearch, indexContacts, lookupKey, matchesIndexed } from './insights'
 import { completeness, empty, fromProfile, type Contact, type Filters } from './model'
 
 const card = (values: Partial<Contact> = {}): Contact => ({
@@ -7,6 +7,25 @@ const card = (values: Partial<Contact> = {}): Contact => ({
 })
 
 describe('directory search', () => {
+  it('scopes web lookups to an exact alias or complete name and respects owner decisions', () => {
+    const rows = [card({telegram:'@demo_user'}),card({name:'Демо Автор'}),card({name:'Алексей'}),
+      card({name:'Андрей | Дизайнер'}),card({bio:'Designer at Avito'}),card({manual:['company']})]
+    const index = indexContacts(rows)
+    expect(rows.map(c=>lookupKey(c,index.byId.get(c.id)!))).toEqual(['@demo_user','Демо Автор','','','',''])
+    expect(directorySearch(index)(rows,{insight:'lookup'})).toEqual(rows.slice(0,2))
+  })
+  it('uses the same companies and aliases in the summary, quick filters and directory', () => {
+    const rows = ['Сбер','Т-Банк','Авито','Альфа-Банк','Яндекс'].map(statusBrand=>card({statusBrand}))
+    const direct = card({bio:'Product designer at Сбер'})
+    rows.push(direct,card({statusBrand:'Авито',manual:['company']}))
+    const index = indexContacts(rows)
+    expect(index.companies).toHaveLength(5)
+    const search = directorySearch(index)
+    for (const {name,count} of index.companies)
+      expect(search(rows,{company:name})).toHaveLength(count)
+    expect(search(rows,{company:'Sber'})).toEqual([rows[0],direct])
+    expect(search(rows,{query:'Тинькофф'})).toEqual([rows[1]])
+  })
   it('keeps the filtered order, aliases and unconfirmed evidence rules while typing', () => {
     const rows = [
       card({name:'Семён', bio:'Аналитик в Т-Банке', conferences:['DevFest'], channel:'@demo_channel'}),

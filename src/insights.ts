@@ -1,6 +1,6 @@
 import { canonicalCompany, companySearchTerms } from './companies'
-import { analyzeContact, type Insight } from './evidence'
-import { hasFilters, matches, normalize, profileMissing, searchText, type Contact, type Filters } from './model'
+import { analyzeContact, companyBadge, type Insight } from './evidence'
+import { handle, hasFilters, matches, normalize, profileMissing, searchText, type Contact, type Filters } from './model'
 export { canonicalCompany, analyzeContact }
 export type { Confidence, Insight } from './evidence'
 export type Facet = { name: string; count: number }
@@ -39,7 +39,7 @@ export function indexContacts(contacts: readonly Contact[]): ContactIndex {
     byId.set(c.id, row)
     if (row.review) review++
     if (row.confidence === 'unknown') unknown++
-    companies.count(row.company)
+    companies.count(companyBadge(row))
     roles.count(row.role)
     const seen = new Set<string>()
     for (const name of c.conferences) {
@@ -51,12 +51,19 @@ export function indexContacts(contacts: readonly Contact[]): ContactIndex {
   return { byId, companies: companies.sorted(), groups: groups.sorted(), roles: roles.sorted(), unknown, review }
 }
 
+export function lookupKey(c: Contact, insight: Insight) {
+  if (insight.company || c.manual.includes('company')) return ''
+  const name = c.name.trim()
+  return handle(c.telegram) || (/^\p{Lu}[\p{L}-]{1,31}(?: \p{Lu}[\p{L}-]{1,31}){1,2}$/u.test(name) ? name : '')
+}
+
 export function matchesIndexed(c: Contact, f: Filters, insight: Insight) {
   const { company, role, insight: mode, query, ...raw } = f
+  if (mode === 'lookup' && !lookupKey(c, insight)) return false
   if (mode === 'review' && !insight.review) return false
   if (mode === 'unknown' && insight.confidence !== 'unknown') return false
   if (mode === 'missing' && !profileMissing(c)) return false
-  if (company && normalize(canonicalCompany(company)) !== normalize(insight.company)) return false
+  if (company && normalize(canonicalCompany(company)) !== normalize(companyBadge(insight))) return false
   if (role && normalize(role) !== normalize(insight.role)) return false
   if (hasFilters(raw) && !matches(c, raw, { ...c, role: insight.role, company: insight.company })) return false
   if (!query?.trim()) return true
@@ -65,8 +72,8 @@ export function matchesIndexed(c: Contact, f: Filters, insight: Insight) {
 }
 
 function indexedText(c: Contact, insight: Insight) {
-  const terms = insight.company && companySearchTerms(insight.company)
-  return searchText(c, insight.role, insight.company + ' ' + terms)
+  const company = companyBadge(insight)
+  return searchText(c, insight.role, company + ' ' + (company && companySearchTerms(company)))
 }
 
 // Scope the cache to an immutable index. Editing a contact, switching vaults

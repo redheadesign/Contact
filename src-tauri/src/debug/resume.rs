@@ -1,6 +1,7 @@
 // A scoped one-shot request. Only the CLI binds the local, owner-only
 // Windows pipe, for at most 12 seconds. No command file survives a restart.
-// The application checks while the enabled Resume control is mounted.
+// The app accepts Resume only with its control mounted. The distinct previews
+// ticket is valid only for a finished analysis while the owner is idle.
 use super::{output, vault, Session};
 use crate::mcp::channel;
 use serde_json::{json, Value};
@@ -14,6 +15,10 @@ struct Ticket {
 }
 
 fn ticket(run: &str, pending: usize) -> Option<Ticket> {
+    scoped_ticket(run, pending, false)
+}
+
+fn scoped_ticket(run: &str, pending: usize, previews: bool) -> Option<Ticket> {
     if run.len() != 36
         || !run.bytes().enumerate().all(|(i, b)| {
             if matches!(i, 8 | 13 | 18 | 23) {
@@ -26,7 +31,8 @@ fn ticket(run: &str, pending: usize) -> Option<Ticket> {
     {
         return None;
     }
-    let endpoint = format!("resume-v1/{}/{run}/{pending}", env!("CARGO_PKG_VERSION"));
+    let task = if previews { "previews" } else { "resume" };
+    let endpoint = format!("{task}-v1/{}/{run}/{pending}", env!("CARGO_PKG_VERSION"));
     // The local pipe name contains only the digest of the endpoint. Use
     // a separate value to reject a look-alike pipe, even for this user.
     let proof = Sha256::digest(format!("resume-request/{endpoint}")).into();
@@ -40,7 +46,11 @@ fn authorized(doc: &Value, pending: usize) -> Option<Ticket> {
     let run = &doc["data"]["profileRun"];
     let model = &doc["data"]["analysis"];
     let id = run["id"].as_str()?;
-    if !model.is_null() && (model["id"] != id || model["cloud"] != true) {
+    if let Some(previous) = run["previewOf"].as_str() {
+        if model["id"] != previous || !finished(model) {
+            return None;
+        }
+    } else if !model.is_null() && (model["id"] != id || model["cloud"] != true) {
         return None;
     }
     let items = run["items"].as_array()?;
@@ -53,6 +63,29 @@ fn authorized(doc: &Value, pending: usize) -> Option<Ticket> {
         return None;
     }
     ticket(id, pending)
+}
+
+fn finished(model: &Value) -> bool {
+    model["profiles"].is_object()
+        && model["items"]
+            .as_array()
+            .is_some_and(|items| items.iter().all(|i| i["state"] != "waiting"))
+        && model["stopped"] != true
+}
+
+fn checked_ticket(doc: &Value, count: usize, previews: bool) -> Option<Ticket> {
+    if !previews {
+        return authorized(doc, count);
+    }
+    let model = &doc["data"]["analysis"];
+    if doc.get("pass").is_some()
+        || !doc["data"]["profileRun"].is_null()
+        || !finished(model)
+        || model["items"].as_array()?.len() != count
+    {
+        return None;
+    }
+    scoped_ticket(model["id"].as_str()?, count, true)
 }
 
 async fn send_once(target: &Ticket) -> io::Result<()> {
@@ -76,7 +109,7 @@ pub(super) fn request(dir: PathBuf, args: &[String]) {
             return None;
         }
         vault::init(dir).ok()?;
-        let target = authorized(&vault::load().ok()?, pending)?;
+        let target = checked_ticket(&vault::load().ok()?, pending, args[0] == "previews")?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -108,11 +141,13 @@ pub async fn debug_resume_tick(
     session: tauri::State<'_, Session>,
     run_id: String,
     pending: usize,
+    previews: Option<bool>,
 ) -> crate::Reply<bool> {
     if cfg!(debug_assertions) || session.guard().is_err() {
         return Ok(false);
     }
-    let Some(target) = ticket(&run_id, pending) else {
+    let previews = previews.unwrap_or(false);
+    let Some(target) = scoped_ticket(&run_id, pending, previews) else {
         return Ok(false);
     };
     let Ok(Ok(socket)) = tokio::time::timeout(Duration::from_millis(500), receive(&target)).await
@@ -122,7 +157,10 @@ pub async fn debug_resume_tick(
     // The caller can only offer the enabled action, never parameters for
     // a model, a chat or a profile. Recheck the unlocked checkpoint after I/O.
     let _guard = session.guard()?;
-    let Some(saved) = vault::load().ok().and_then(|d| authorized(&d, pending)) else {
+    let Some(saved) = vault::load()
+        .ok()
+        .and_then(|d| checked_ticket(&d, pending, previews))
+    else {
         return Ok(false);
     };
     Ok(saved.endpoint == target.endpoint && matches!(socket.try_write(&[1]), Ok(1)))
@@ -132,6 +170,25 @@ pub async fn debug_resume_tick(
 mod tests {
     use super::*;
     const ID: &str = "12345678-4321-4321-8321-000000000001";
+    #[test]
+    fn previews_are_scoped_to_one_finished_unlocked_analysis() {
+        let mut doc =
+            json!({"data":{"analysis":{"id":ID,"items":[{"state":"codex"}],"profiles":{}}}});
+        let p = checked_ticket(&doc, 1, true).unwrap();
+        assert_ne!(p.endpoint, ticket(ID, 1).unwrap().endpoint);
+        assert!(checked_ticket(&doc, 1, false).is_none());
+        assert!(checked_ticket(&doc, 2, true).is_none());
+        doc["data"]["analysis"]["items"][0]["state"] = json!("waiting");
+        assert!(checked_ticket(&doc, 1, true).is_none());
+        doc["data"]["analysis"]["items"][0]["state"] = json!("codex");
+        doc["data"]["profileRun"] = json!({"previewOf":ID,"id":ID,"items":[{"state":"queued"}]});
+        assert!(checked_ticket(&doc, 1, true).is_none());
+        assert!(checked_ticket(&doc, 1, false).is_some());
+        doc["data"]["profileRun"] = Value::Null;
+        doc["pass"] = json!("secret");
+        assert!(checked_ticket(&doc, 1, true).is_none());
+    }
+
     #[test]
     fn only_a_current_unlocked_profile_queue_is_eligible() {
         let mut doc =

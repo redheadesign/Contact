@@ -39,7 +39,7 @@ const post = (n, text, author = '', extra = '', peer = '-10') =>
   '<div class="message">' + text + '<span class="time">12:42</span><div class="reactions">Reactions</div></div></div></div></div>'
 
 async function setup({ user = personal + info(card.bio), channel = broadcast, messages = '',
-  feedClass = 'is-broadcast', atEnd = true } = {}) {
+  feedClass = 'is-broadcast', atEnd = true, status = '' } = {}) {
   await page.setContent('<style>body{font-size:10px}</style><div id="column-center"></div><div id="column-right"></div>')
   await page.addScriptTag({ content: reader })
   await page.evaluate(({ markup, user, channel, messages, feedClass, atEnd, dm }) => {
@@ -67,9 +67,10 @@ async function setup({ user = personal + info(card.bio), channel = broadcast, me
           '<div class="profile-name">' + markup[peer] + '</div>' +
           (isUser ? user : channel) + '</div></div>'
         document.body.classList.add('is-right-column-shown')
+        for (const canvas of right.querySelectorAll('canvas')) canvas.getContext('2d').fillRect(0,0,64,64)
       }
     }
-  }, { markup: {42: title('42'), '-10': title('-10')}, user, channel, messages, feedClass, atEnd,
+  }, { markup: {42: title('42').replace('Peer', 'Peer' + status), '-10': title('-10')}, user, channel, messages, feedClass, atEnd,
     dm: post(100, 'Private chat', '42', '', '42') })
 }
 
@@ -93,6 +94,65 @@ try {
   assert.deepEqual(await read(null), card)
   assert.deepEqual(await page.evaluate(() => window.opens), ['42'])
   assert.deepEqual(await read('-11'), card)
+  assert.deepEqual(await page.evaluate(() => window.opens), ['42'])
+
+  const picture = cls => '<canvas class="' + cls + '" width="64" height="64"></canvas>'
+  const mediaPost = (n, text, extra = '', media = picture('media-photo')) =>
+    post(n,text,'42',extra).replace('<div class="message">','<div class="attachment">' + media + '</div><div class="message">')
+  const status = '<span class="emoji-status" aria-label="Сбер">' + picture('status-emoji') + '</span>'
+  const withAvatar = personal.replace('<div class="user-title">',picture('avatar-photo') + '<div class="user-title">')
+  const jpeg = /^data:image\/jpeg;base64,/
+  // Use the actual UI marks against the status reader. A matching color
+  // alone must never turn a star, dot or an unloaded frame into an employer.
+  const component = readFileSync(new URL('../src/CompanyLogo.tsx',import.meta.url),'utf8')
+  const shapes = Array.from(component.matchAll(/\bd="(M[^"]+)"/g), match => match[1])
+  const brands = await page.evaluate(paths=>{
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 64
+    const ctx = canvas.getContext('2d')
+    const inspect = () => webkStatusBrand(ctx.getImageData(0,0,64,64).data)
+    const results = [inspect()]
+    ctx.setTransform(2,0,0,2,8,8)
+    for (const [bg,indices] of [['#f22616',[0]],['#ffdd2d',[1,2]],['#079c56',[3,4]]]) {
+      ctx.clearRect(0,0,24,24)
+      ctx.fillStyle = bg
+      ctx.fillRect(0,0,24,24)
+      results.push(inspect())
+      for (const i of indices) {
+        ctx.fillStyle = i===1 ? bg : i===2 ? '#171717' : '#fff'
+        if (i===3) {
+          ctx.strokeStyle = '#fff'
+          ctx.lineWidth = 2
+          ctx.stroke(new Path2D(paths[i]))
+        } else ctx.fill(new Path2D(paths[i]),'evenodd')
+      }
+      results.push(inspect())
+    }
+    return results
+  },shapes)
+  assert.deepEqual(brands,[null,'','Альфа-Банк','','Т-Банк','','Сбер'])
+  await setup({status,user:withAvatar,messages:mediaPost(2,'Text')+mediaPost(3,'')+
+    mediaPost(4,'Forwarded','forwarded')+mediaPost(5,'Hidden','no-forwards')})
+  const previews = await read()
+  assert.equal(previews.statusLabel,'Сбер')
+  assert.match(previews.statusIcon,jpeg)
+  assert.match(previews.channelAvatar,jpeg)
+  assert.deepEqual(previews.channelPosts.map(p=>[p.text,p.authored]),[['',false],['Text',true]])
+  for (const p of previews.channelPosts) assert.match(p.thumbnail,jpeg)
+  await setup({status:status.replace('class="emoji-status"', 'class="emoji-status" data-peer-id="101"'),
+    user:withAvatar.replace('<canvas','<canvas data-peer-id="-11"'),
+    messages:mediaPost(2,'Text','','<div class="webpage">' + picture('media-photo') + '</div>') +
+      mediaPost(3,'Other','','<div data-peer-id="-11">' + picture('media-photo') + '</div>')})
+  const foreign = await read()
+  assert.equal(foreign.statusIcon,undefined)
+  assert.equal(foreign.statusLabel,undefined)
+  assert.equal(foreign.channelAvatar,undefined)
+  assert.equal(foreign.channelPosts.length,2)
+  assert.ok(foreign.channelPosts.every(p=>!p.thumbnail))
+  await setup({status,user:withAvatar})
+  const profileOnly = await read(null)
+  assert.equal(profileOnly.channelAvatar,undefined)
+  assert.equal(profileOnly.channelPosts,undefined)
   assert.deepEqual(await page.evaluate(() => window.opens), ['42'])
 
   const resolvedRow = '<div class="row row-with-icon row-clickable hover-danger-effect">' +

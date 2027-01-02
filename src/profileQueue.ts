@@ -2,6 +2,8 @@ import { batchSize, begin, remaining } from './batches'
 import { readQueue, type Resize, type Throughput } from './profileReaders'
 import type { Effort, Run } from './batchTypes'
 import { accepted, clock, findChannel, handle, keyFor, type Contact, type Data } from './model'
+import { isPhoto } from './photos'
+import { knownCompanies, companyKey } from './companies'
 
 // Stored only in the encrypted vault. A checkpoint is not permission to
 // resume after the app closes, and newly imported cards never join this run.
@@ -9,7 +11,7 @@ export type ProfileItem = {
   id: string
   tgId: string
   updatedAt: string
-  channel?: 'linked'
+  channel?: 'linked' | string
   state: 'queued' | 'ready' | 'empty' | 'unavailable' | 'changed' | 'local'
   posts?: number
   linked?: boolean
@@ -18,6 +20,7 @@ export type ProfileItem = {
 }
 export type ProfileRun = {
   id: string
+  previewOf?: string
   items: ProfileItem[]
   model?: string
   instruction: string
@@ -33,10 +36,13 @@ type Result = {
   id: string
   bio: string
   username?: string
+  statusIcon?: string
+  statusLabel?: string
   channel?: string
   channelId?: string
   linked?: boolean
   channelTitle?: string
+  channelAvatar?: string
   channelBio?: string
   channelState: 'available' | 'none' | 'unknown'
   channelPosts?: Contact['channelPosts']
@@ -123,6 +129,24 @@ export function profileProgress(run: ProfileRun): ProfileProgress {
 type Post = NonNullable<Contact['channelPosts']>[number]
 
 // A re-render can briefly return zero posts or only one post of a trio.
+// A local media refresh is tied to a finished collection. No new import,
+// unknown channel, changed profile or archived card may join it.
+export function startPreviews(data:Data):Data {
+  const analysis = data.analysis
+  if (!analysis?.profiles || data.profileRun || remaining(analysis))
+    throw new Error('Сначала завершите разбор профилей.')
+  const ids = new Set(analysis.items.filter(i=>i.state !== 'changed').map(i=>i.id))
+  const items = data.contacts.filter(c => ids.has(c.id) && active(data,c) && hasPeer(c) && c.profileState === 'checked')
+    .map((c):ProfileItem => {
+      const channel = !c.manual.includes('channel') && c.channelSource.startsWith('Профиль') &&
+        c.channelState==='available' && /^-[1-9]\d{0,15}$/.test(c.channelPeerId ?? '') ? c.channelPeerId : undefined
+      return {id:c.id,tgId:c.tgId,updatedAt:c.updatedAt,state:'queued',channel}
+    })
+  if (!items.length) throw new Error('Нет проверенных профилей Telegram.')
+  return {...data,profileRun:{id:crypto.randomUUID(),previewOf:analysis.id,items,prepared:0,
+    effort:analysis.effort,model:analysis.model,instruction:analysis.instruction ?? ''}}
+}
+
 // Only retain previews bound to the same numeric broadcast. A title or a
 // recycled username alone is not a channel identity. Cached-only text must
 // not silently become new evidence for a model request.
@@ -131,21 +155,53 @@ function latestPosts(fresh: Post[] | undefined, previous: Post[] | undefined, pe
   const posts: Post[] = []
   for (const [items, cached] of [[fresh,false],[previous,true]] as const) {
     for (const p of items ?? []) {
-      if (p.forwarded || !p.text.trim() || !Number.isFinite(Date.parse(p.date))) continue
+      if (p.forwarded || (!p.text.trim() && !isPhoto(p.thumbnail)) || !Number.isFinite(Date.parse(p.date))) continue
       if (p.target && peer && !p.target.startsWith('post:' + peer.slice(1) + ':')) continue
-      if (posts.some(other => p.target && other.target ? p.target === other.target :
-        p.text === other.text && p.date === other.date)) continue
-      posts.push(cached ? {...p, authored:false} : p)
+      const seen = posts.find(other => p.target && other.target ? p.target === other.target :
+        p.text === other.text && p.date === other.date)
+      if (seen) {
+        // Never attach an old picture to a different post, even in the same channel.
+        if (cached && p.target && p.target === seen.target && p.date === seen.date) {
+          if (!seen.thumbnail && isPhoto(p.thumbnail)) seen.thumbnail = p.thumbnail
+          if (!seen.text.trim() && p.text.trim()) {
+            seen.text = p.text
+            seen.authored = false
+          }
+        }
+        continue
+      }
+      posts.push(cached ? {...p, authored:false} : {...p})
     }
   }
   return posts.sort((a,b)=>Date.parse(b.date)-Date.parse(a.date) ||
     (Number(b.target?.split(':')[2])||0) - (Number(a.target?.split(':')[2])||0)).slice(0,3)
 }
 
+function statusFields(result:Result) {
+  return {statusIcon:isPhoto(result.statusIcon) ? result.statusIcon : undefined,
+    statusBrand:result.statusLabel ? knownCompanies.get(companyKey(result.statusLabel)) : undefined}
+}
+
+// Display-only content must not change a previous analysis, its cited posts,
+// or the revision used to resume a batch. A newer preview is held separately.
+export function refreshPreviews(card:Contact, result:Result):Contact {
+  const next = {...card,...statusFields(result)}
+  const peer = card.channelPeerId
+  if (!peer || result.channelId !== peer || !result.linked || result.channelState !== 'available' ||
+      card.channelState !== 'available' || !card.channelSource.startsWith('Профиль') || card.manual.includes('channel')) return next
+  if (isPhoto(result.channelAvatar)) next.channelAvatar = result.channelAvatar
+  const previous = card.channelPreview ?? card.channelPosts?.[0]
+  const post = latestPosts(result.channelPosts, previous ? [previous] : undefined, peer)?.[0]
+  if (post && (!previous || post.target !== previous.target || post.date !== previous.date ||
+    post.thumbnail !== previous.thumbnail || post.text !== previous.text))
+    next.channelPreview = {...post,authored:false}
+  return next
+}
+
 // A collapsed panel or a temporarily missing field is not a request to
 // erase local notes. Never transfer an old preview to a different channel.
 export function enrich(card: Contact, result: Result): Contact {
-  const next = {...card, profileState:'checked' as const, updatedAt:clock()}
+  const next = {...card, ...statusFields(result), profileState:'checked' as const, updatedAt:clock()}
   const username=handle(result.username)
   if (username && !card.manual.includes('telegram')) next.telegram=username
   if (!card.manual.includes('bio') && result.bio.trim()) next.bio = result.bio.trim()
@@ -162,7 +218,12 @@ export function enrich(card: Contact, result: Result): Contact {
       const same = !!next.channelPeerId && card.channelPeerId === next.channelPeerId &&
         card.channelSource.startsWith('Профиль')
       next.channelBio = result.channelBio?.trim() || (same ? card.channelBio : undefined)
+      next.channelAvatar = isPhoto(result.channelAvatar) && next.channelPeerId && result.channelState === 'available'
+        ? result.channelAvatar : same ? card.channelAvatar : undefined
       next.channelPosts = latestPosts(result.channelPosts, same ? card.channelPosts : undefined, next.channelPeerId)
+      next.channelPreview = same && card.channelPreview &&
+        Date.parse(card.channelPreview.date) > Date.parse(next.channelPosts?.[0]?.date ?? '1970-01-01')
+        ? card.channelPreview : undefined
     } else {
       next.channelState = card.channel || title ? 'unknown' : result.channelState
       if (!card.channel) next.channelSource = next.channelState === 'unknown' ? 'Не проверен' : ''
@@ -205,6 +266,7 @@ export async function collectProfiles({read,commit,connect,prepare,request,progr
   const run = read().profileRun
   if (!run) return
   const runId = run.id
+  const previews = !!run.previewOf
   const meter = profileProgress(run)
   const completed: {time:number;loaded:number}[] = []
   let probes = run.probes ?? 0
@@ -227,6 +289,7 @@ export async function collectProfiles({read,commit,connect,prepare,request,progr
         const update = row.card
         applied.set(c.id, update ? {...row.item,updatedAt:update.updatedAt} : row.item)
         if (!update) return c
+        if (previews) return update
         const key = keyFor(c)
         const {analyzedAt:_, codexRevision:__, ...rest} = reviews[key] ?? {}
         reviews[key] = rest
@@ -352,7 +415,7 @@ export async function collectProfiles({read,commit,connect,prepare,request,progr
         } else if (reply.status === 'ok') {
           if (reply.id !== c.tgId) throw new Error('Telegram открыл другой профиль. Данные не сохранены.')
           misses = 0
-          const card = enrich(c,reply)
+          const card = previews ? refreshPreviews(c,reply) : enrich(c,reply)
           buffer.set(item.id,{card,item:{...item,
             state: card.bio || card.channel ? 'ready' : 'empty',
             linked:reply.channelState === 'available',
@@ -385,14 +448,14 @@ export async function collectProfiles({read,commit,connect,prepare,request,progr
     // Keep a partial checkpoint on errors, without starting a new upload.
     await flush(success)
   }
-  if (live()) report('preparing')
+  if (live() && !run.previewOf) report('preparing')
 }
 
 // Prepare only the supplied snapshot. Mixing the whole active directory
 // into a later batch would overwrite earlier answers and manual changes.
 export async function prepareProfiles(data:Data, allowSkipped = false): Promise<Data> {
   const run = data.profileRun
-  if (!run || run.items.some(i => i.state === 'queued')) throw new Error('Проверка профилей не завершена.')
+  if (!run || run.previewOf || run.items.some(i => i.state === 'queued')) throw new Error('Проверка профилей не завершена.')
   const byId = new Map(data.contacts.map(c=>[c.id,c]))
   const keys = new Set<string>()
   const profiles: NonNullable<Run['profiles']> = {loaded:0,channels:0,posts:0,unavailable:[],changed:[]}

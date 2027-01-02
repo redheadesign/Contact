@@ -4,6 +4,10 @@ import type { ProfileRun } from './profileQueue'
 // A missing CLI sender is idle. No local or network job starts on a timer.
 export function watchResume(queue:ProfileRun, take:(id:string,n:number)=>Promise<boolean>, resume:()=>void) {
   const count=queue.items.filter(item=>item.state==='queued').length
+  return watchRequest(queue.id,count,take,resume)
+}
+
+export function watchRequest(id:string,count:number,take:(id:string,n:number)=>Promise<boolean>, resume:()=>void) {
   if (!count) return
   let active=true
   let waiting=false
@@ -12,7 +16,7 @@ export function watchResume(queue:ProfileRun, take:(id:string,n:number)=>Promise
     if(!active || waiting) return
     waiting=true
     try {
-      if(await take(queue.id,count) && active) {
+      if(await take(id,count) && active) {
         stop()
         resume()
       }

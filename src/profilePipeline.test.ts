@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Batch, Row } from './batchTypes'
 import { empty, keyFor, type Data } from './model'
-import { startProfiles, type ProfileItem, type ProfileReply } from './profileQueue'
+import { startPreviews, startProfiles, type ProfileItem, type ProfileReply } from './profileQueue'
+import { channelDetails } from './telegramCards'
 import { codexPauseMessage, runProfilePipeline } from './profilePipeline'
 import { summarizeRun } from './summary'
 import { remaining } from './batches'
@@ -41,6 +42,46 @@ const fixture = (n:number)=>{
 }
 
 describe('Telegram and Codex overlap',()=>{
+  it('updates preview media with exact grants, preserving all prior decisions across interruptions',async()=>{
+    const s=fixture(6)
+    await runProfilePipeline(s)
+    const c=s.read().contacts
+    c[0] = {...c[0], channel:'@demo_chan',channelSource:'Профиль',channelState:'available',
+      channelPeerId:'-52',channelPosts:[{text:'Saved',date:'2023-01-03T00:00:00.000Z',authored:true,target:'post:52:5'}]}
+    c[1] = {...c[1],channel:'@manual',manual:['channel']}
+    c[3] = {...c[3],profileState:'unavailable'}
+    const before = s.read()
+    before.reviews = {...before.reviews,[keyFor(c[5])]:{archived:'manual'}}
+    const expected=JSON.parse(JSON.stringify(before))
+    const snapshot=startPreviews(before)
+    expect(snapshot.profileRun!.items.map(i=>i.channel)).toEqual(['-52',undefined,undefined,undefined])
+    s.update(snapshot)
+    s.analyze.mockClear()
+    const photo='data:image/jpeg;base64,/9j/AAAA'
+    const request=vi.fn(async (_id:string,item:ProfileItem):Promise<ProfileReply>=>{
+      if(item.id===c[2].id) throw Error('interrupted')
+      return {id:item.tgId,status:'ok',channelId:'-52',linked:true,channelState:'available',
+        statusLabel:'Сбер',channelAvatar:photo,bio:'Changed in Telegram',
+        channelPosts:[{text:'New',authored:true,thumbnail:photo,target:'post:52:6',date:'2024-01-01T00:00:00.000Z'}]}
+    })
+    await expect(runProfilePipeline({...s,request})).rejects.toThrow('interrupted')
+    s.update(JSON.parse(JSON.stringify(s.read())))
+    s.history.length=0
+    await runProfilePipeline(s)
+    expect(s.history).toEqual([3,5])
+    expect(s.analyze).not.toHaveBeenCalled()
+    expect(s.read().profileRun).toBeUndefined()
+    const first=s.read().contacts[0]
+    expect(first).toMatchObject({statusBrand:'Сбер',channelAvatar:photo})
+    expect(channelDetails(first)).toMatchObject({post:{text:'New',authored:false},thumbnail:photo})
+    expect(first.channelPosts).toEqual(expected.contacts[0].channelPosts)
+    expect(first.bio).toBe(expected.contacts[0].bio)
+    expect(first.updatedAt).toBe(expected.contacts[0].updatedAt)
+    expect(first.proof).toEqual(expected.contacts[0].proof)
+    expect(s.read().contacts[1].channelAvatar).toBeUndefined()
+    expect(s.read().reviews).toEqual(expected.reviews)
+    expect(s.read().analysis).toEqual(expected.analysis)
+  })
   it('counts completed tail retries at the next 500, preserving their IDs across a pause',async()=>{
     const s=fixture(1108)
     const run=s.read().profileRun!

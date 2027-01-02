@@ -57,6 +57,14 @@ export async function runProfilePipeline(options:Options) {
   const initial = read().profileRun
   if (!initial || signal.aborted) return
   const live = () => !signal.aborted && read().profileRun?.id === initial.id
+  if (initial.previewOf) {
+    if (read().analysis?.id !== initial.previewOf || remaining(read().analysis))
+      throw new Error('Изменилась очередь разбора.')
+    await collectProfiles(options)
+    if (live()) await commit(data=>data.profileRun?.id === initial.id &&
+      !data.profileRun.items.some(i=>i.state==='queued') ? {...data,profileRun:undefined} : data)
+    return
+  }
   if (read().analysis && read().analysis?.id !== initial.id)
     throw new Error('В картотеке другая очередь разбора.')
   await commit(resumeProfiles)

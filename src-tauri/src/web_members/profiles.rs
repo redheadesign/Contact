@@ -167,8 +167,11 @@ struct Profile {
     id: Option<String>,
     bio: Option<String>,
     username: Option<String>,
+    status_icon: Option<String>,
+    status_label: Option<String>,
     channel: Option<String>,
     channel_id: Option<String>,
+    channel_avatar: Option<String>,
     linked: Option<bool>,
     channel_title: Option<String>,
     channel_state: Option<String>,
@@ -183,6 +186,7 @@ struct Post {
     server_id: Option<i32>,
     text: String,
     date: String,
+    thumbnail: Option<String>,
     #[serde(default)]
     authored: bool,
 }
@@ -230,6 +234,12 @@ fn checked(page: Profile, id: &str, channel: Option<&str>) -> Reply<Value> {
     if let Some(username) = page.username.as_deref().filter(|name| handle(name)) {
         result["username"] = json!(username);
     }
+    if let Some(icon) = page.status_icon.as_deref().and_then(super::thumbnail) {
+        result["statusIcon"] = json!(icon);
+    }
+    if let Some(label) = page.status_label {
+        result["statusLabel"] = json!(text(&label, 48));
+    }
     if state == "none" {
         return Ok(result);
     }
@@ -259,6 +269,9 @@ fn checked(page: Profile, id: &str, channel: Option<&str>) -> Reply<Value> {
     if !allowed || state != "available" {
         return Ok(result);
     }
+    if let Some(photo) = page.channel_avatar.as_deref().and_then(super::thumbnail) {
+        result["channelAvatar"] = json!(photo);
+    }
     if let Some(bio) = page.channel_bio {
         result["channelBio"] = json!(text(&bio, 256));
     }
@@ -269,16 +282,24 @@ fn checked(page: Profile, id: &str, channel: Option<&str>) -> Reply<Value> {
         let mut accepted = Vec::new();
         for post in posts {
             let body = text(&post.text, 500);
+            let thumbnail = post.thumbnail.as_deref().and_then(super::thumbnail);
             let Ok(date) = chrono::DateTime::parse_from_rfc3339(&post.date) else {
                 continue;
             };
-            if body.is_empty() || date > chrono::Utc::now() || date.timestamp() < 0 {
+            if (body.is_empty() && thumbnail.is_none())
+                || date > chrono::Utc::now()
+                || date.timestamp() < 0
+            {
                 continue;
             }
             let date = date
                 .to_utc()
                 .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            let mut item = json!({"text":body,"date":date,"authored":post.authored});
+            let mut item =
+                json!({"text":body,"date":date,"authored":post.authored && !body.is_empty()});
+            if let Some(photo) = thumbnail {
+                item["thumbnail"] = json!(photo);
+            }
             if let (Some(channel), Some(number)) = (
                 peer.and_then(|id| id.strip_prefix('-')),
                 post.server_id.filter(|v| *v > 0),
@@ -894,6 +915,28 @@ mod tests {
             )
             .unwrap();
             assert_eq!(reply, json!({"status":status}));
+        }
+    }
+
+    #[test]
+    fn preview_images_are_local_bounded_thumbnails_only() {
+        for unsafe_image in [
+            "https://example.invalid/avatar",
+            "file:///test",
+            "data:image/svg+xml;base64,YQ==",
+            "data:image/jpeg;base64,/9j/AAAA",
+        ] {
+            let mut data = response();
+            data["statusIcon"] = json!(unsafe_image);
+            data["channelAvatar"] = json!(unsafe_image);
+            data["channelPosts"][0]["thumbnail"] = json!(unsafe_image);
+            data["statusLabel"] = json!("Сбер");
+            let checked = checked(profile(data), "42", Some("-123")).unwrap();
+            assert!(checked.get("channelAvatar").is_none());
+            assert!(checked.get("statusIcon").is_none());
+            assert_eq!(checked["statusLabel"], "Сбер");
+            assert!(checked["channelPosts"][0].get("thumbnail").is_none());
+            assert_eq!(checked["channelPosts"][0]["text"], "Local preview");
         }
     }
 

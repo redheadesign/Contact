@@ -256,6 +256,17 @@ enum Outcome {
 #[derive(Deserialize, serde::Serialize, Default)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct Counts {
+    company_badges: u32,
+    company_filters: u32,
+    probable_badges: u32,
+    badges_with_status: u32,
+    status_icons: u32,
+    channel_avatars: u32,
+    post_thumbnails: u32,
+    direct_without_badge: u32,
+    direct_conflicting: u32,
+    direct_excluded: u32,
+    direct_unclassified: u32,
     source_lists: u32,
     folder_ms: u32,
     limited_folder: u32,
@@ -476,6 +487,14 @@ fn queue_counts(doc: &Value) -> Value {
     json!({
         "outcome":"Ok", "version":env!("CARGO_PKG_VERSION"), "contacts":contacts.len(),
         "profileQueue":people.len(), "pending":count(people, "queued"),
+        "previewsOnly":profiles["previewOf"].is_string(), "analysisSize":results.len(),
+        "statusIcons":contacts.iter().filter(|c|c["statusIcon"].is_string()).count(),
+        "statusBrands":contacts.iter().filter(|c|c["statusBrand"].is_string()).count(),
+        "channelAvatars":contacts.iter().filter(|c|c["channelAvatar"].is_string()).count(),
+        "postThumbnails":contacts.iter().filter(|c| {
+            let post=if c["channelPreview"].is_object(){&c["channelPreview"]}else{&c["channelPosts"][0]};
+            post["thumbnail"].is_string()
+        }).count(),
         "retry":people.iter().filter(|r| r["state"]=="queued" && r["retry"]==true).count(),
         "received":count(people, "ready")+count(people, "empty"),
         "unavailable":count(people, "unavailable"), "posts":posts,
@@ -495,7 +514,10 @@ fn queue_counts(doc: &Value) -> Value {
 }
 
 pub fn run(mut context: tauri::Context<tauri::Wry>, dir: PathBuf, args: Vec<String>) {
-    if args.first().is_some_and(|s| s == "resume") {
+    if args
+        .first()
+        .is_some_and(|s| s == "resume" || s == "previews")
+    {
         resume::request(dir, &args);
         return;
     }

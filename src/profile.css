@@ -29,9 +29,12 @@
   min-height: 0;
   padding: 0;
 }
-.contact-profile .profile-check {
-  display: flex;
-  margin: -10px auto 16px;
+.premium-icon {
+  width: 1em;
+  height: 1em;
+  vertical-align: -.1em;
+  margin-left: .3em;
+  border-radius: 50%;
 }
 .pane-profile .pane-header:has(.profile-back) {
   min-height: 54px;
@@ -176,22 +179,69 @@
   gap: 6px;
 }
 
-.profile-evidence {
-  background: var(--soft);
-  padding: 16px 18px;
-  border-radius: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: 14px;
-  margin-bottom: 18px;
+.profile-evidence,
+.profile-channel {
+  background: var(--quiet);
+  border-radius: 19px;
+  margin-bottom: 12px;
 }
-
-.profile-evidence .line {
-  flex-wrap: wrap;
-  gap: 4px 12px;
+.profile-evidence .evidence-heading {
+  width: 100%;
+  height: auto;
+  padding: 14px 16px;
+  min-height: 66px;
+  justify-content: flex-start;
+  gap: 12px;
+  border-radius: inherit;
+  color: var(--ink);
+  text-align: left;
+  white-space: normal;
 }
-
+.evidence-heading .company-logo { --company-logo-size: 38px; }
+.evidence-icon {
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  border-radius: 50%;
+  color: var(--sub);
+  background: var(--paper);
+}
+.evidence-name, .channel-name {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+  letter-spacing: -.015em;
+  line-height: 1.35;
+}
+.evidence-name strong, .channel-name strong { font-weight: 610; }
+.evidence-name small, .channel-name small, .channel-heading time {
+  color: var(--sub);
+  font-weight: 440;
+  font-size: 13px;
+}
+.evidence-heading > svg,
+.channel-heading > svg { flex: none; color: var(--sub); }
+.evidence-heading[aria-expanded=true] > svg { transform: rotate(180deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .evidence-heading > svg { transition: transform 160ms ease-out; }
+}
+.evidence-details {
+  display: grid;
+  gap: 7px;
+  margin-inline: 16px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.evidence-details small {
+  color: var(--sub);
+  line-height: 1.45;
+  font-size: 13px;
+}
 .profile-evidence .link {
   align-self: flex-start;
   min-height: 30px;
@@ -215,44 +265,9 @@
   gap: 0 15px;
 }
 
-.profile-confirmed,
-.contact-profile [data-level]:is([data-level='manual'], [data-level='high']) {
-  color: light-dark(#137755, #7fddbc);
-}
-
-.contact-profile [data-level='medium'] {
-  color: var(--accent);
-}
-
-.contact-profile :is([data-level='conflict'], [data-level='low']) {
-  color: light-dark(#9e4e0c, #f7b76c);
-}
-
-.profile-channel {
-  margin-bottom: 16px;
-}
-.profile-channel h3 {
-  color: var(--sub);
-  font-size: 12px;
-  font-weight: 535;
-  margin: 0 3px 8px;
-  letter-spacing: -.012em;
-}
+.profile-confirmed { color: var(--sub); }
 .channel-card {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 13px 13px 13px 18px;
-  background: var(--quiet);
-  border-radius: 19px;
-  font-size: 14px;
-  letter-spacing: -.018em;
-}
-.channel-copy {
-  flex: 1;
-  min-width: 0;
-  display: grid;
-  gap: 7px;
+  padding: 14px 16px;
 }
 .channel-card .channel-heading,
 .channel-card .channel-post {
@@ -264,50 +279,39 @@
   height: auto;
   padding: 0;
   border-radius: 6px;
-  gap: 8px;
+  gap: 12px;
   justify-content: flex-start;
-  font-size: inherit;
-  font-weight: 430;
   color: var(--ink);
-  letter-spacing: inherit;
+  font-size: 14px;
+  font-weight: 440;
+  letter-spacing: -.012em;
   white-space: normal;
   text-align: left;
-  line-height: 1.5;
+  line-height: 1.45;
 }
-.channel-heading .channel-icon {
+.channel-heading .channel-icon,
+.channel-icon .avatar {
   width: 38px;
   height: 38px;
+  font-size: 16px;
+}
+.channel-icon {
   flex: none;
   display: grid;
   place-items: center;
-  background: #22273a;
-  color: #b7d5ff;
-  box-shadow: inset 0 0 0 1px #ffffff20;
   border-radius: 50%;
-}
-.with-post .channel-icon {
-  width: 26px;
-  height: 26px;
-}
-.channel-name {
-  flex: 1;
-  min-width: 0;
-}
-.channel-name strong {
-  font-weight: 610;
-}
-.channel-name small,
-.channel-heading time {
-  font-size: 12px;
-  color: var(--sub);
-  font-weight: 440;
+  background: var(--paper);
 }
 .channel-heading time {
   flex: none;
+  font-size: 12px;
   letter-spacing: -.01em;
 }
-.channel-card :is(.channel-heading, .channel-post) > svg {
-  color: var(--sub);
+.channel-card .channel-post {
+  margin-top: 10px;
+  align-items: center;
+  min-height: 26px;
+  text-wrap: pretty;
 }
 .channel-post span {
   display: -webkit-box;
@@ -321,10 +325,11 @@
   color: var(--accent);
 }
 .channel-thumbnail {
-  width: min(25.5%, 112px);
-  aspect-ratio: 1.12;
+  width: clamp(52px, 16cqi, 72px);
+  aspect-ratio: 1;
+  flex: none;
   object-fit: cover;
-  border-radius: 13px;
+  border-radius: 12px;
 }
 .profile-bio {
   padding-block: 16px;
@@ -512,22 +517,11 @@
 }
 
 @container profile (max-width: 370px) {
-  .channel-card {
-    gap: 10px;
-    padding: 12px;
-    border-radius: 15px;
-  }
-  .channel-card .channel-heading {
-    flex-wrap: wrap;
-    row-gap: 4px;
-  }
-  .channel-heading time {
-    flex: 0 0 100%;
-    text-align: left;
-  }
-  .channel-thumbnail {
-    display: none;
-  }
+  .channel-card,
+  .profile-evidence .evidence-heading { padding: 12px; }
+  .channel-card .channel-heading { gap: 8px; }
+  .channel-heading time { font-size: 11px; }
+  .evidence-details { margin-inline: 12px; }
   .profile-controls {
     gap: 6px;
     margin-block: 16px 22px;
@@ -554,16 +548,6 @@
     padding-block: 13px;
   }
 }
-@container profile (min-width: 371px) and (max-width: 438px) {
-  .channel-card {
-    gap: 12px;
-    padding: 12px 12px 12px 14px;
-  }
-  .channel-thumbnail {
-    width: 22%;
-  }
-}
-
 @media (max-height: 620px) {
   .contact-profile {
     padding-block: 4px 16px;
@@ -573,3 +557,17 @@
   }
   .profile-bio { padding-block: 12px; }
 }
+.employer-lookup {
+  display: grid;
+  justify-items: start;
+  flex-basis: 100%;
+  min-width: 0;
+  width: 100%;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.employer-lookup small { color: var(--sub); line-height: 1.4; }
+.employer-lookup .link { max-width: 100%; height: auto; white-space: normal; }

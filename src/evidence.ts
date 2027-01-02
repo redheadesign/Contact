@@ -1,4 +1,4 @@
-import { canonicalCompany, companyBrand, companyKey, knownCompanies } from './companies'
+import { canonicalCompany, companyBrand, companyKey, companySearchTerms, knownCompanies } from './companies'
 import { normalize, title, workContext, workingTitle } from './text'
 import { checkAudience, claimedWorkplace, continuedEmployment, profileNote, responsibility, workplaceDetail } from './workplaceDetails'
 import type { Batch, Fragment, Row } from './batchTypes'
@@ -11,8 +11,14 @@ export type Insight = {
   confidence: Confidence
   reason: string
   suggestion: string
+  badgeSource?: 'bio' | 'status'
   roleSuggestion?: string
   review: boolean
+}
+// A badge can help find someone without making a tentative workplace a
+// fact in JSON, the battery, a recommendation or a future model request.
+export function companyBadge(row: Insight) {
+  return row.company || (row.confidence === 'medium' ? row.suggestion : '')
 }
 type Finding = { value: string; grounds: Fragment[] }
 export type Proof = {
@@ -151,10 +157,55 @@ function profileClauses(text: string, clients: Set<string>) {
 // arbitrary text after a brand into proof of employment or infer a job title
 // from an area of responsibility.
 function workplace(input: string, context: 'label' | 'in' | 'claim') {
+  // A decorative suffix follows the employer, not the job title. Only
+  // strip it for a known brand and never ignore words or a denial.
+  const plain = input.replace(/(?:\s*(?:💚|💛|❤️|🚀|✨|⭐|⚡|🔥|\uFFFC|…))+$/gu, '').trim()
+  if (plain !== input && employer(plain, 'label')) return employer(plain, 'label')
   const base = workplaceDetail(input)
   if (!base) return employer(input, context)
   const key = companyKey(base).replace(/[‑–]/g, '-')
   return knownCompanies.has(key) ? employer(base, context) : ''
+}
+
+// A headline may add a specialty, team, link or icon after a known
+// employer. A prefix is useful for filtering but is not an exportable fact.
+function headlineBrand(input: string) {
+  let active = current(input)
+  const history: string[] = []
+  if (former(active)) {
+    // A separate "ex-…" clause need not name a company in our dictionary.
+    // Keep this fallback display-only, and never ignore an exit or a denial.
+    active = active.replace(/(^|[\s,;|•·])(ex|экс)\.\s+/giu,'$1$2 ').split(clauses).filter(raw => {
+      const part = raw.trim()
+      if (!/^(?:ex|экс|former(?:ly)?|previously|ранее|раньше)(?!\p{L}).*\p{L}/iu.test(part)) return true
+      history.push(part)
+      return false
+    }).join(' | ')
+  }
+  if (!active || former(active) || veto(active) || thirdParty.test(checkAudience(active)) ||
+      /(?:^|[^\p{L}])(?:гость|стажировк\p{L}*|уч[её]ба|курс\p{L}*|друг|подруга|коллега|он|она|she|he|wife|husband|volunteer|мечтаю|если)(?!\p{L})/iu.test(active)) return ''
+  const names: string[] = []
+  for (const part of active.split(clauses)) {
+    const line = part.trim().replace(/^[^\p{L}\p{N}]+/u,'').replace(/^(?:я|i am)\s+(?:[—-]\s*)?/iu,'')
+    const pair = line.match(/^(.{1,62}?)(?:\s+(?:в|at)\s+|\s*@\s*)(.+)$/iu)
+    if (!pair || !title.test(pair[1]) && !/^(?:работаю|i work|working)$/iu.test(pair[1])) continue
+    const words = pair[2].match(/^[\p{L}\d‑–-]+(?: [\p{L}\d‑–-]+){0,2}/u)?.[0].split(' ') || []
+    for (let n = words.length; n; n--) {
+      const start = words.slice(0,n).join(' ')
+      const brand = employer(start, 'label')
+      if (!brand || /^[\p{L}\d_.@-]/u.test(pair[2].slice(start.length))) continue
+      names.push(brand)
+      break
+    }
+  }
+  const choices = unique(names)
+  if (choices.length !== 1) return ''
+  for (const previous of history) {
+    const names: string[] = []
+    safeText(previous, names, [])
+    if (names.includes(choices[0]) || normalize(previous).includes(normalize(choices[0]))) return ''
+  }
+  return choices[0]
 }
 
 function declarations(active: string, message = false) {
@@ -505,7 +556,7 @@ const sourceLabels: Record<string, string> = {
   name: 'Профессиональная пометка в имени', post: 'Публикация автора',
 }
 const reviewLabels = [
-  'Недостаточно данных для вывода.', 'Прямое подтверждение не найдено.',
+  'Недостаточно данных для вывода.', 'Проверьте, где человек работает сейчас.',
   'Есть сведения о прежнем месте работы.', 'Возможна работа по договору или через агентство.',
   'Возможно, речь о подборе персонала.', 'Упоминание не подтверждает место работы.',
   'Сведения противоречат друг другу.', 'Независимых подтверждений недостаточно.',
@@ -557,8 +608,14 @@ function evaluate(c: Contact, list: Signal[]): Insight {
   }
   if (conflict) return answer('conflict', 'Сведения расходятся. Проверьте ' +
     (options.join(', ') || 'место работы') + '.', '', '', true)
-  const company = !ended && (!proof?.basis || proof.company) && companies[0] || ''
-  const reason = roleManual && !list.some(s => s.companies.length) ? undefined : proof?.review
+  const stated = active.companies.length === 1 && employer(active.companies[0], 'label')
+  // Old rejected answers retain the fragments but not the proposed ID.
+  // Recover a positive vote only when there was exactly one possible match.
+  const soleVote = proof?.relation === 1 && !!stated && bio?.companies.includes(stated) &&
+    list.every(s => s.companies.every(name => name === stated))
+  const company = !ended && (!proof?.basis || proof.company || soleVote) && companies[0] || ''
+  const reason = roleManual && !list.some(s => s.companies.length) ? undefined :
+    proof?.review === 'Прямое подтверждение не найдено.' ? reviewLabels[1] : proof?.review
   if (company) {
     const direct = list.find(s => confirmedBy(c, s, company))
     const based = direct && direct.fragment.source !== 'bio'
@@ -566,7 +623,30 @@ function evaluate(c: Contact, list: Signal[]): Insight {
       : proof?.relation === 7 && !active.companies.length
         ? 'Связь с командой подтверждают независимые источники.'
         : 'Место работы указано в описании.'
-    return answer('high', based, company, '', !!reason && !roleManual)
+    const unresolvedRole = !!reason && !roleManual && (!soleVote || !proof?.role && !!roles.length)
+    return answer('high', based, company, '', unresolvedRole)
+  }
+  // A saved refusal by the owner or evidence of a past job, client,
+  // recruiter or conflict takes precedence over any badge.
+  if (!proof || [0,1,5,7].includes(proof.relation)) {
+    const status = c.statusBrand && employer(c.statusBrand, 'label')
+    const direct = !ended && active.companies.length === 1 ? active.companies[0] : ''
+    let badge = direct || (bio?.companies.length && !bio.blocked &&
+      !list.some(s => s !== bio && s.ended) ? headlineBrand(c.bio) : '')
+    // Older model answers sometimes recognized the current team but could
+    // not map its full name to a catalog entry. An explicit opening claim
+    // plus that vote can supply a badge when separate ex-roles follow it.
+    if (!badge && proof?.relation === 1 && bio && !bio.blocked && !list.some(s=>s!==bio && s.ended)) {
+      const [lead, ...rest] = c.bio.split(clauses).map(s=>s.trim()).filter(Boolean)
+      const name = lead && headlineBrand(lead)
+      if (name && bio.companies.includes(name) && rest.length && rest.every(s=>
+        /^(?:экс|ex|ранее|раньше)(?!\p{L})/iu.test(s) && !normalize(s).includes(normalize(name)) &&
+        !companySearchTerms(name).split(' ').filter(a=>a.length>3).some(a=>normalize(s).includes(a)))) badge=name
+    }
+    if (badge && !tool.test(badge) && !options.some(v => v !== badge))
+      return {...answer('medium', 'Компания указана в профиле. Уточните место работы.', '', badge, true), badgeSource:'bio'}
+    if (!ended && status && !bio?.blocked && !options.some(v => v !== status))
+      return {...answer('medium', 'В статусе Premium есть логотип. Место работы не подтверждено.', '', status, true), badgeSource:'status'}
   }
   const token = c.telegram.match(/(?:^@?|_)(alfa_?bank|t_?bank|tinkoff|sberbank|sbertech|yandex|ozon|avito|wildberries|jetbrains)(?=_|$)/i)
   const handleHint = token && employer(token[1].replace('_', ' '), 'label')
@@ -656,7 +736,10 @@ export function evidenceDetails(c: Contact, field: 'company' | 'role' = 'company
   const origin = direct?.fragment.source
   const explicit = origin === 'post' ? 'В публикации' : origin === 'channel' ? 'В описании канала' :
     origin === 'intro' ? 'В представлении' : 'Указано в профиле'
-  const label = manual ? 'Подтверждено вами' : value
+  const probable = field === 'company' && row.confidence === 'medium'
+  const label = manual ? 'Подтверждено вами' : probable
+    ? row.badgeSource === 'status' ? 'Вероятно, по статусу' : 'Вероятно, по описанию'
+    : value
     ? indirect ? 'По косвенным данным' : explicit
     : row.review ? 'Нужно проверить' : 'Мало данных'
   const lines: {text:string; source?:string; target?:string}[] = []
@@ -664,6 +747,8 @@ export function evidenceDetails(c: Contact, field: 'company' | 'role' = 'company
     manual ? 'Должность указана вручную.' : !value ? 'Должность не подтверждена.' :
     indirect ? 'Должность подтверждают независимые источники.' : 'Автор сам указал должность.'})
   if (!manual) {
+    if (field === 'company' && c.statusBrand && employer(c.statusBrand, 'label') === companyBadge(row))
+      lines.push({text:'Статус Premium — ' + companyBadge(row)})
     for (const s of list) {
       const {source, date, text} = s.fragment
       if (value && !has(s.direct[key], value) &&
