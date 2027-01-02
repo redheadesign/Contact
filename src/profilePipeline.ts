@@ -1,5 +1,5 @@
 import { batchSize, processRun, remaining, type BatchRunner } from './batches'
-import { collectProfiles, prepareProfiles, resumeProfiles, type ProfileRunner, type ProfileRun } from './profileQueue'
+import { cachedStatusHints, collectProfiles, prepareProfiles, resumeProfiles, type ProfileRunner, type ProfileRun } from './profileQueue'
 import type { Data } from './model'
 
 // Keep arbitrary provider text, input fragments and CLI output out of
@@ -61,8 +61,11 @@ export async function runProfilePipeline(options:Options) {
     if (read().analysis?.id !== initial.previewOf || remaining(read().analysis))
       throw new Error('Изменилась очередь разбора.')
     await collectProfiles(options)
-    if (live()) await commit(data=>data.profileRun?.id === initial.id &&
-      !data.profileRun.items.some(i=>i.state==='queued') ? {...data,profileRun:undefined} : data)
+    if (!live()) return
+    const updated = await cachedStatusHints(read(),live)
+    if (live()) await commit(data=>live() && data.profileRun?.id === initial.id &&
+      data.analysis?.id === initial.previewOf && !data.profileRun.items.some(i=>i.state==='queued')
+      ? {...data,contacts:updated(data),profileRun:undefined} : data)
     return
   }
   if (read().analysis && read().analysis?.id !== initial.id)

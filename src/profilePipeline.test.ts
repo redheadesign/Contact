@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Batch, Row } from './batchTypes'
 import { empty, keyFor, type Data } from './model'
-import { refreshPreviews, startPreviews, startProfiles, type ProfileItem, type ProfileReply } from './profileQueue'
+import { cachedStatusHints, refreshPreviews, startPreviews, startProfiles, type ProfileItem, type ProfileReply } from './profileQueue'
+import * as marks from './statusMark'
+import { analyzeContact, companyBadge } from './evidence'
 import { channelDetails } from './telegramCards'
 import { codexPauseMessage, runProfilePipeline } from './profilePipeline'
 import { summarizeRun } from './summary'
@@ -42,6 +44,78 @@ const fixture = (n:number)=>{
 }
 
 describe('Telegram and Codex overlap',()=>{
+  it('rechecks saved status frames locally with no extra Telegram grants, writes or provider calls',async()=>{
+    const s=fixture(8)
+    await runProfilePipeline(s)
+    const data=s.read()
+    const photo='data:image/jpeg;base64,/9j/AAAA'
+    const cards=data.contacts.map((c,i)=>({...c,bio:'',proof:undefined,role:'',company:'',
+      statusIcon:photo,statusDocId:String(i+1),statusPackTitle:'Icons'}))
+    Object.assign(cards[0],{statusPackTitle:undefined})
+    Object.assign(cards[2],{manual:['company'],company:'Ozon'})
+    Object.assign(cards[3],{statusGift:true})
+    Object.assign(cards[4],{statusBrand:'Сбер'})
+    Object.assign(cards[7],{statusDocId:undefined})
+    const before={...data,contacts:cards,reviews:{...data.reviews,[keyFor(cards[5])]:{archived:'personal' as const}},
+      deleted:{[keyFor(cards[6])]:'2025-01-03T00:00:00Z'}}
+    const initial=startPreviews(before,true)
+    expect(initial.profileRun!.items.map(i=>i.tgId)).toEqual(['1'])
+    s.update(initial)
+    s.analyze.mockClear()
+    const scan=vi.spyOn(marks,'statusLogo').mockResolvedValue('Т-Банк')
+    try {
+      const request=vi.fn(async ():Promise<ProfileReply>=>({status:'ok',id:'1',bio:'',channelState:'none',
+        statusDocId:'1',statusIcon:photo,statusPackTitle:'New icons'}))
+      await runProfilePipeline({...s,request})
+      const result=s.read()
+      expect(request).toHaveBeenCalledTimes(1)
+      expect(s.analyze).not.toHaveBeenCalled()
+      expect(scan).toHaveBeenCalledTimes(3)
+      expect(result.contacts[1]).toEqual({...cards[1],statusBrand:'Т-Банк'})
+      expect(companyBadge(analyzeContact(result.contacts[1]))).toBe('Т-Банк')
+      expect(companyBadge(analyzeContact(result.contacts[2]))).toBe('Ozon')
+      expect(result.contacts.slice(3)).toEqual(cards.slice(3))
+      expect(result.analysis).toEqual(before.analysis)
+      expect(result.reviews).toEqual(before.reviews)
+      expect(result.profileRun).toBeUndefined()
+    } finally { scan.mockRestore() }
+  })
+
+  it('drops cached status hints on edits, archival, pause or a different analysis',async()=>{
+    const s=fixture(2)
+    await runProfilePipeline(s)
+    const data=s.read(), icon='data:image/jpeg;base64,/9j/AAAA'
+    const contacts=data.contacts.map((c,i)=>({...c,statusIcon:icon,statusDocId:String(i+1)}))
+    const base=startPreviews({...data,contacts},true)
+    const scan=vi.spyOn(marks,'statusLogo').mockResolvedValue('Т-Банк')
+    try {
+      let live=true
+      await cachedStatusHints(base,()=>live)
+      expect(scan).not.toHaveBeenCalled()
+      base.profileRun!.items.forEach(i=>i.state='ready')
+      const apply=await cachedStatusHints(base,()=>live)
+      expect(apply(base)[0].statusBrand).toBe('Т-Банк')
+      const edited={...contacts[0],statusDocId:'99'}
+      expect(apply({...base,contacts:[edited,contacts[1]]})[0]).toBe(edited)
+      expect(apply({...base,reviews:{[keyFor(contacts[0])]:{archived:'personal'}}})[0]).toBe(contacts[0])
+      expect(apply({...base,analysis:undefined})).toBe(contacts)
+      live=false
+      expect(apply(base)).toBe(contacts)
+    } finally { scan.mockRestore() }
+  })
+
+  it('checks a newly loaded status before the next checkpoint',async()=>{
+    const s=fixture(1)
+    const scan=vi.spyOn(marks,'statusLogo').mockResolvedValue('Т-Банк')
+    try {
+      const request=async ():Promise<ProfileReply>=>({status:'ok',id:'1',bio:'',channelState:'none',
+        statusDocId:'22',statusIcon:'data:image/jpeg;base64,/9j/AAAA'})
+      await runProfilePipeline({...s,request})
+      expect(s.read().contacts[0].statusBrand).toBe('Т-Банк')
+      expect(s.read().contacts[0].company).toBe('')
+      expect(s.analyze).not.toHaveBeenCalled()
+    } finally { scan.mockRestore() }
+  })
   it('backfills only missing emoji sets with no broadcast grants, no new model calls and no lost posts',async()=>{
     const s=fixture(6)
     await runProfilePipeline(s)

@@ -1,7 +1,9 @@
 // Offline replicas of Web K's peerProfile.tsx / rowTsx.tsx / chat/bubbles.ts.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
+import { build } from 'vite'
 
 const reader = ['groups', 'profile'].map(name =>
   readFileSync(new URL('../src-tauri/src/webk_' + name + '.js', import.meta.url), 'utf8')).join('\n') + `
@@ -106,6 +108,38 @@ try {
   // alone must never turn a star, dot or an unloaded frame into an employer.
   const component = readFileSync(new URL('../src/CompanyLogo.tsx',import.meta.url),'utf8')
   const shapes = Array.from(component.matchAll(/\bd="(M[^"]+)"/g), match => match[1])
+  // Test the same thumbnail reader and logo paths shipped with the UI.
+  const bundle = await build({configFile:false,logLevel:'error',build:{
+    lib:{entry:fileURLToPath(new URL('../src/statusMark.ts',import.meta.url)),
+      name:'statusMark',formats:['iife']},write:false,
+  }})
+  const js=(Array.isArray(bundle)?bundle[0]:bundle).output.find(chunk=>chunk.type==='chunk')
+  await page.addScriptTag({content:js.code})
+  shapes.splice(1,0,...await page.evaluate(()=>[statusMark.shieldPath,statusMark.letterPath]))
+  const localMarks=await page.evaluate(async paths=>{
+    async function read({shape=paths[1],glyph=paths[2],color='#ffdd2d',side=64,scale=1}={}) {
+      const box=document.createElement('canvas')
+      box.width=box.height=side
+      const ctx=box.getContext('2d')
+      ctx.fillStyle='white'
+      ctx.fillRect(0,0,side,side)
+      ctx.setTransform(side/24,0,0,side/24,0,0)
+      ctx.fillStyle=color
+      ctx.fill(new Path2D(shape))
+      ctx.translate(12,11)
+      ctx.scale(scale,scale)
+      ctx.translate(-12,-11)
+      ctx.fillStyle='#171717'
+      ctx.fill(new Path2D(glyph))
+      return statusMark.statusLogo(box.toDataURL('image/jpeg',.68))
+    }
+    return Promise.all([read(),read({scale:.72}),read({side:32}),read({glyph:paths[0]}),
+      read({glyph:'M10 5H14V10H19V14H14V19H10V14H5V10H10Z'}),
+      read({shape:'M0 0H24V24H0Z'}),read({shape:'M12 0A12 12 0 1 1 11.99 0'}),
+      read({color:'#009966'}),read({glyph:''}),statusMark.statusLogo('data:image/jpeg;base64,/9j/AAAA'),
+      statusMark.statusLogo('https://example.invalid/icon.jpg')])
+  },shapes)
+  assert.deepEqual(localMarks,['Т-Банк','Т-Банк',...Array(9).fill(undefined)])
   const brands = await page.evaluate(paths=>{
     const canvas = document.createElement('canvas')
     canvas.width = canvas.height = 64

@@ -3,6 +3,7 @@ import { readQueue, type Resize, type Throughput } from './profileReaders'
 import type { Effort, Run } from './batchTypes'
 import { accepted, clock, findChannel, handle, keyFor, type Contact, type Data } from './model'
 import { isPhoto } from './photos'
+import { statusLogo } from './statusMark'
 import { knownCompanies, companyKey } from './companies'
 
 // Stored only in the encrypted vault. A checkpoint is not permission to
@@ -132,15 +133,18 @@ export function profileProgress(run: ProfileRun): ProfileProgress {
 
 type Post = NonNullable<Contact['channelPosts']>[number]
 
-// A re-render can briefly return zero posts or only one post of a trio.
 // A local media refresh is tied to a finished collection. No new import,
 // unknown channel, changed profile or archived card may join it.
+function previewScope(data:Data, analysis:NonNullable<Data['analysis']>) {
+  const ids = new Set(analysis.items.filter(i=>i.state !== 'changed').map(i=>i.id))
+  return data.contacts.filter(c => ids.has(c.id) && active(data,c) && hasPeer(c) && c.profileState === 'checked')
+}
+
 export function startPreviews(data:Data, packsOnly=false):Data {
   const analysis = data.analysis
   if (!analysis?.profiles || data.profileRun || analysis.stopped || remaining(analysis))
     throw new Error('Сначала завершите разбор профилей.')
-  const ids = new Set(analysis.items.filter(i=>i.state !== 'changed').map(i=>i.id))
-  const items = data.contacts.filter(c => ids.has(c.id) && active(data,c) && hasPeer(c) && c.profileState === 'checked')
+  const items = previewScope(data,analysis)
     // Only an observed gift rules out a set. An empty field can also
     // mean the set dialog loaded too late.
     .filter(c => !packsOnly || (isPhoto(c.statusIcon)
@@ -190,12 +194,37 @@ function statusFields(card:Contact, result:Result) {
   const gift = result.statusDocId && (result.statusGift || (same && !result.statusPackTitle && card.statusGift))
   return {
     statusIcon:isPhoto(result.statusIcon) ? result.statusIcon : same ? card.statusIcon : undefined,
-    statusBrand:(result.statusLabel && knownCompanies.get(companyKey(result.statusLabel))) ||
+    statusBrand:gift ? undefined : (result.statusLabel && knownCompanies.get(companyKey(result.statusLabel))) ||
       (same ? card.statusBrand : undefined),
     statusDocId:result.statusDocId,
     statusPackTitle:!gift && result.statusDocId ? result.statusPackTitle || (same ? card.statusPackTitle : undefined) : undefined,
     statusGift:gift ? true as const : undefined,
   }
+}
+
+async function withStatusLogo(card:Contact) {
+  if (!card.statusDocId || card.statusBrand || card.statusGift || !card.statusIcon) return card
+  const statusBrand = await statusLogo(card.statusIcon)
+  return statusBrand ? {...card,statusBrand} : card
+}
+
+// A set repair can also recover hints from earlier builds without granting
+// any more Telegram reads. A changed card no longer matches the object key.
+export async function cachedStatusHints(data:Data, live:()=>boolean) {
+  const updates = new Map<Contact,Contact>()
+  const run = data.profileRun
+  if (run?.packsOnly && run.previewOf && data.analysis?.id === run.previewOf &&
+      !remaining(data.analysis) && !data.analysis.stopped && !run.items.some(i=>i.state==='queued')) {
+    for (const card of previewScope(data,data.analysis)) {
+      if (!live()) break
+      const updated = await withStatusLogo(card)
+      if (updated !== card) updates.set(card,updated)
+    }
+  }
+  return (current:Data) => updates.size && live() && current.profileRun?.id === run?.id &&
+    current.analysis?.id === run?.previewOf
+    ? current.contacts.map(c=>active(current,c) ? updates.get(c) ?? c : c)
+    : current.contacts
 }
 
 // Display-only content must not change a previous analysis, its cited posts,
@@ -437,7 +466,8 @@ export async function collectProfiles({read,commit,connect,prepare,request,progr
           if (reply.id !== c.tgId) throw new Error('Telegram открыл другой профиль. Данные не сохранены.')
           misses = 0
           const card = previews ? refreshPreviews(c,reply,run.packsOnly) : enrich(c,reply)
-          buffer.set(item.id,{card,item:{...item,
+          const enriched = run.packsOnly ? card : await withStatusLogo(card)
+          buffer.set(item.id,{card:enriched,item:{...item,
             state: card.bio || card.channel ? 'ready' : 'empty',
             linked:reply.channelState === 'available',
             posts:reply.channelPosts?.length ?? 0}})

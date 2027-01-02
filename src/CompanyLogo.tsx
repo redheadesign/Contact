@@ -2,6 +2,7 @@ import { createContext, useContext, useRef, useState } from 'react'
 import { Button, Input } from '@heroui/react'
 import { X } from 'lucide-react'
 import { companyBrand, companyKey, companyLogoKey } from './companies'
+import { shieldPath, letterPath } from './statusMark'
 import './company.css'
 
 export const CompanyLogos = createContext<Record<string, string>>({})
@@ -72,8 +73,8 @@ export function CompanyLogo({
             />
           ) : mark && slug === 'tbank' ? (
             <>
-              <path fill={bg} d="M1 1h22v11.2c0 4.2-2.4 6.4-6.1 8.5L12 23.5l-4.9-2.8C3.4 18.6 1 16.4 1 12.2z" />
-              <path fill="#171717" d="M5.1 5.8h13.8v4.1c-.7-.8-1.6-1-3-1h-2v6.2c0 1.3.2 2.1.7 2.8H9.4c.5-.7.7-1.5.7-2.8V8.9h-2c-1.4 0-2.3.2-3 1z" />
+              <path fill={bg} d={shieldPath} />
+              <path fill="#171717" d={letterPath} />
             </>
           ) : slug === 'sber' ? (
             <>
