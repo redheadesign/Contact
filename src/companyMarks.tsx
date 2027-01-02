@@ -3,6 +3,41 @@ import type {ReactElement} from 'react'
 // Optical variants for a 24-unit circle. Keep the geometry local so opening
 // a private contact never makes a request to an employer or a logo service.
 export const localMarks = new Map<string,ReactElement>([
+  ['cloudru', <path fill="#26d07c" d="M4 7 11 4v16l-7-3zm9-3 7 3v4h-7zm0 9h7v4l-7 3z"/>],
+  ['domrf', <g fill="#132f44">
+    <path d="M4 10V8.1L12 3l8 5.1V10L12 5.2zM5 11h2.3v6H5zm4.4 0h2.3v6H9.4zm4.4 0h2v6h-2zm4 0h1.7v6h-1.7z"/>
+    <path fill="#72bf44" d="M4 18.3h16v1.9H4z"/>
+  </g>],
+  ['kontur', <g>
+    <path fill="#f01318" d="M4 4h16v16H4z"/>
+    <path fill="white" d="m6 11 1.8-1.8 3.2 3.1 5.7-5.7 1.7 1.8L11 16z"/>
+  </g>],
+  ['setka', <path fill="none" stroke="#fff" strokeWidth="2.1" strokeLinecap="round" d="M10 4 7 20m10-16-3 16M5 9h15M4 15h15"/>],
+  ['renins', <g>
+    <path fill="#fff" fillRule="evenodd" d="M5.2 6.7h5.3c6 0 6 8 0 8H8v4.1H5.2zM8 9v3.4h2.3c2.4 0 2.4-3.4 0-3.4z"/>
+    <path fill="#b9e63a" d="M13.5 4.7h7L17 10.9z"/>
+  </g>],
+  ['beeline', <path fill="#171717" d="M3.08 4a12 12 0 0 1 17.84 0C18 6.4 6 6.4 3.08 4ZM.55 8.4C6 11.6 18 11.6 23.45 8.4q1.1 3.2 0 7.2C18 19 6 19 .55 15.6q-1.1-4 0-7.2M3.1 20c4 1.8 13.8 1.8 17.8 0a12 12 0 0 1-17.8 0"/>],
+  ['gpb', <g stroke="white" fill="none" strokeWidth="1.55" strokeLinecap="round">
+    <path d="M5.5 8a7.8 7.8 0 0 1 11.7-2C20.8 9 5.3 8.3 4.2 12.3M19.8 11.7C18.7 15.7 3.2 15 6.8 18a7.8 7.8 0 0 0 11.7-2M4.6 15.1C5.7 11.9 18.5 12 19.4 8.9"/>
+  </g>],
+  ['megafon', <g fill="#fff">
+    <path d="M11.5 0H13v12q0 1.35-1.35 1.35h-1V24h-1.5V13.2q0-1.35 1.35-1.35h1z"/>
+    {[[9.25,8.35],[13.2,17],[16.65,17],[20.1,17]].map(([x,y])=><circle key={x} cx={x} cy={y} r="1.4"/>)}
+  </g>],
+  ['tjournal', <path fill="#151515" d="M2.2 7h7.2v2H7v8H4.6V9H2.2zm12.5 0h2.1v4h.7l2-4h2.2l-2.6 4.8 2.8 5.2h-2.4l-2-4h-.7v4h-2.1v-4h-.6L12 17H9.6l2.9-5.2L9.9 7h2.3l1.9 4h.6z"/>],
+  ['koronapay', <path fill="white" fillRule="evenodd" d="M12 3.7 13.6 5 12 6.4 10.4 5zM4 10q3-2.8 7.4-2.8v8.4H6.5zm2 0 1.8 4h2V8.9q-2 .2-3.8 1.1m14 0-2.5 5.6h-4.9V7.2Q17 7.2 20 10zm-2 0q-1.8-1-3.8-1.1V14h2zM6.5 17h11v1.6h-11z"/>],
+  ['bitrix24', <path fill="white" fillRule="evenodd" d="M11 16.7H3.7c.5-5.1 5.2-5.4 5.2-7.2q0-1.8-4.4-.4l-.6-1.6C8.3 5.6 11 7 11 9.4c0 3-4.2 3.4-4.5 5.5H11zm.5-4 5-6h1.7v6H20v1.7h-1.8v2.3H16v-2.3h-4.5zm2.4 0H16V10z"/>],
+  ['ipoteka', <g fill="#777e86">
+    <path d="M12 3.4a8.6 8.6 0 1 0 8.6 8.6h-3.2a5.4 5.4 0 1 1-5.4-5.4Z"/>
+    <circle cx="12" cy="12" r="3.7"/><circle cx="17.1" cy="6.9" r="2.1"/>
+  </g>],
+  ['dzen', <path fill="#fff" d="M12 2c.9 8.8 1.2 9.1 10 10-8.8.9-9.1 1.2-10 10-.9-8.8-1.2-9.1-10-10 8.8-.9 9.1-1.2 10-10"/>],
+  ['goldapple', <path fill="#171717" fillRule="evenodd" d="M12 8.2C2 4.1 3.3 19.6 10 19.6l2-.5 2 .5c6.7 0 8-15.5-2-11.4m-.5-1C12 4 14 2.8 17 2.7c-.2 2.7-1.9 4.5-5.5 4.5M12 10l-2.2-.5C5 9.6 7.3 18.3 10.2 17.6L12 17l1.8.6C16.7 18.3 19 9.6 14.2 9.5Z"/>],
+  ['citilink', <g stroke="white" strokeWidth="2" fill="none">
+    <rect x="3.7" y="5.6" width="16.6" height="12.8" rx="2.1"/>
+    <path d="M15.2 10.4a3.6 3.6 0 1 0 0 3.2"/>
+  </g>],
   ['yandex', <path fill="#fff" d="M17 3.8v16.4h-3V6.1h-1.4c-2.3 0-3.5 1.1-3.5 3 0 2 1.1 3 3.3 4.5l.8.5-4 6.1H5.9l3.7-5.5C7.2 13.1 6 11.6 6 9.2c0-3.4 2.4-5.4 6.5-5.4Z"/>],
   ['alice', <path fill="#fff" d="M12 4c2.6 0 8.6 9.4 8.1 11.8C19.5 19 4.5 19 3.9 15.8 3.4 13.4 9.4 4 12 4Z"/>],
   ['ozon', <path fill="#fff" fillRule="evenodd" transform="rotate(-20 12 12)" d="M2.6 12a9.4 7.5 0 1 0 18.8 0 9.4 7.5 0 1 0-18.8 0Zm4 0a5.4 3.8 0 1 0 10.8 0 5.4 3.8 0 1 0-10.8 0Z"/>],

@@ -45,7 +45,9 @@ export function statusTiles(cards: Contact[]) {
   }
   const tiles = Array.from(groups.values()).sort((a,b)=>a.title.localeCompare(b.title,'ru') ||
     a.doc.localeCompare(b.doc))
-  return {tiles,reuse}
+  const cached=[...cache.values()]
+  const titles=new Set([...cached,...tiles].map(t=>t.title).filter(Boolean))
+  return {tiles,reuse,checked:cached.length,hits:cached.filter(t=>t.company).length,titleCount:titles.size}
 }
 
 // Remove handles (including the pack author), URLs and long digit runs.
@@ -97,14 +99,16 @@ export async function makeSheet(tiles:Tile[],signal:AbortSignal):Promise<Sheet> 
   } finally { canvas.width = canvas.height = 0 }
 }
 
+export const invalidMarks = 'Не удалось сверить номера значков в ответе Codex.'
 export function findings(tiles:Tile[],reply:SheetReply) {
-  const invalid = 'Не удалось сверить номера значков в ответе Codex.'
+  const invalid = invalidMarks
   if (reply.checked!==tiles.length || !Array.isArray(reply.matches)) throw Error(invalid)
   const marks = new Map<number,SheetReply['matches'][number]>()
   for (const m of reply.matches) {
     if (!Number.isInteger(m.n) || !tiles[m.n-1] || marks.has(m.n) ||
         !['title','icon','both'].includes(m.basis) || m.basis!=='icon' && !titleForSheet(tiles[m.n-1].title) ||
-        !/^[\p{L}\d .+&'’()_‐‑–—-]{2,62}$/u.test(m.company)) throw Error(invalid)
+        !/^[\p{L}\d .+&'’()_‐‑–—-]{2,62}$/u.test(m.company) ||
+        !/\p{L}/u.test(m.company) || /\d{6}/.test(m.company)) throw Error(invalid)
     marks.set(m.n,m)
   }
   const votes = new Map<string,StatusFinding>()

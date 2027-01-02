@@ -5,7 +5,24 @@ use super::{
     LABEL, RETRY,
 };
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+// Only exact, unique titles in the complete folder can share a preview.
+// The group ID used to navigate still comes from a verified roster.
+fn unambiguous(folder: &Value) -> HashSet<&str> {
+    let mut titles = HashMap::new();
+    if folder["state"] == "ready" && folder["limited"] == false {
+        for g in folder["groups"].as_array().into_iter().flatten() {
+            if let Some(title) = g["title"].as_str().filter(|t| !t.trim().is_empty()) {
+                *titles.entry(title).or_insert(0usize) += 1;
+            }
+        }
+    }
+    titles
+        .into_iter()
+        .filter_map(|(title, n)| (n == 1).then_some(title))
+        .collect()
+}
 
 fn selected(data: &Value, run: &str) -> Reply<HashSet<String>> {
     let analysis = &data["analysis"];
@@ -90,6 +107,7 @@ fn directory(app: &AppHandle, run_id: &str, generation: u64) -> Reply<Value> {
         .collect();
     drop(doc);
     let mut groups = Vec::new();
+    let unique = unambiguous(&folder);
     let mut partial = folder["limited"] == true;
     for group in folder["groups"].as_array().into_iter().flatten() {
         let Some(id) = group["id"].as_str() else {
@@ -123,7 +141,10 @@ fn directory(app: &AppHandle, run_id: &str, generation: u64) -> Reply<Value> {
                 Err(message) => return Err(message),
             }
         }
-        groups.push(json!({"id":id,"title":group["title"],"members":linked,"avatar":photo}))
+        let single = group["title"].as_str().is_some_and(|t| unique.contains(t));
+        groups.push(
+            json!({"id":id,"title":group["title"],"members":linked,"avatar":photo,"single":single}),
+        )
     }
     live()?;
     // Only the intersection leaves the native reader. Unknowns stay unknown.
@@ -156,6 +177,15 @@ pub async fn telegram_web_directory(app: AppHandle, run_id: String) -> Reply<Val
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_requires_complete_unique_source() {
+        let mut folder = json!({"state":"ready","limited":false,"groups":[
+            {"id":"-1","title":"One"},{"id":"-2","title":"Two"},{"id":"-3","title":"Two"}
+        ]});
+        assert_eq!(unambiguous(&folder), HashSet::from(["One"]));
+        folder["limited"] = json!(true);
+        assert!(unambiguous(&folder).is_empty());
+    }
     #[test]
     fn address_book_is_intersected_with_the_current_run() {
         let mut data = json!({"contacts":[

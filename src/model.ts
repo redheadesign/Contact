@@ -30,6 +30,8 @@ type Metadata = {
   channelState?: 'available' | 'none' | 'unknown'
   profileState?: 'checked' | 'unavailable'
   chatRefs?: {title: string; id: string}[]
+  // Artwork only. Never used as a membership record or navigation target.
+  chatArt?: {title:string; id:string}[]
 }
 
 export type Contact = Metadata & {

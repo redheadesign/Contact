@@ -5,6 +5,8 @@ import { applyDirectory, startCatchUp, runCatchUp, type CatchUpRunner, type Dire
 import { sheetSize, type Sheet } from './statusSheets'
 import { analyzeContact, companyBadge } from './evidence'
 import { addMany } from './model'
+import { chatPreviewId, commonChats } from './commonChats'
+import { portable } from './transfer'
 
 const avatar='data:image/jpeg;base64,/9j/AAAA'
 const person = (i:number, icon=true):Contact=>({...empty(),tgId:String(i+1000), source:'Telegram Web',
@@ -43,6 +45,23 @@ describe('restore only verified legacy group links and contact flags',()=>{
     expect(update.contacts[0].telegramContact).toBe(false)
     expect(update.contacts[0].name).toBe(next.contacts[0].name)
   })
+  it('shows verified conference artwork on an old card without assigning an unverified peer',()=>{
+    const groups=[{...page.groups[0],single:true}]
+    const db=applyDirectory(data([person(0),person(1)]),{...page,groups})
+    const legacy=db.contacts[1]
+    const [row]=commonChats(legacy)
+    expect(row.id).toBe('')
+    expect(db.chatPhotos?.[chatPreviewId(legacy,row)]).toBe(avatar)
+    expect(legacy.chatRefs).toBeUndefined()
+    expect(portable(legacy)).not.toHaveProperty('chatArt')
+    expect(applyDirectory(db,page).contacts[1].chatArt).toBeUndefined()
+    expect(applyDirectory(db,{...page,groups:[...groups,{...groups[0],id:'-11'}]}).contacts[1].chatArt).toBeUndefined()
+    const verified=applyDirectory(db,{...page,groups:[{...groups[0],members:['1001']}]})
+    expect(verified.contacts[1].chatArt).toBeUndefined()
+    expect(verified.contacts[1].chatRefs?.[0].id).toBe('-10')
+    const conflict=data([{...person(0),chatRefs:[{id:'-9',title:'Конференция'}]},person(1),person(2)])
+    expect(applyDirectory(conflict,{...page,groups}).contacts[1].chatArt).toBeUndefined()
+  })
   it('ignores ambiguous titles, archived or removed contacts, and external avatars',()=>{
     const db=data([person(0),person(1),person(2)])
     db.reviews={[keyFor(db.contacts[0])]:{archived:'manual'}}
@@ -79,7 +98,47 @@ describe('scoped catch-up',()=>{
     expect(read().analysis?.tokens).toBe(46)
     expect(worker.request).not.toHaveBeenCalled()
     expect(worker.readDirectory).toHaveBeenCalledTimes(1)
-    expect(startCatchUp(read(),false).catchUp?.total).toBe(0)
+    const again=fixture(startCatchUp(read(),false))
+    await runCatchUp(again.worker)
+    expect(again.worker.recognize).not.toHaveBeenCalled()
+    expect(again.read().catchUp).toMatchObject({stage:'done',calls:2,total:sheetSize+1,checked:sheetSize+1,titleCount:1})
+  })
+  it('subdivides invalid numbering once and saves each valid half',async()=>{
+    const calls:number[]=[]
+    const {worker,read}=fixture(startCatchUp(data(Array.from({length:sheetSize},(_,i)=>person(i)))))
+    worker.recognize=async ({titles})=>{
+      calls.push(titles.length)
+      return {checked:calls.length===1 ? 0 : titles.length,matches:[]}
+    }
+    await runCatchUp(worker)
+    expect(calls).toEqual([144,72,72])
+    expect(read().catchUp).toMatchObject({stage:'done',calls:2,checked:144,total:144})
+  })
+  it('never retries quota or login errors and never recursively splits an invalid response',async()=>{
+    for (const [message,count] of [['SPLIT',2],['Достигнут лимит Codex. Повторите позже.',1],
+      ['Войдите в Codex через ChatGPT.',1],['Запрос отменён.',1]] as const) {
+      const {worker,read}=fixture(startCatchUp(data(Array.from({length:sheetSize},(_,i)=>person(i)))))
+      worker.recognize=vi.fn(async()=>{throw message})
+      await expect(runCatchUp(worker)).rejects.toBe(message)
+      expect(worker.recognize).toHaveBeenCalledTimes(count)
+      expect(read().catchUp?.checked).toBe(0)
+    }
+  })
+  it('repairs a legacy contacts menu failure once and resumes with a smaller first sheet',async()=>{
+    const db=startCatchUp(data(Array.from({length:sheetSize*2+10},(_,i)=>person(i))))
+    const {read,worker}=fixture(db)
+    const calls:number[]=[]
+    worker.recognize=async ({titles})=>{
+      calls.push(titles.length)
+      if(calls.length===2)throw Error('offline')
+      return {checked:titles.length,matches:[]}
+    }
+    await expect(runCatchUp(worker)).rejects.toThrow('offline')
+    await worker.commit(d=>({...d,catchUp:{...d.catchUp!,bookStep:1,bookVersion:undefined}}))
+    await runCatchUp(worker)
+    expect(calls).toEqual([144,144,72,82])
+    expect(worker.readDirectory).toHaveBeenCalledTimes(2)
+    expect(read().catchUp).toMatchObject({stage:'done',bookVersion:2,checked:298,calls:3})
   })
   it('a stale response cannot belong to another run or a paused job',async()=>{
     for (const pause of [false,true]) {

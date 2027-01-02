@@ -29,8 +29,13 @@
   min-height: 0;
   padding: 0;
 }
-.premium-icon {
-  flex: none;
+.profile-identity h2:has(.premium-icon) {
+  display: block;
+}
+.profile-identity h2 .premium-icon {
+  display: inline-block;
+  vertical-align: -.08em;
+  margin-inline-start: .26em;
   width: .82em;
   height: .82em;
   border-radius: 50%;

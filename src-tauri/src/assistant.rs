@@ -348,7 +348,9 @@ fn analysis_issue(expected: usize, result: &Reply<Value>) -> Option<(crate::timi
                 TIMED_OUT => AnalyzeTimeout,
                 INVALID_MODEL | INVALID_EFFORT | MODEL_UNAVAILABLE | MISSING => AnalyzeSettings,
                 SPLIT => AnalyzeSplit,
-                INVALID_BATCH | INVALID_ROWS => AnalyzeInvalid,
+                INVALID_BATCH | INVALID_ROWS | statuses::INVALID_GRID | statuses::INVALID_MARKS => {
+                    AnalyzeInvalid
+                }
                 CANCELLED => AnalyzeCancelled,
                 _ => AnalyzeFailure,
             },
@@ -1183,6 +1185,8 @@ mod tests {
             (INVALID_EFFORT, AnalyzeSettings),
             (SPLIT, AnalyzeSplit),
             (INVALID_ROWS, AnalyzeInvalid),
+            (statuses::INVALID_MARKS, AnalyzeInvalid),
+            (statuses::INVALID_GRID, AnalyzeInvalid),
             (CANCELLED, AnalyzeCancelled),
             ("untrusted content", AnalyzeFailure),
         ] {

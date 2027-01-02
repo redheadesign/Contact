@@ -9,6 +9,8 @@ describe('offline vector logos',()=>{
     for (const name of ['T–Bank','Сбербанке','VTB','Яндекс Алисе','Яндекс Еде B2B','Яндекс Такси',
       'Рокетбанке','Альфа Инвестициях','РСХБ','Raiffeisen','МТС','Ozon Bank ATM','Vkusvill','GPN',
       'Kokoc Group','LB Group','Aide','Brand Analytics','Sputnik8','Wildberries','JAMI LUP','Tabby',
+      'Cloud.ru','Газпромбанк','Beeline','МегаФон','Т-Ж','Золотая Корона','Битрикс24','Ipoteka Bank',
+      'Дзен','Золотое Яблоко','Дом.РФ','Ситилинк','Контур','Сетка','Ренессанс Страхование',
       'Navio','HeadHunter','Авито','VK','Хабр','Amazon','Blue Ant','Магнит','Microsoft']) {
       const header=renderToStaticMarkup(<CompanyLogo company={name}/>)
       const chip=renderToStaticMarkup(<CompanyLogo company={canonicalCompany(name)} decorative/>)

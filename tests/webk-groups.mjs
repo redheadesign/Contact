@@ -231,6 +231,48 @@ try {
     row('45','Wrong peer').replace('class="peer-title" data-peer-id="45"','class="peer-title" data-peer-id="46"')+
     row('51','Thread','data-thread-id="7"')+row('53','Hidden','hidden')+row('55','Last'))
   assert.deepEqual(found,{result:{status:'ok',stage:6,saved:['42','55']},closed:true,locked:{status:'partial',stage:0,saved:[]}})
+  for (const [event,ambiguous] of [['click',false],['mousedown',false],['click',true]]) {
+    await setup('')
+    const scan=await page.evaluate(async ({event,ambiguous,rows})=>{
+      const root=document.getElementById('column-left')
+      root.innerHTML='<button class="sidebar-tools-button btn-menu-toggle">Menu</button>'+
+        '<div hidden id="contacts-container"><div class="sidebar-header"><button class="sidebar-close-button">Back</button></div>'+
+        '<div class="scrollable" style="height:150px;overflow:auto"><div class="chatlist virtual-chatlist">'+rows+'</div></div></div>'
+      const toggle=root.querySelector('button'), panel=document.getElementById('contacts-container')
+      const item=(text,icon='tgico')=>'<div class="btn-menu-item rp-overflow"><span aria-hidden="true" class="btn-menu-item-icon '+icon+'">&#xea57;</span>'+
+        '<span class="i18n btn-menu-item-text">'+text+'</span></div>'
+      const menu=document.createElement('div')
+      menu.className='btn-menu'
+      menu.innerHTML=item('Contacts','is-external')+item('Контакты','btn-menu-item-avatar')+
+        item('Contacts','')+item('Settings')+item('Контакты')+(ambiguous?item('Contacts'):'')
+      menu.hidden=true
+      document.body.append(menu)
+      const presses=[]
+      const show=active=>{
+        menu.hidden=!active
+        menu.classList.toggle('active',active)
+        toggle.setAttribute('aria-expanded',String(active))
+      }
+      toggle.addEventListener(event,()=>show(menu.hidden))
+      Array.from(menu.children).forEach((el,i)=>el.addEventListener(event,()=>{
+        presses.push(i)
+        show(false)
+        panel.hidden=false
+        panel.classList.add('active')
+      }))
+      panel.querySelector('button').addEventListener(event,()=>panel.classList.remove('active'))
+      const clock=Date.now
+      let t=100
+      Date.now=()=>t
+      try {
+        const result=await webkAddressBook(()=>false,async()=>{t+=150})
+        return {result,presses,closed:menu.hidden&&!panel.classList.contains('active')}
+      }finally{Date.now=clock}
+    },{event,ambiguous,rows:row('42','One')+row('55','Last')})
+    assert.deepEqual(scan,ambiguous?
+      {result:{status:'partial',stage:7,saved:[]},presses:[],closed:true}:
+      {result:{status:'ok',stage:6,saved:['42','55']},presses:[4],closed:true})
+  }
   await setup('')
   const portrait=await page.evaluate(()=>{
     document.getElementById('column-center').innerHTML='<div class="chat active"><div class="topbar"><div class="chat-info">'+

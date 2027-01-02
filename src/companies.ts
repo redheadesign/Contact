@@ -78,7 +78,7 @@ employer('МТС Банк','mts','mts bank','мтс банке','мтс-банк
 employer('Магнит','magnit','magnit','магните','магнита')
 employer('Магнит Финтех','magnit','magnit omni fintech','magnit fintech','магнит омни финтех')
 employer('ВТБ','vtb','vtb','втб банк','банк втб','vtb bank')
-employer('Райффайзенбанк','raiffeisen','райффайзен','райффайзенбанке','raiffeisen','raiffeisen bank')
+employer('Райффайзенбанк','raiffeisen','райффайзен','райффайзенбанке','райффайзен банк','райффайзен банке','raiffeisen','raiffeisen bank')
 employer('Рокетбанк','rocketbank','рокетбанке','рокетбанка','rocketbank','rocket bank')
 employer('ВкусВилл','vkusvill','вкусвилле','вкусвилла','vkusvill','вкусвилл.ру')
 employer('Газпром нефть','gpn','газпромнефть','газпром нефти','gazprom neft','gpn')
@@ -97,6 +97,21 @@ employer('Яндекс Такси','yandex','yandex taxi','яндекс.такс
 employer('Яндекс Еда','yandex','яндекс еде','яндекс еде b2b','яндекс еда b2b','yandex eats')
 employer('Россельхозбанк','rshb','рсхб','rosselkhozbank','rshb','россельхозбанке')
 employer('Kokoc Group','kokoc','kokocgroup','кокос групп')
+employer('Cloud.ru','cloudru','cloud ru')
+employer('Газпромбанк','gpb','газпромбанке','газпромбанка','газпром банк','gazprombank','gpb.ru')
+employer('Билайн','beeline','beeline','beeline.ru','билайне','вымпелком')
+employer('МегаФон','megafon','megafon','мегафоне','megafon.ru')
+employer('Т—Ж','tjournal','т-ж','т—журнал','тинькофф журнал','тинькофф-журнал','t-j.ru')
+employer('Золотая Корона','koronapay','золотой короне','koronapay','korona pay')
+employer('Битрикс24','bitrix24','битрикс 24','bitrix24','bitrix 24')
+employer('Ipoteka Bank','ipoteka','ipotekabank','ipoteka-bank')
+employer('Дзен','dzen','dzen','dzen.ru','дзене')
+employer('Золотое Яблоко','goldapple','золотом яблоке','gold apple','goldapple.ru')
+employer('ДОМ.РФ','domrf','дом рф','domrf','domrf.ru')
+employer('Ситилинк','citilink','ситилинке','citilink','citilink.ru')
+employer('Контур','kontur','скб контур','контур.ру','kontur.ru','kontur')
+employer('Сетка','setka','setka.ru','сетка от hh.ru')
+employer('Ренессанс Страхование','renins','ренессанс страховании','renins','renins.ru')
 
 // Several unrelated businesses have these names. Use a neutral monogram
 // without turning them into a keyword for inferring employment.
@@ -162,6 +177,21 @@ const marks = new Map(
     headhunter: ['#e60019', ''],
     kokoc: ['#151515', ''],
     rshb: ['#027447', ''],
+    cloudru: ['#222222', ''],
+    gpb: ['#2b61ec', ''],
+    beeline: ['#ffda00', ''],
+    megafon: ['#00b956', ''],
+    tjournal: ['#fff', ''],
+    koronapay: ['#e31a3c', ''],
+    bitrix24: ['#143aff', ''],
+    ipoteka: ['#fff', ''],
+    dzen: ['#1a1b22', ''],
+    goldapple: ['#deff00', ''],
+    domrf: ['#fff', ''],
+    citilink: ['#ff5200', ''],
+    kontur: ['#fff',''],
+    setka: ['#1b1b1e',''],
+    renins: ['#542489',''],
     aide: ['#435787', ''],
     lbgroup: ['#614795', ''],
   }),

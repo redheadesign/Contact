@@ -37,6 +37,12 @@ export function lookupChat(title: string, list: ChatList) {
   if (matches.length === 1) return matches[0]
 }
 
+export function chatPreviewId(c: Contact, row: Group) {
+  if(row.id)return row.id
+  const ref=c.chatArt?.find(r=>r.title===row.title)
+  return ref && isGroupId(ref.id) ? ref.id : ''
+}
+
 // Store one small local preview per referenced group, never one per person.
 // Drop previews when their last contact disappears, including on replacement.
 export function chatPhotos(data: Data, incoming: Photo[] = []) {

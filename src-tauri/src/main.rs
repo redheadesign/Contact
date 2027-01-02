@@ -356,13 +356,27 @@ fn portable_card(c: &Value) -> Value {
 
 #[test]
 fn transfer_excludes_local_proof_and_previews() {
-    let c = json!({"id":"1","name":"Demo","proof":true,"channelPosts":[1],"chatRefs":[1],"intro":"secret"});
+    let c = json!({"id":"1","name":"Demo","proof":true,"channelPosts":[1],"chatRefs":[1],"intro":"secret",
+        "statusIcon":"local","statusDocId":"44","statusPackTitle":"Test","statusFinding":{"v":1},
+        "telegramContact":true,"extendedEvidence":true,"chatArt":[1]});
     let row = portable_card(&c);
     assert_eq!(row["name"], "Demo");
     assert_eq!(row.as_object().unwrap().len(), 14);
-    assert!(["proof", "channelPosts", "chatRefs", "intro"]
-        .iter()
-        .all(|key| row.get(*key).is_none()));
+    assert!([
+        "proof",
+        "channelPosts",
+        "chatRefs",
+        "chatArt",
+        "intro",
+        "statusIcon",
+        "statusDocId",
+        "statusPackTitle",
+        "statusFinding",
+        "telegramContact",
+        "extendedEvidence"
+    ]
+    .iter()
+    .all(|key| row.get(*key).is_none()));
 }
 
 fn nullable(value: &Value) -> Value {

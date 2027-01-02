@@ -1,7 +1,7 @@
 import { Avatar, Button, Disclosure, Form, Input, Label, Meter, TextArea } from '@heroui/react'
 import { Button as ChipButton, CheckField } from './Kit'
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
-import { commonChats, lookupChat, type ChatList, type WebChat } from './commonChats'
+import { chatPreviewId, commonChats, lookupChat, type ChatList, type WebChat } from './commonChats'
 import { connectWeb } from './webConnection'
 import { isPhoto } from './photos'
 import { lookupKey, type Insight } from './insights'
@@ -481,7 +481,7 @@ function CommonChats({ c, demo, photos, collecting, fail }: {
           const title = row.title
           const chat = !row.id ? resolved.get(title) : undefined
           const id = chat?.id ?? row.id
-          const avatar = chat?.avatar ?? photos?.[id]
+          const avatar = chat?.avatar ?? photos?.[id || chatPreviewId(c,row)]
           const preview = <>
             <Portrait c={{name:title.replace(/^[^\p{L}\p{N}]+/u,'') || title, avatar}} />
             <span className="chat-name" dir="auto">{title}</span>

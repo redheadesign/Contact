@@ -40,7 +40,9 @@ const thirdParty = /(?:^|[^\p{L}])(?:looking|hiring|job|vacanc\p{L}*|internships
 const ambiguous = /^(?:альф[аеыу]|alpha|alfa|москв[аые]|спб|санкт-петербург\p{L}*|росси[ия]|казан[ьи]|moscow|london|remote|IT|ИТ|fintech|банке|финтехе|команде|компании|офисе)$/iu
 const employerSlugs = new Set(['alfa','tbank','sber','yandex','ozon','wb','avito','mts','kaspersky','vk','headhunter','google','microsoft','jetbrains','revolut','amazon'])
 for (const slug of ['vtb','raiffeisen','rocketbank','magnit','gpn','tabby','blueant','brandanalytics',
-  'vkusvill','navio','jamilup','sputnik8','alice','habr','maildotru','kokoc','rshb']) employerSlugs.add(slug)
+  'vkusvill','navio','jamilup','sputnik8','alice','habr','maildotru','kokoc','rshb',
+  'cloudru','gpb','beeline','megafon','koronapay','ipoteka','goldapple','domrf','citilink','kontur',
+  'renins','huawei']) employerSlugs.add(slug)
 const tool = /^(?:figma|фигм[ае]|telegram|телеграмм?е?|notion|jira|slack|photoshop|illustrator|miro|excel|powerpoint|blender)$/iu
 
 function employer(input: string, context: 'label' | 'in' | 'claim') {
@@ -542,7 +544,7 @@ function signals(c: Contact) {
   return list
 }
 
-const topics = new Map([
+const topicPatterns: [string, RegExp][] = [
   ['продуктовый дизайн',/(?:продуктов(?:ый|ого|ом|ым) дизайн|product design)/iu],
   ['дизайн',/дизайн[аеу]?|design/iu],
   ['продукт',/продукт(?:а|ы|ов|ом|овый|ами)?|products?/iu],
@@ -553,13 +555,15 @@ const topics = new Map([
   ['маркетинг',/маркетинг[ае]?|marketing/iu],
   ['финтех',/финтех[ае]?|fintech/iu],
   ['найм',/найм[ае]?|нанимаю|нанимаем|hiring|recruitment/iu],
-])
+]
+const topics = topicPatterns.map(([label, pattern]) =>
+  [label, new RegExp('(?:^| )(?:' + pattern.source + ')(?= |$)', 'iu')] as const)
 function topicHints(texts:(string|undefined)[]) {
   const words=texts.map(t=>(t??'').slice(0,4096)).join(' ')
     .replace(/\S*(?:@|:\/\/|t\.me\/|www\.)\S*/giu,' ').replace(/[^\p{L}]+/gu,' ')
   const hits:string[]=[]
   for (const [label,pattern] of topics) {
-    if (new RegExp('(?:^| )(?:'+pattern.source+')(?= |$)','iu').test(words)) hits.push(label)
+    if (pattern.test(words)) hits.push(label)
   }
   return hits.length ? 'Темы: '+hits.join(', ') : ''
 }

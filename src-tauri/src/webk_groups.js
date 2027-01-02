@@ -80,31 +80,50 @@ async function webkAddressBook(cancelled,wait) {
     if (matches.length===1) return matches[0]
   }
   const left=document.getElementById('column-left')
-  if (!left || cancelled() || webkBlocker() || single(left,'#contacts-container.active') ||
-      single(document,'.btn-menu.active')) return finish()
+  if (!left || cancelled() || webkBlocker() || left.querySelector('#contacts-container.active') ||
+      document.querySelector('.btn-menu.active')) return finish()
   const toggle=single(left,'.sidebar-tools-button.btn-menu-toggle')
   if (!toggle) return finish()
-  const until=async read=>{
-    for(let i=0;i<32&&!cancelled()&&!webkBlocker();i++){
+  const until=async (read,press,unchanged)=>{
+    if(press) press.click()
+    for(let i=0;i<40&&!cancelled()&&!webkBlocker();i++){
       const value=read()
       if (value) return value
+      // Touch builds may listen on mousedown. Never press a second time
+      // once the original control or its menu has started transitioning.
+      if(i===12 && press && webkGroupVisible(press) && unchanged())
+        press.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,cancelable:true,button:0}))
       await wait(96)
     }
   }
+  const opened=()=>toggle.classList.contains('menu-open') || toggle.querySelector('.btn-menu.active') ||
+    toggle.classList.contains('active') || toggle.getAttribute('aria-expanded')==='true'
+  const bookEntry=item=>{
+    if(!webkGroupVisible(item) || item.closest('.btn-menu')!==menu ||
+       item.matches('.disabled,.hide,[aria-disabled="true"],[aria-haspopup]'))return false
+    // Recent Web K draws icon glyphs as text, with no tgico-user class.
+    // A bot, account or arbitrary label called "Contacts" is not this action.
+    const icon=item.querySelector(':scope > .btn-menu-item-icon.tgico-user, :scope > .btn-menu-item-icon.tgico')
+    if(!icon || icon.children.length || icon.matches('.is-external,.btn-menu-item-icon-right,.btn-menu-item-avatar'))return false
+    const label=item.querySelector(':scope > .btn-menu-item-text')?.textContent?.trim()
+    if(!label)return icon.classList.contains('tgico-user')
+    return /^(?:контакты|contacts|kontakte|contactos|contatti|контакти|контактілер|kişiler|contatos|联系人|聯絡人|連絡先|연락처|جهات الاتصال)$/iu.test(label)
+  }
   try {
     stage=1
-    toggle.click()
     const target=await until(()=>{
-      if(!toggle.classList.contains('menu-open') && !toggle.querySelector('.btn-menu.active') &&
-         !toggle.classList.contains('active') && toggle.getAttribute('aria-expanded')!=='true') return
+      if(!opened())return
       menu=single(toggle,'.btn-menu.active') || single(document,'.btn-menu.active')
-      return menu && single(menu,'.btn-menu-item .btn-menu-item-icon.tgico-user')?.closest('.btn-menu-item')
-    })
+      if(!menu)return
+      stage=7
+      const entries=Array.from(menu.querySelectorAll('.btn-menu-item')).filter(bookEntry)
+      if(entries.length===1)return entries[0]
+    },toggle,()=>!opened() && !document.querySelector('.btn-menu.active'))
     if (!target || target.closest('.btn-menu')!==menu || target.matches('.disabled,.hide,[aria-disabled="true"]') ||
         cancelled() || webkBlocker()) return finish()
     stage=2
-    target.click()
-    panel=await until(()=>single(left,'#contacts-container.active'))
+    panel=await until(()=>single(left,'#contacts-container.active'),target,
+      ()=>opened() && menu?.matches('.btn-menu.active') && bookEntry(target) && !left.querySelector('#contacts-container.active'))
     if(!panel) return finish()
     stage=3
     const list=await until(()=>single(panel,'.chatlist.virtual-chatlist, .chatlist:not(.virtual-chatlist)'))
@@ -144,10 +163,12 @@ async function webkAddressBook(cancelled,wait) {
     return finish()
   } finally {
     if(!cancelled() && !webkBlocker()){
-      if (panel?.matches('#contacts-container.active'))
-        single(panel,'.sidebar-header .sidebar-close-button, .sidebar-header .btn-icon.tgico-back')?.click()
-      else if(menu && webkGroupVisible(menu) && menu.matches('.btn-menu.active') && toggle.contains(menu))
-        toggle.click()
+      if (panel?.matches('#contacts-container.active')) {
+        const back=single(panel,'.sidebar-header .sidebar-close-button, .sidebar-header .btn-icon.tgico-back')
+        if(back)await until(()=>!panel.matches('#contacts-container.active'),back,()=>panel.contains(back))
+      } else if(menu && webkGroupVisible(menu) && menu.matches('.btn-menu.active') && opened()) {
+        await until(()=>!menu.matches('.btn-menu.active'),toggle,()=>opened())
+      }
     }
   }
 }

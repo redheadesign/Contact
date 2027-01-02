@@ -546,7 +546,7 @@ fn run_job(app: &AppHandle, group: Option<&str>, ids_only: bool, book: bool) -> 
                         .into_iter()
                         .filter(|s| numeric_id(s))
                         .collect();
-                    return Ok((json!({"saved":ids,"stage":response.stage.min(6)}), None));
+                    return Ok((json!({"saved":ids,"stage":response.stage.min(7)}), None));
                 }
                 if ids_only
                     && group.is_some()

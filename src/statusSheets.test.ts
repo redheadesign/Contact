@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { empty, type Contact } from './model'
 import { applyFindings, currentFinding, findings, sheetSize, statusTiles, titleForSheet } from './statusSheets'
 import { analyzeContact, companyBadge, labelCompany, makeBatch } from './evidence'
+import { portable } from './transfer'
 
 const icon='data:image/jpeg;base64,/9j/AAAA'
 const card=(doc:string,extra:Partial<Contact>={}):Contact=>({...empty(),statusDocId:doc,
@@ -45,11 +46,23 @@ describe('status contact sheets',()=>{
     expect(()=>findings(tiles,{checked:1,matches:[{...mark,n:2}]})).toThrow()
     expect(()=>findings(tiles,{checked:1,matches:[{...mark,basis:'title'}]})).toThrow()
     expect(()=>findings(tiles,{checked:1,matches:[{...mark,company:'https://example.test'}]})).toThrow()
+    expect(()=>findings(tiles,{checked:1,matches:[{...mark,company:'a1234567'}]})).toThrow()
+    expect(findings(tiles,{checked:1,matches:[{...mark,company:'Т‑Банк'}]}).size).toBe(1)
     expect(findings(tiles,{checked:1,matches:[mark]}).size).toBe(1)
   })
 })
 
 describe('saved labels and visual evidence',()=>{
+  it('distinguishes known organizations from consumer products and design tools',()=>{
+    const row=card('1')
+    const hint=(company:string)=>companyBadge(analyzeContact({...row,statusFinding:{
+      v:1,doc:row.statusDocId!,title:row.statusPackTitle||'',company,basis:'both',
+    }}))
+    expect(hint('Райффайзен Банк')).toBe('Райффайзенбанк')
+    expect(hint('Gazprombank')).toBe('Газпромбанк')
+    expect(hint('МегаФон')).toBe('МегаФон')
+    for (const brand of ['Coca-Cola','Telegram','YouTube','Figma','Сетка'])expect(hint(brand)).toBeFalsy()
+  })
   const base=card('111',{name:'Тест Т-Банк Продуктовый middle',telegramContact:true,source:'Telegram Web'})
   const saved={...base,statusFinding:{v:1 as const,doc:'111',title:'Team',company:'T-Bank',basis:'icon' as const}}
   const badge=(c:Contact)=>companyBadge(analyzeContact(c))
@@ -77,5 +90,8 @@ describe('saved labels and visual evidence',()=>{
     const json=JSON.stringify(batch)
     expect(json).not.toMatch(/Пример|Team|unseen|1111111|base64/)
     expect(batch.companies).toEqual(['Т-Банк'])
+    const snapshot=portable({...saved,extendedEvidence:true})
+    for (const key of ['statusDocId','statusIcon','statusPackTitle','statusFinding','telegramContact','extendedEvidence'])
+      expect(snapshot).not.toHaveProperty(key)
   })
 })
