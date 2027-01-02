@@ -1,7 +1,7 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { watchResume } from './debugResume'
-import { labels, type Scope, type Summary } from './summary'
+import { scopeLabel, type Scope, type Summary } from './summary'
 import type { Effort, RunProgress } from './batchTypes'
 import { batchSize, remaining } from './batches'
 import { CodexOptions } from './CodexOptions'
@@ -271,14 +271,14 @@ function Results({ summary, choose, scope, select, report }: {
                 ] as const).map(([name,value]) => value > 0 && <div key={name}><dt>{name}</dt><dd>{number(value)}</dd></div>)}
               </>}
               {report?.runId===run.id && report.stage==='done' && <>
-                <div><dt>Проверено наборов</dt><dd>{number(report.titleCount)}</dd></div>
+                <div><dt>Наборов у проверенных значков</dt><dd>{number(report.titleCount)}</dd></div>
                 <div><dt>Разных значков</dt><dd>{number(report.checked)}</dd></div>
                 <div><dt>Значков с брендом</dt><dd>{number(report.hits)}</dd></div>
                 <div><dt>Партий значков</dt><dd>{number(report.calls)}</dd></div>
               </>}
               {([
                 ['Новые ответы Codex', counts.codex - counts.reused], ['Сохранённые ответы', counts.reused],
-                ['Только на устройстве', counts.local], ['Нет данных для Codex', counts.empty],
+                ['Только на устройстве', counts.local], [summary.statusOnly ? 'Без сведений о работе' : 'Нет данных для Codex', counts.empty],
                 ['Ожидают ответа',groups.pending.length],['Изменились',groups.changed.length],['Удалены',counts.missing],
                 ['Партий до 500 человек',Math.ceil(run.items.length/batchSize)],['Запросов по профилям',run.calls],
               ] as const).map(([name,value]) => <div key={name}><dt>{name}</dt><dd>{number(value)}</dd></div>)}
@@ -295,7 +295,7 @@ function Results({ summary, choose, scope, select, report }: {
         <Button key={key} variant="ghost" className="analysis-row" aria-pressed={scope === key}
           onPress={() => select(key)}>
           <span className="group-icon"><Mark size={17} /></span>
-          <span>{labels[key]}</span><b>{number(groups[key].length)}</b><ChevronRight size={15}/>
+          <span>{scopeLabel(key,summary)}</span><b>{number(groups[key].length)}</b><ChevronRight size={15}/>
         </Button>)}
     </section>
     {!!groups.empty.length && !remaining(run) && <small className="run-explainer">

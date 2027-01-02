@@ -3,6 +3,33 @@ import type {ReactElement} from 'react'
 // Optical variants for a 24-unit circle. Keep the geometry local so opening
 // a private contact never makes a request to an employer or a logo service.
 export const localMarks = new Map<string,ReactElement>([
+  ['x5tech', <g fill="#95ff42">
+    <path d="M2.1 5h6.6c5.1 0 7.1 2.8 7.6 5.2C14.3 7.6 12 7.8 9 7.8H5.5l.5 3.3c.4 3.1.9 5.9 2.8 7-3.5-.5-5.3-2.5-5.9-7.5Z"/>
+    <path d="M7.1 10.2h2.5l1.5 2.2 1.5-2.2H15l-2.6 3.7 2.8 4h-2.6l-1.6-2.4-1.6 2.4H7l2.8-4zm8.9 0h5.1l-.2 1.7h-3.3l-.2 1.3c1.7-.8 4.1-.1 4.1 2.2 0 3.5-5.2 3.7-6.1.7l1.9-.3c.5 1.2 2.2.9 2.2-.4 0-1.1-1.5-1.4-2.1-.6h-1.9Z"/>
+  </g>],
+  ['t2', <path d="M3 5.6h8v2.5H3zm0 3h8v1H8.5v1.5h-3V9.6H3zm2.5 3h3v2.5h-3zm0 3h3v3.8h-3zm6.4-6.5c1.2-3.9 8.1-3.9 9 0zm-.3.5h3.8l-.5 2.5h-3.3zm5.9 0H21l-.2 2.5h-3.5zm-.5 3h3.6l-2 2.5H15zm-2.6 3h4.1l-.9.9H21v2.9h-9.3v-1.2Z"/>],
+  ['psb', <g>
+    <path fill="#f06423" d="M4.6 4.6h9.2v4.6H9.2v4.6H4.6z"/>
+    <path fill="#272b68" d="M19.4 19.4h-9.2v-4.6h4.6v-4.6h4.6z"/>
+  </g>],
+  ['rt', <g>
+    <path fill="#f05223" d="M10 15.7 14.7 20H8.6q-1.8-.1-1-1.6Z"/>
+    <path fill="#7800ff" d="M11 3.1 17.1 9 7.9 18.5q-.7 1.2.8 1.5-1.7 0-1.7-1.7V8q0-.9.5-1.4Z"/>
+  </g>],
+  ['sogaz', <path fill="#073b82" d="M19.6 9.3h-4.4a3.7 3.7 0 0 0-3.2-1.8c-5.2 0-5.2 9 0 9a3.5 3.5 0 0 0 3.3-2h4.4a7.5 7.5 0 0 1-7.7 5.7c-10.9 0-10.9-16.4 0-16.4 4 0 6.7 2.2 7.6 5.5Z"/>],
+  ['mercuryo', <path fill="none" stroke="#6747fa" strokeWidth="3.3" strokeLinecap="round" strokeLinejoin="round" d="M4.5 15.7 7.2 9c1.1-2.7 3.6-2.2 3.8.4l.5 5.3 2.7-5.6c1.4-2.8 3.6-2.4 4.1.4l1.2 6.2"/>],
+  ['purrweb', <path fill="#fff" fillRule="evenodd" d="M4 5.4 9 8a13 13 0 0 1 6 0l5-2.6v8c0 3.8-3.9 5.7-8 5.7s-8-1.9-8-5.7zm3.3 7.4a1.7 1.7 0 1 0 3.4 0 1.7 1.7 0 1 0-3.4 0zm6.1 0a1.7 1.7 0 1 0 3.4 0 1.7 1.7 0 1 0-3.4 0Z"/>],
+  ['selectel', <path fill="#fff" d="M18 9.1h-2.6c-.7-3.7-6.3-3.6-6.3-.6 0 2.7 8.4 1.7 8.9 6.1h-2.7c-1.2-2.4-8.8-1-8.8-6.1 0-5.9 10.3-6.5 11.5.6Zm-12 6 2.6-.4c.8 3.8 6.6 3.6 6.9.9H18c-.3 5.7-10.8 6.2-12-.5Z"/>],
+  ['timewebcloud', <path fill="#fff" d="M9.3 4.5 16.9 12l-7.6 7.5-2.1-2.2 5.3-5.3-5.3-5.3Z"/>],
+  ['mws', <path fill="#fff" d="M4.5 11V5h2.1l1.6 3.1L9.8 5H12v6h-1.8V7.5l-1.4 2.7H7.6L6.2 7.5V11Zm8.1-6h1.8l.9 3.5 1-3.5H18l1 3.5.9-3.5h1.5L20 11h-1.8l-1.1-3.5-1 3.5h-1.9Zm7.1 9.5h-1.9c-.2-1-2.6-1-2.6-.1 0 .9 4.6-.1 4.6 2.6 0 2.9-6.7 3-6.7-.1h2c.2 1.2 2.8 1 2.8.2s-4.6 0-4.6-2.6c0-2.7 6.2-2.9 6.4 0Z"/>],
+  ['ucell', <path fill="#fff" d="M5 5.6h4v8.2a3 3 0 0 0 6 0V5.6h4v8.2c0 8.7-14 8.7-14 0Z"/>],
+  ['yclients', <path d="M4.6 6.5h6.7L8 11.9Zm9 0h5.8l-9.3 14-2.8-4.4Z"/>],
+  // Compact monograms for wordmarks that become illegible at chip size.
+  ['aaadesign', <path fill="none" stroke="#fff" strokeWidth="2.1" d="M3 16.6 7.2 7.3l2.4 5.2m-1.8 4.1L12 7.3l2.4 5.2m-1.8 4.1 4.2-9.3 4.2 9.3"/>],
+  ['webest', <path fill="#fff" d="M2.7 6h3.6l2.3 8L11 6h2.5l2.4 8L18 6h3.4L18 18h-3.8l-2-6.6L10 18H6.2Z"/>],
+  ['keysso', <path fill="#fff" d="M5.7 5.2h3.6v5.5l5-5.5h4.4l-6.1 6.5 6.4 7.1h-4.6l-5.1-6v6H5.7Z"/>],
+  ['kvadra', <path fill="#fff" d="M5 5h3.5v14H5zm4.2 7L15 5h4.3l-5.9 7 6 7H15Z"/>],
+  ['krasgorgaz', <path fill="#fff" d="M4.3 6h2.8v5L10 6h3.2l-3.6 5.7 3.9 6.3h-3.4l-3-5.4V18H4.3zm9.9 0H21v2.6h-4V18h-2.8Z"/>],
   ['cloudru', <path fill="#26d07c" d="M4 7 11 4v16l-7-3zm9-3 7 3v4h-7zm0 9h7v4l-7 3z"/>],
   ['domrf', <g fill="#132f44">
     <path d="M4 10V8.1L12 3l8 5.1V10L12 5.2zM5 11h2.3v6H5zm4.4 0h2.3v6H9.4zm4.4 0h2v6h-2zm4 0h1.7v6h-1.7z"/>

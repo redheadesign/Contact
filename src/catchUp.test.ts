@@ -7,6 +7,7 @@ import { analyzeContact, companyBadge } from './evidence'
 import { addMany } from './model'
 import { chatPreviewId, commonChats } from './commonChats'
 import { portable } from './transfer'
+import { summarizeRun } from './summary'
 
 const avatar='data:image/jpeg;base64,/9j/AAAA'
 const person = (i:number, icon=true):Contact=>({...empty(),tgId:String(i+1000), source:'Telegram Web',
@@ -102,6 +103,9 @@ describe('scoped catch-up',()=>{
     await runCatchUp(again.worker)
     expect(again.worker.recognize).not.toHaveBeenCalled()
     expect(again.read().catchUp).toMatchObject({stage:'done',calls:2,total:sheetSize+1,checked:sheetSize+1,titleCount:1})
+    const report=summarizeRun(again.read())
+    expect(report?.statusOnly).toBe(sheetSize+1)
+    expect(report?.counts.codex).toBe(0)
   })
   it('subdivides invalid numbering once and saves each valid half',async()=>{
     const calls:number[]=[]
@@ -186,6 +190,7 @@ describe('scoped catch-up',()=>{
     expect(c.company).toBe('')
     expect(c.proof?.company).toBeUndefined()
     expect(read().analysis?.items[0].state).toBe('codex')
+    expect(summarizeRun(read())?.statusOnly).toBe(0)
     expect(read().catchUp).toMatchObject({stage:'done',pendingCards:1,hits:1})
   })
 })

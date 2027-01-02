@@ -61,7 +61,7 @@ import { collectPhotos, type Photo } from './photos'
 import { chatPhotos, type WebChat } from './commonChats'
 import { ArchiveList } from './Archive'
 import { begin, processRun, remaining, type BatchRunner } from './batches'
-import { labels, summarizeRun, type Scope } from './summary'
+import { scopeLabel, summarizeRun, type Scope } from './summary'
 import type { Effort, RunProgress } from './batchTypes'
 import { collections, moveCard, pruneReviews, status } from './review'
 import { CodexChat, type Conversation } from './CodexChat'
@@ -808,7 +808,7 @@ export function Desk(props: {
               <Directory
                 directory={directory}
                 index={visibleIndex}
-                scope={scope && (scope === 'all' ? 'Контакты' : labels[scope])}
+                scope={scope && (scope === 'all' ? 'Контакты' : scopeLabel(scope,summary))}
                 resetScope={() => { selectScope(); navigate() }}
                 status={rowStatus}
                 fetchPhotos={!demo && !scope && totalTg && !photoCount ? () => startPhotos() : undefined}

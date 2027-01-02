@@ -48,7 +48,7 @@ function canonical(value: unknown): unknown {
   return value
 }
 async function revision(c: Contact, run: Run) {
-  const { avatar: _, conferences: _groups, chatRefs: _refs, exportable: _export, updatedAt: _updated,
+  const { avatar: _, conferences: _groups, chatRefs: _refs, chatArt: _art, exportable: _export, updatedAt: _updated,
     statusFinding: _statusFinding, telegramContact: _saved, channelPosts, ...values } = c
   const facts = { ...values, ...(c.extendedEvidence && {telegramContact:_saved,statusFinding:_statusFinding}),
     channelPosts: channelPosts?.map(({text, date, forwarded, authored, target}) =>

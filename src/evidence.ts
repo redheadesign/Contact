@@ -42,7 +42,8 @@ const employerSlugs = new Set(['alfa','tbank','sber','yandex','ozon','wb','avito
 for (const slug of ['vtb','raiffeisen','rocketbank','magnit','gpn','tabby','blueant','brandanalytics',
   'vkusvill','navio','jamilup','sputnik8','alice','habr','maildotru','kokoc','rshb',
   'cloudru','gpb','beeline','megafon','koronapay','ipoteka','goldapple','domrf','citilink','kontur',
-  'renins','huawei']) employerSlugs.add(slug)
+  'renins','huawei','x5tech','t2','psb','rt','sogaz','mercuryo','purrweb','selectel','timewebcloud',
+  'mws','ucell','aaadesign','webest','yclients','keysso','kvadra','krasgorgaz']) employerSlugs.add(slug)
 const tool = /^(?:figma|фигм[ае]|telegram|телеграмм?е?|notion|jira|slack|photoshop|illustrator|miro|excel|powerpoint|blender)$/iu
 
 function employer(input: string, context: 'label' | 'in' | 'claim') {
@@ -521,7 +522,17 @@ function signals(c: Contact) {
       if (brands.length || roles.length) add('name',[...brands,...roles].join(' '),undefined,true)
     }
     const status=statusCompany(c) || (!c.statusGift && c.statusBrand && employer(c.statusBrand,'label'))
-    if (status) add('hint',status,undefined,true)
+    if (status) {
+      add('hint',status,undefined,true)
+      // Some public company names include a domain or a number. The
+      // free-text mask correctly removes both. A catalog match is already
+      // normalized and can be encoded directly as a weak hint.
+      if (list.length<8 && !list.some(s=>s.companies.includes(status))) list.push({
+        fragment:{id:list.length+1,source:'hint',text:status},
+        companies:[status],roles:[],direct:{companies:[],roles:[]},
+        team:false,work:false,ended:false,blocked:false,label:true,
+      })
+    }
     if (channelVisible) {
       if (c.channelTitle && c.channelBio) add('channel',c.channelTitle,undefined,true)
       for (const post of (c.channelPosts ?? []).slice(0,3)) {
@@ -532,7 +543,9 @@ function signals(c: Contact) {
     if (!list.some(meaningful)) {
       // Only broad, pre-approved professional terms can supplement a sparse
       // profile. Do not forward arbitrary words, personal details or links.
-      const topics = topicHints([c.bio, ...(channelVisible ? [c.channelTitle,c.channelBio] : [])])
+      const recentPosts=channelVisible ? (c.channelPosts ?? []).slice(0,3)
+        .filter(p=>!p.forwarded && recent(p.date)).map(p=>p.text) : []
+      const topics=topicHints([c.bio,c.name, ...(channelVisible ? [c.channelTitle,c.channelBio] : []),...recentPosts])
       if (topics && list.length<8) list.push({
         fragment:{id:list.length+1,source:'hint',text:topics},
         companies:[],roles:[],direct:{companies:[],roles:[]},
@@ -546,15 +559,19 @@ function signals(c: Contact) {
 
 const topicPatterns: [string, RegExp][] = [
   ['продуктовый дизайн',/(?:продуктов(?:ый|ого|ом|ым) дизайн|product design)/iu],
-  ['дизайн',/дизайн[аеу]?|design/iu],
-  ['продукт',/продукт(?:а|ы|ов|ом|овый|ами)?|products?/iu],
-  ['интерфейсы',/интерфейс(?:ы|а|ов)?|ui|ux|uxui|uiux|interfaces?/iu],
-  ['исследования',/исследова(?:ния|ний|тель)|research/iu],
-  ['разработка',/разработка|разработки|development|frontend|backend|fullstack/iu],
-  ['аналитика',/аналитика|аналитики|analytics/iu],
-  ['маркетинг',/маркетинг[ае]?|marketing/iu],
-  ['финтех',/финтех[ае]?|fintech/iu],
-  ['найм',/найм[ае]?|нанимаю|нанимаем|hiring|recruitment/iu],
+  ['дизайн',/дизайн(?:ер(?:ск\p{L}*|[а-яё]{0,4})|[аеу]|ом|систем\p{L}*)?|design(?:ing|s|ers?)?|дизайню|дизайним|моушн|motion|креатив\p{L}*|анимаци\p{L}*|иллюстрац\p{L}*|типографик\p{L}*|лого(?:тип\p{L}*)?|вебдизайн|брендинг|графическ\p{L}*|проектир\p{L}*|шрифт\p{L}*|прототип\p{L}*|макет\p{L}*|фотограф\p{L}*|дизайн систем\p{L}*|figma|фигм[аеыу]|creative|редизайн\p{L}*|арт директ\p{L}*/iu],
+  ['продукт',/продукт(?:а|ы|ов|ом|ов\p{L}*|ами)?|products?|продакт\p{L}*|стартап\p{L}*|startups?|фаундер\p{L}*|кофаундер\p{L}*|основател\p{L}*|founders?|cofounder|мобильн\p{L}* приложени\p{L}*|saas|сервис[аеыу]?|онлайн сервис\p{L}*/iu],
+  ['интерфейсы',/интерфейс\p{L}*|ui|ux|uxui|uiux|юикс|interfaces?|юзабилити|usability|кастдев\p{L}*/iu],
+  ['исследования',/исследовани\p{L}*|исследовател\p{L}*|research\p{L}*|респонден\p{L}*/iu],
+  ['разработка',/разраб\p{L}*|development|developers?|frontend|backend|fullstack|б[еэ]кенд\p{L}*|фронтенд\p{L}*|программи\p{L}*|кодер\p{L}*|архитектор\p{L}*|architects?|тестиров\p{L}*|кодинг|devops|инженер\p{L}*|engineer\p{L}*|software|верстк\p{L}*|архитектур[аые] по/iu],
+  ['аналитика',/аналитик\p{L}*|метрик\p{L}*|analytics|анализ данных|data (?:science|analysis)|machine learning|машинно\p{L}* обучени\p{L}*/iu],
+  ['маркетинг',/маркетинг[аеу]?|marketing|диджитал|продюсер\p{L}*|digital|копирайт\p{L}*|редактор\p{L}*|seo|smm|реклам\p{L}*|бренд\p{L}*|коммуникаци\p{L}*|контент\p{L}*|продвижени\p{L}*|продаж\p{L}*/iu],
+  ['финтех',/финтех[ае]?|fintech|банк(?:а|е|и|ов|овск\p{L}*)?|финанс\p{L}*|banking|bank/iu],
+  ['искусственный интеллект',/ai|ии|llms?|gpt|искусственн\p{L}* интеллект\p{L}*|нейросет\p{L}*|нейронн\p{L}* сет\p{L}*/iu],
+  ['найм',/найм[ае]?|нанима\p{L}*|hiring|recruitment|рекрут\p{L}*|ваканси\p{L}*|ищу работу|открыт[а]? к предложениям/iu],
+  ['управление',/менедж\p{L}*|managers?|management|руковод\p{L}*|руковож\p{L}*|управлен\p{L}*|бизнес\p{L}*|entrepreneur\p{L}*|управляю|предпринимател\p{L}*/iu],
+  ['портфолио',/портфолио|portfolio/iu],
+  ['работа',/в работе|с командой|моя команда|в команде|в нашей команде|работаю|работаем|проекты|наши проекты|мои работы|запустили|студи[ияю]|консалтинг|фриланс\p{L}*|ментор\p{L}*|карьер\p{L}*/iu],
 ]
 const topics = topicPatterns.map(([label, pattern]) =>
   [label, new RegExp('(?:^| )(?:' + pattern.source + ')(?= |$)', 'iu')] as const)
@@ -565,7 +582,7 @@ function topicHints(texts:(string|undefined)[]) {
   for (const [label,pattern] of topics) {
     if (pattern.test(words)) hits.push(label)
   }
-  return hits.length ? 'Темы: '+hits.join(', ') : ''
+  return hits.length ? 'Темы: '+hits.slice(0,10).join(', ') : ''
 }
 const meaningful = (s: Signal) => !!(s.companies.length || s.roles.length ||
   s.fragment.source==='hint' && s.fragment.text.startsWith('Темы: '))

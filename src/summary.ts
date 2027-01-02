@@ -5,6 +5,7 @@ import { needsReview } from './evidence'
 import { recommend } from './matching'
 import type { Run } from './batchTypes'
 import { batchSize } from './batches'
+import { currentFinding } from './statusSheets'
 
 export const labels = {
   checked: 'Разобрано в Codex', review: 'Нужно проверить', archived: 'В архиве',
@@ -14,6 +15,9 @@ export const labels = {
   changed: 'Изменились', all: 'Весь разбор', empty: 'Без данных для Codex',
 }
 export type Scope = keyof typeof labels
+export function scopeLabel(scope:Scope, summary?:Summary) {
+  return scope==='empty' && summary?.statusOnly ? 'Без сведений о работе' : labels[scope]
+}
 export function summarizeRun(data: Data) {
   if (!data.analysis) return
   const byId = new Map(data.contacts.map(c => [c.id, c]))
@@ -22,9 +26,14 @@ export function summarizeRun(data: Data) {
   }
   const counts = { codex: 0, local: 0, empty: 0, reused: 0, missing: 0, review: 0 }
   const unavailable = new Set(data.analysis.profiles?.unavailable)
+  const withIcons = data.catchUp?.runId === data.analysis.id && data.catchUp.stage === 'done'
+  let statusOnly = 0
   for (const item of data.analysis.items) {
     const c = byId.get(item.id)
     if (!c) { counts.missing++; continue }
+    // Separate accepted profile answers from status-only checks. One
+    // shared icon may cover many contacts, without reviewing their bios.
+    if (withIcons && item.state !== 'codex' && currentFinding(c)) statusOnly++
     const archived = data.reviews?.[keyFor(c)]?.archived
     if (item.state === 'waiting') groups.pending.push(c)
     else if (item.state === 'changed') groups.changed.push(c)
@@ -46,7 +55,7 @@ export function summarizeRun(data: Data) {
     for (const hit of recommend(groups.all, index, data.goal.intent))
       if (hit.tier !== 'review') groups[hit.tier].push(hit.contact)
   }
-  return { groups, index, counts, run: data.analysis }
+  return { groups, index, counts, statusOnly, run: data.analysis }
 }
 export type Summary = NonNullable<ReturnType<typeof summarizeRun>>
 

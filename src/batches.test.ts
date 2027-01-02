@@ -29,6 +29,15 @@ async function fixture(size: number) {
 }
 
 describe('Первичная обработка', () => {
+  it('обновление миниатюры чата не требует нового ответа по профилю',async()=>{
+    const store=await fixture(1)
+    await store.run(async b=>ok(b))
+    const data=store.read()
+    const repeated=await start({...data,contacts:data.contacts.map(c=>({...c,
+      chatArt:[{title:c.conferences[0],id:'-123'}]}))})
+    expect(summarizeRun(repeated)?.counts.reused).toBe(1)
+    expect(remaining(repeated.analysis)).toBe(0)
+  })
   it('подсказывает номера только в повторе и не принимает чужую компанию по этой подсказке', async () => {
     const cards=[make(1),{...make(2),bio:'Аналитик в Альфа-Банке'}, {...make(3),bio:'Дизайнер в Яндексе'}]
     let data=await start({contacts:cards,deleted:{}})

@@ -112,6 +112,25 @@ employer('Ситилинк','citilink','ситилинке','citilink','citilink
 employer('Контур','kontur','скб контур','контур.ру','kontur.ru','kontur')
 employer('Сетка','setka','setka.ru','сетка от hh.ru')
 employer('Ренессанс Страхование','renins','ренессанс страховании','renins','renins.ru')
+employer('X5 Tech','x5tech','x5tech','икс5 тех','х5 тех','х5 tech','x5 тех')
+employer('t2','t2','т2','tele2','теле2','t2.ru')
+employer('ПСБ','psb','промсвязьбанк','промсвязьбанке','банк псб','псб банк','psbank','psb bank')
+employer('Ростелеком','rt','ростелекоме','ростелекома','rostelecom','rt.ru')
+employer('СОГАЗ','sogaz','согазе','согаза','sogaz')
+employer('СберЗдоровье','sber','сбер здоровье','сберздоровья','sberhealth','sber health')
+employer('ВБ Банк','wb',...bankNames('вб','wb'),'wb bank','wildberries bank')
+employer('Mercuryo','mercuryo','mercuryo.io')
+employer('Purrweb','purrweb','purrweb.com')
+employer('Selectel','selectel','селектел','селектеле','selectel.ru')
+employer('Timeweb Cloud','timewebcloud','timeweb.cloud','таймвеб клауд')
+employer('МТС Web Services','mws','mws','мтс веб сервисы','mts web services','mws.ru')
+employer('Ucell','ucell','ucell.uz')
+employer('aaa.design','aaadesign','aaa design')
+employer('Webest','webest','webest.ru')
+employer('YCLIENTS','yclients','yclients.com','айклиентс')
+employer('Keys.so','keysso','keys so')
+employer('KVADRA','kvadra','kvadra.tech')
+employer('Краснодаргоргаз','krasgorgaz','краснодаргоргазе')
 
 // Several unrelated businesses have these names. Use a neutral monogram
 // without turning them into a keyword for inferring employment.
@@ -192,6 +211,23 @@ const marks = new Map(
     kontur: ['#fff',''],
     setka: ['#1b1b1e',''],
     renins: ['#542489',''],
+    x5tech: ['#161616',''],
+    t2: ['#fff',''],
+    psb: ['#fff',''],
+    rt: ['#fff',''],
+    sogaz: ['#fff',''],
+    mercuryo: ['#fff',''],
+    purrweb: ['#6236ff',''],
+    selectel: ['#eb4247',''],
+    timewebcloud: ['#454cee',''],
+    mws: ['#ff0032',''],
+    ucell: ['#662d91',''],
+    aaadesign: ['#191919',''],
+    webest: ['#202128',''],
+    yclients: ['#ffcb00',''],
+    keysso: ['#204a7f',''],
+    kvadra: ['#202124',''],
+    krasgorgaz: ['#1564ae',''],
     aide: ['#435787', ''],
     lbgroup: ['#614795', ''],
   }),

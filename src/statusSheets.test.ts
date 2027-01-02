@@ -53,6 +53,29 @@ describe('status contact sheets',()=>{
 })
 
 describe('saved labels and visual evidence',()=>{
+  it('only adds allowlisted topics for sparse evidence and keeps private text out of requests',()=>{
+    const now=new Date(Date.now()-86400000).toISOString()
+    const sample=card('1',{name:'Иван @not_a_source',bio:'',channelState:'available',
+      channelPosts:[{text:'про нейросети и метрики @author',date:now},
+        {text:'Маркетинг',date:now,forwarded:true},
+        {text:'Финтех',date:'2001-01-01'}]})
+    expect(makeBatch([sample]).people).toEqual([])
+    const input=makeBatch([{...sample,extendedEvidence:true}],true)
+    expect(input.people[0].fragments).toEqual([{id:1,source:'hint',text:'Темы: аналитика, искусственный интеллект'}])
+    expect(input.roles).toEqual([])
+    expect(input.companies).toEqual([])
+    expect(makeBatch([{...sample,extendedEvidence:true,channelState:'unknown'}]).people).toEqual([])
+    expect(makeBatch([{...sample,extendedEvidence:true,channelState:'none'}]).people).toEqual([])
+    expect(makeBatch([{...sample,extendedEvidence:true,channelPosts:[],bio:'https://example.test/analytics @figma'}]).people).toEqual([])
+  })
+  it('keeps domain-shaped brands as references to catalog entries only',()=>{
+    const sample=card('1',{extendedEvidence:true,statusFinding:{v:1,doc:'1',title:'Team',company:'Cloud.ru',basis:'both'}})
+    const batch=makeBatch([sample],true)
+    expect(batch.companies).toEqual(['Cloud.ru'])
+    expect(batch.people[0].fragments).toEqual([{id:1,source:'hint',text:'Cloud.ru'}])
+    expect(makeBatch([{...sample,statusFinding:{...sample.statusFinding!,company:'unlisted.example'}}]).people).toEqual([])
+    expect(analyzeContact(sample)).toMatchObject({confidence:'medium',company:'',suggestion:'Cloud.ru'})
+  })
   it('distinguishes known organizations from consumer products and design tools',()=>{
     const row=card('1')
     const hint=(company:string)=>companyBadge(analyzeContact({...row,statusFinding:{
@@ -61,6 +84,15 @@ describe('saved labels and visual evidence',()=>{
     expect(hint('Райффайзен Банк')).toBe('Райффайзенбанк')
     expect(hint('Gazprombank')).toBe('Газпромбанк')
     expect(hint('МегаФон')).toBe('МегаФон')
+    expect(hint('MWS')).toBe('МТС Web Services')
+    expect(hint('Т2')).toBe('t2')
+    expect(hint('X5 Tech')).toBe('X5 Tech')
+    expect(hint('Промсвязьбанк')).toBe('ПСБ')
+    expect(hint('Сбер Здоровье')).toBe('СберЗдоровье')
+    expect(hint('ВБ Банк')).toBe('ВБ Банк')
+    expect(hint('Timeweb Cloud')).toBe('Timeweb Cloud')
+    expect(hint('RT')).toBe('')
+    expect(hint('Т2 безлимит')).toBe('')
     for (const brand of ['Coca-Cola','Telegram','YouTube','Figma','Сетка'])expect(hint(brand)).toBeFalsy()
   })
   const base=card('111',{name:'Тест Т-Банк Продуктовый middle',telegramContact:true,source:'Telegram Web'})

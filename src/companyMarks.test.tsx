@@ -11,6 +11,8 @@ describe('offline vector logos',()=>{
       'Kokoc Group','LB Group','Aide','Brand Analytics','Sputnik8','Wildberries','JAMI LUP','Tabby',
       'Cloud.ru','Газпромбанк','Beeline','МегаФон','Т-Ж','Золотая Корона','Битрикс24','Ipoteka Bank',
       'Дзен','Золотое Яблоко','Дом.РФ','Ситилинк','Контур','Сетка','Ренессанс Страхование',
+      'X5 Tech','Tele2','ПСБ','Ростелеком','СОГАЗ','СберЗдоровье','ВБ Банк','Mercuryo','Purrweb',
+      'Selectel','Timeweb Cloud','MWS','Ucell','aaa.design','Webest','YCLIENTS','Keys.so','KVADRA','Краснодаргоргаз',
       'Navio','HeadHunter','Авито','VK','Хабр','Amazon','Blue Ant','Магнит','Microsoft']) {
       const header=renderToStaticMarkup(<CompanyLogo company={name}/>)
       const chip=renderToStaticMarkup(<CompanyLogo company={canonicalCompany(name)} decorative/>)

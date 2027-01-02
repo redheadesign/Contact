@@ -156,7 +156,7 @@ type Props = {
 }
 
 export function ProgressCard({ summary, progress, running, pause, problem, children }: Props) {
-  const { run, counts } = summary
+  const { run, counts, statusOnly } = summary
   const queue = codexProgress(run)
   const live = progress?.runId === run.id && running ? progress : undefined
   const active = queue.pending > 0 && running
@@ -164,11 +164,12 @@ export function ProgressCard({ summary, progress, running, pause, problem, child
   const state = problem ? 'error' : paused ? 'paused' : active ? 'active' : 'complete'
   const batch = live?.batch ?? queue.next
   const answered = counts.codex - counts.reused
-  const noInput = run.cloud && !queue.total && !counts.reused && !run.stopped
+  const noInput = run.cloud && !queue.total && !counts.reused && !run.stopped && !statusOnly
   const title = problem ? 'Разбор прерван' : paused ? 'На паузе' :
     active ? live?.retry && live.phase === 'waiting' ? 'Повторяем запрос в Codex' :
       phaseLabels[live?.phase ?? 'preparing'] :
     run.stopped ? 'Разбор остановлен' :
+    statusOnly ? 'Ответы по профилям' :
     queue.total ? 'Ответы Codex получены' :
     counts.reused ? 'Использованы сохранённые ответы' :
     noInput ? 'Нет данных для Codex' : 'Локальный разбор завершён'
@@ -200,7 +201,9 @@ export function ProgressCard({ summary, progress, running, pause, problem, child
       </div>
     </> : run.cloud || counts.codex ? <>
       <div className="run-result"><strong>{number(counts.codex)}</strong> из {number(run.items.length)}</div>
-      {!!counts.reused && <div className="run-caption">
+      {statusOnly > 0 ? <div className="run-caption">
+        <span>Проверен только значок</span><span>{number(statusOnly)}</span>
+      </div> : !!counts.reused && <div className="run-caption">
         <span>Новых ответов {number(answered)}</span>
         <span>Из кэша {number(counts.reused)}</span>
       </div>}
