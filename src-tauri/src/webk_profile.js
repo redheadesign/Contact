@@ -10,10 +10,12 @@ function webkStatusBrand(pixels) {
     const x = i % 64, y = Math.floor(i / 64)
     left = Math.min(left,x); top = Math.min(top,y)
     right = Math.max(right,x); bottom = Math.max(bottom,y)
-    mask[i] = Math.min(r,g,b) > 194 ? 1 : Math.max(r,g,b) < 80 ? 2 :
-      r > 165 && g > 137 && Math.min(r,g)-b > 70 ? 3 :
-      r > 160 && r - Math.max(g,b) > 84 ? 4 :
-      g > 112 && g-r > 60 && g-b > 25 ? 5 : 6
+    // At 16–24 px WebP blends white strokes with the background. Allow
+    // the blend while still requiring every foreground and gap in the mark.
+    mask[i] = Math.min(r,g,b) > 127 && Math.max(r,g,b) > 172 ? 1 : Math.max(r,g,b) < 119 ? 2 :
+      r > 126 && g > 94 && Math.min(r,g)-b > 45 ? 3 :
+      r > 152 && r - Math.max(g,b) > 70 ? 4 :
+      g > 100 && g-r > 51 && g-b > 14 ? 5 : 6
   }
   const w = right-left+1, h = bottom-top+1
   if (w < 16 || h < 16) return null

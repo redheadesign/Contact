@@ -29,7 +29,12 @@ pub(super) struct Recovery {
 
 impl Recovery {
     fn reserve(&mut self, run: &str, status: &str, attempt: u8, hidden: bool) -> Option<Duration> {
-        if !hidden || !matches!(status, "moved" | "offline") || attempt >= 2 {
+        let limit = match status {
+            "moved" | "offline" => 2,
+            "timeout" => 1,
+            _ => 0,
+        };
+        if !hidden || attempt >= limit {
             return None;
         }
         if run != self.run {
@@ -639,10 +644,50 @@ pub(super) fn read(
                 poll.clone()
             };
             first = false;
-            let page: Profile = evaluate(&window, code, &mut budget).inspect_err(|_| {
-                #[cfg(contact_debug)]
-                crate::timings::sample(crate::timings::Stage::PageFailure, lane as u64);
-            })?;
+            let reply: Result<Profile, _> = super::evaluate_page(&window, code, &mut budget, true)
+                .inspect_err(|_| {
+                    #[cfg(contact_debug)]
+                    crate::timings::sample(crate::timings::Stage::PageFailure, lane as u64);
+                });
+            let retry_reason = match &reply {
+                Ok(page) if matches!(page.status.as_str(), "moved" | "offline") => {
+                    page.status.as_str()
+                }
+                Err(super::PageError::Timeout) => "timeout",
+                _ => "",
+            };
+            if !multiple && !retry_reason.is_empty() {
+                let hidden = matches!(window.is_visible(), Ok(false));
+                let mut access = state.0.lock().map_err(|_| RETRY)?;
+                access.readers.check(lane, key)?;
+                if let Some(wait) =
+                    access
+                        .readers
+                        .recovery
+                        .reserve(run_id, retry_reason, recoveries, hidden)
+                {
+                    // Loop through the usual pace/session/route checks; the
+                    // UI can revoke this key during every slice of the wait.
+                    #[cfg(contact_debug)]
+                    {
+                        use crate::timings::{sample, Stage};
+                        sample(
+                            match retry_reason {
+                                "moved" => Stage::RetryMoved,
+                                "timeout" => Stage::RetryPageTimeout,
+                                _ => Stage::RetryOffline,
+                            },
+                            wait.as_millis() as u64,
+                        );
+                        measurements.0 = crate::timings::WebReport::default();
+                    }
+                    recoveries += 1;
+                    first = true;
+                    start = Instant::now() + wait;
+                    continue;
+                }
+            }
+            let page = reply.map_err(|reason| reason.message(true))?;
             #[cfg(contact_debug)]
             let page = {
                 measurements.1 += 1;
@@ -666,37 +711,6 @@ pub(super) fn read(
                 first = true;
                 start = Instant::now();
                 continue;
-            }
-            if matches!(page.status.as_str(), "moved" | "offline") && !multiple {
-                let hidden = matches!(window.is_visible(), Ok(false));
-                let mut access = state.0.lock().map_err(|_| RETRY)?;
-                access.readers.check(lane, key)?;
-                if let Some(wait) =
-                    access
-                        .readers
-                        .recovery
-                        .reserve(run_id, &page.status, recoveries, hidden)
-                {
-                    // Loop through the usual pace/session/route checks; the
-                    // UI can revoke this key during every slice of the wait.
-                    #[cfg(contact_debug)]
-                    {
-                        use crate::timings::{sample, Stage};
-                        sample(
-                            if page.status == "moved" {
-                                Stage::RetryMoved
-                            } else {
-                                Stage::RetryOffline
-                            },
-                            wait.as_millis() as u64,
-                        );
-                        measurements.0 = crate::timings::WebReport::default();
-                    }
-                    recoveries += 1;
-                    first = true;
-                    start = Instant::now() + wait;
-                    continue;
-                }
             }
             if page.status != "waiting" {
                 #[cfg(contact_debug)]
@@ -766,6 +780,12 @@ mod tests {
         ] {
             assert_eq!(budget.reserve("a", reason, 0, true), None);
         }
+        assert_eq!(budget.reserve("time", "timeout", 0, false), None);
+        assert_eq!(
+            budget.reserve("time", "timeout", 0, true),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(budget.reserve("time", "timeout", 1, true), None);
         assert_eq!(budget.reserve("a", "moved", 0, false), None);
         assert_eq!(budget.reserve("a", "offline", 0, false), None);
         for _ in 0..3 {

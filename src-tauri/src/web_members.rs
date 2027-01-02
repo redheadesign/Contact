@@ -337,20 +337,91 @@ fn evaluate<T: serde::de::DeserializeOwned>(
     script: String,
     budget: &mut usize,
 ) -> Reply<T> {
+    evaluate_page(window, script, budget, false).map_err(|failure| failure.message(false))
+}
+
+#[derive(Debug, PartialEq)]
+enum PageError {
+    Dispatch,
+    Timeout,
+    Closed,
+    Size,
+    Decode,
+}
+
+impl PageError {
+    fn message(self, profile: bool) -> String {
+        if profile {
+            #[cfg(contact_debug)]
+            {
+                use crate::timings::{sample, Stage};
+                sample(
+                    match self {
+                        Self::Dispatch => Stage::PageDispatch,
+                        Self::Timeout => Stage::PageTimeout,
+                        Self::Closed => Stage::PageClosed,
+                        Self::Size => Stage::PageSize,
+                        Self::Decode => Stage::PageDecode,
+                    },
+                    1,
+                );
+            }
+            return match self {
+                Self::Timeout => "Окно Telegram не ответило. Продолжите с сохранённого места.",
+                Self::Dispatch | Self::Closed => {
+                    "Окно Telegram закрылось. Продолжите с сохранённого места."
+                }
+                Self::Size | Self::Decode => "Не удалось прочитать данные профиля Telegram.",
+            }
+            .into();
+        }
+        match self {
+            Self::Size | Self::Decode => RETRY,
+            _ => REOPEN,
+        }
+        .into()
+    }
+}
+
+// A busy hidden WebView can deliver the callback late. Wait on the same
+// receiver once more, without evaluating the script or opening a peer twice.
+fn await_page<T>(
+    profile: bool,
+    mut receive: impl FnMut(Duration) -> Result<T, mpsc::RecvTimeoutError>,
+) -> Result<T, PageError> {
+    use mpsc::RecvTimeoutError::{Disconnected, Timeout};
+    let result = match receive(Duration::from_secs(6)) {
+        Err(Timeout) if profile => {
+            #[cfg(contact_debug)]
+            crate::timings::sample(crate::timings::Stage::PageLate, 1);
+            receive(Duration::from_secs(6))
+        }
+        result => result,
+    };
+    result.map_err(|e| match e {
+        Disconnected => PageError::Closed,
+        Timeout => PageError::Timeout,
+    })
+}
+
+fn evaluate_page<T: serde::de::DeserializeOwned>(
+    window: &WebviewWindow,
+    script: String,
+    budget: &mut usize,
+    profile: bool,
+) -> Result<T, PageError> {
     let (tx, rx) = mpsc::sync_channel(1);
     window
         .eval_with_callback(script, move |result| {
             let _ = tx.try_send(result);
         })
-        .map_err(|_| REOPEN)?;
-    let raw = rx
-        .recv_timeout(Duration::from_secs(6))
-        .map_err(|_| REOPEN)?;
+        .map_err(|_| PageError::Dispatch)?;
+    let raw = await_page(profile, |timeout| rx.recv_timeout(timeout))?;
     if raw.len() > 2 * 1024 * 1024 {
-        return Err(RETRY.into());
+        return Err(PageError::Size);
     }
-    *budget = budget.checked_sub(raw.len()).ok_or(RETRY)?;
-    serde_json::from_str(&raw).map_err(|_| RETRY.into())
+    *budget = budget.checked_sub(raw.len()).ok_or(PageError::Size)?;
+    serde_json::from_str(&raw).map_err(|_| PageError::Decode)
 }
 
 // A batch is an intermediate callback, not a result. Discard its photos if
@@ -627,6 +698,33 @@ pub(super) const SAMPLE_JPEG: &str = "/9j/2wBDAAgGBgcGBQgHBwcJCQgKDBUODAsLDBkSEw
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_late_profile_may_finish_once_but_other_windows_never_retry() {
+        use mpsc::RecvTimeoutError::{Disconnected, Timeout};
+        let mut late = [Err(Timeout), Ok(42)].into_iter();
+        assert_eq!(
+            await_page(true, |wait| {
+                assert_eq!(wait, Duration::from_secs(6));
+                late.next().unwrap()
+            }),
+            Ok(42)
+        );
+        for (profile, failure, expected, limit) in [
+            (true, Timeout, PageError::Timeout, 2),
+            (false, Timeout, PageError::Timeout, 1),
+            (true, Disconnected, PageError::Closed, 1),
+        ] {
+            let mut attempts = 0;
+            assert_eq!(
+                await_page(profile, |_| {
+                    attempts += 1;
+                    Err::<(), _>(failure)
+                }),
+                Err(expected)
+            );
+            assert_eq!(attempts, limit);
+        }
+    }
     #[test]
     fn cancel_invalidates_tasks_waiting_for_a_blocking_thread() {
         let mut a = Access::default();

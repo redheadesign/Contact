@@ -62,7 +62,9 @@ export async function* readQueue({runId,pending,resize,capacity,stats,live,now,b
   // The machine may be busy only during the initial group scan. Never
   // strand a long queue on one reader because of that single observation.
   const managed=!!resize && !!capacity && pending.length>=parallelThreshold
-  const withChannels=pending.some(item=>item.channel==='linked')
+  // Preview refreshes carry a numeric channel peer. They open the same
+  // broadcast view as a full profile read and need the same Windows limit.
+  const withChannels=pending.some(item=>!!item.channel)
   let ceiling=16, grow=true, checkAt=0, retryAt=Infinity, failures=0
   const recheckLater=()=>{
     retryAt=now()+Math.min(240000,30000*2**Math.min(3,failures++))

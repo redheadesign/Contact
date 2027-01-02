@@ -131,6 +131,35 @@ try {
     return results
   },shapes)
   assert.deepEqual(brands,[null,'','Альфа-Банк','','Т-Банк','','Сбер'])
+  const tiny = await page.evaluate(async paths => {
+    const tile = document.createElement('canvas')
+    tile.width=tile.height=24
+    const ctx = tile.getContext('2d')
+    const read = async () => {
+      const img = new Image()
+      img.src = tile.toDataURL('image/webp',0.8)
+      await img.decode()
+      let label
+      webkPreview(img, frame=>{label=webkStatusBrand(frame);return true})
+      return label
+    }
+    ctx.fillStyle='#079c56'
+    ctx.beginPath()
+    ctx.arc(12,12,12,0,Math.PI*2)
+    ctx.fill()
+    ctx.fillStyle = ctx.strokeStyle = '#fff'
+    ctx.lineWidth=2
+    ctx.stroke(new Path2D(paths[3]))
+    const ringOnly=await read()
+    ctx.fill(new Path2D(paths[4]))
+    const logo=await read()
+    ctx.fillStyle='#079c56'
+    ctx.fillRect(0,0,24,24)
+    ctx.fillStyle='#fff'
+    ctx.fill(new Path2D('M5 11l2-2 4 4 6-7 2 2-8 9z'))
+    return [ringOnly, logo, await read()]
+  },shapes)
+  assert.deepEqual(tiny,['','Сбер',''])
   await setup({status,user:withAvatar,messages:mediaPost(2,'Text')+mediaPost(3,'')+
     mediaPost(4,'Forwarded','forwarded')+mediaPost(5,'Hidden','no-forwards')})
   const previews = await read()

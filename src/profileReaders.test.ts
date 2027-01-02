@@ -125,9 +125,10 @@ describe('bounded parallel Web K reads',()=>{
     expect(new Set(seen).size).toBe(450)
     expect(options.read().profileRun?.throughput?.workers).toBe(4)
   })
-  it('keeps linked profiles on one WebView2 reader during a long run',async()=>{
+  it.each(['linked','-1234567','@sample'])('keeps %s channel reads on one Windows reader during a long run',async channel=>{
     vi.useFakeTimers()
     const {options,seen,peak,sizes}=rig(240,4)
+    for (const item of options.read().profileRun!.items) item.channel=channel
     const work=collectProfiles({...options,capacity:async()=>({
       ceiling:0,grow:true,pressure:false,singleForChannels:true,
     })})
