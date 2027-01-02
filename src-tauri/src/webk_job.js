@@ -103,7 +103,7 @@ function webkJob(action, key, page, id, profile, idsOnly = false) {
   }
   if (profile) {
     const metrics = profile.measure ? { depth } : undefined
-    const steps = webkProfileSteps(profile.id, profile.channel, stop, profile.retry, metrics)
+    const steps = webkProfileSteps(profile.id, profile.channel, stop, profile.retry, metrics, profile.packs === true)
     // WebView2 can suspend JS timers in a hidden window. A native poll and
     // the fallback timer share one synchronous step and one completion.
     const advance = () => {

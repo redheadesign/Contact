@@ -599,7 +599,9 @@ export function ProfilePane({
             </Button>
           ) : <CompanyLogo company={company} demo={demo} />}
         </div>
-        <h2>{c.name}{isPhoto(c.statusIcon) && <img className="premium-icon" src={c.statusIcon} alt="Статус Premium" />}</h2>
+        <h2>{c.name}{isPhoto(c.statusIcon) && <img className="premium-icon" src={c.statusIcon}
+          alt={c.statusPackTitle ? 'Набор эмодзи «' + c.statusPackTitle + '»' : 'Статус Premium'}
+          title={c.statusPackTitle}/>}</h2>
         {(showRole || company) && (
           <p>
             {showRole && (canDecide ? (
@@ -787,6 +789,7 @@ export function ProfilePane({
               <p>{missing.length ? 'Не заполнены поля — ' + missing.join(', ') : 'Все пять полей заполнены.'}</p>
               {profileMissing(c) && <p>Профиль загружен частично. Личный канал не проверен.</p>}
               {insight && !evidence && <p>{insight.reason}</p>}
+              {c.statusPackTitle && <p>Набор эмодзи «{c.statusPackTitle}»</p>}
               {c.channel && c.channelSource && <p>Источник канала — {c.channelSource.toLowerCase()}</p>}
               {saved && (
                 <div>

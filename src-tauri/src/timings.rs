@@ -114,11 +114,39 @@ pub enum Stage {
     HasUsername,
     UsernameRoute,
     NoUsername,
+    PackRead,
+    PackFound,
+    PackGift,
+    PackUnlinked,
+    PackNoDialog,
+    PackNoImage,
+    PackNoOwner,
+    PackMismatch,
+    PackBlocked,
+    PackSkipped,
+}
+
+// Only a closed set of progress codes crosses the diagnostics boundary.
+// The status image, sticker ID, set title and peer never enter timings.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PackStep {
+    Skipped,
+    NoDialog,
+    NoImage,
+    NoOwner,
+    Mismatch,
+    Blocked,
+    Gift,
+    Unlinked,
+    Found,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct WebReport {
+    pub pack_ms: Option<u32>,
+    pub pack_step: Option<PackStep>,
     pub depth: Option<u32>,
     pub complete: bool,
     pub header: Option<u32>,
@@ -290,6 +318,7 @@ pub fn profile(
         (Header, trace.header),
         (Panel, trace.panel),
         (Settle, trace.settle),
+        (PackRead, trace.pack_ms),
         (Channel, trace.channel),
         (FeedHeader, trace.feed_header),
         (FeedPanel, trace.feed_panel),
@@ -298,6 +327,22 @@ pub fn profile(
         if let Some(v) = value.filter(|v| *v <= 90000) {
             record(stage, v.into())
         }
+    }
+    if let Some(step) = &trace.pack_step {
+        record(
+            match step {
+                PackStep::Skipped => PackSkipped,
+                PackStep::NoDialog => PackNoDialog,
+                PackStep::NoImage => PackNoImage,
+                PackStep::NoOwner => PackNoOwner,
+                PackStep::Mismatch => PackMismatch,
+                PackStep::Blocked => PackBlocked,
+                PackStep::Gift => PackGift,
+                PackStep::Unlinked => PackUnlinked,
+                PackStep::Found => PackFound,
+            },
+            wall,
+        );
     }
     if trace.depth.is_none() && trace.header.is_none() {
         record(NoProfileTrace, wall)

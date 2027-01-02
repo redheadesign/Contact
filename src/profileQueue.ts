@@ -21,6 +21,7 @@ export type ProfileItem = {
 export type ProfileRun = {
   id: string
   previewOf?: string
+  packsOnly?: true
   items: ProfileItem[]
   model?: string
   instruction: string
@@ -38,6 +39,8 @@ type Result = {
   username?: string
   statusIcon?: string
   statusLabel?: string
+  statusDocId?: string
+  statusPackTitle?: string
   channel?: string
   channelId?: string
   linked?: boolean
@@ -131,19 +134,20 @@ type Post = NonNullable<Contact['channelPosts']>[number]
 // A re-render can briefly return zero posts or only one post of a trio.
 // A local media refresh is tied to a finished collection. No new import,
 // unknown channel, changed profile or archived card may join it.
-export function startPreviews(data:Data):Data {
+export function startPreviews(data:Data, packsOnly=false):Data {
   const analysis = data.analysis
-  if (!analysis?.profiles || data.profileRun || remaining(analysis))
+  if (!analysis?.profiles || data.profileRun || analysis.stopped || remaining(analysis))
     throw new Error('Сначала завершите разбор профилей.')
   const ids = new Set(analysis.items.filter(i=>i.state !== 'changed').map(i=>i.id))
   const items = data.contacts.filter(c => ids.has(c.id) && active(data,c) && hasPeer(c) && c.profileState === 'checked')
+    .filter(c => !packsOnly || (!c.statusPackTitle && (isPhoto(c.statusIcon) || !!c.statusDocId)))
     .map((c):ProfileItem => {
-      const channel = !c.manual.includes('channel') && c.channelSource.startsWith('Профиль') &&
+      const channel = !packsOnly && !c.manual.includes('channel') && c.channelSource.startsWith('Профиль') &&
         c.channelState==='available' && /^-[1-9]\d{0,15}$/.test(c.channelPeerId ?? '') ? c.channelPeerId : undefined
       return {id:c.id,tgId:c.tgId,updatedAt:c.updatedAt,state:'queued',channel}
     })
-  if (!items.length) throw new Error('Нет проверенных профилей Telegram.')
-  return {...data,profileRun:{id:crypto.randomUUID(),previewOf:analysis.id,items,prepared:0,
+  if (!items.length) throw new Error(packsOnly ? 'Нет новых наборов для проверки.' : 'Нет проверенных профилей Telegram.')
+  return {...data,profileRun:{id:crypto.randomUUID(),previewOf:analysis.id,packsOnly:packsOnly || undefined,items,prepared:0,
     effort:analysis.effort,model:analysis.model,instruction:analysis.instruction ?? ''}}
 }
 
@@ -177,15 +181,25 @@ function latestPosts(fresh: Post[] | undefined, previous: Post[] | undefined, pe
     (Number(b.target?.split(':')[2])||0) - (Number(a.target?.split(':')[2])||0)).slice(0,3)
 }
 
-function statusFields(result:Result) {
-  return {statusIcon:isPhoto(result.statusIcon) ? result.statusIcon : undefined,
-    statusBrand:result.statusLabel ? knownCompanies.get(companyKey(result.statusLabel)) : undefined}
+function statusFields(card:Contact, result:Result) {
+  const same = !!result.statusDocId && result.statusDocId === card.statusDocId
+  return {
+    statusIcon:isPhoto(result.statusIcon) ? result.statusIcon : same ? card.statusIcon : undefined,
+    statusBrand:(result.statusLabel && knownCompanies.get(companyKey(result.statusLabel))) ||
+      (same ? card.statusBrand : undefined),
+    statusDocId:result.statusDocId,
+    statusPackTitle:result.statusDocId && (result.statusPackTitle || (same ? card.statusPackTitle : undefined)),
+  }
 }
 
 // Display-only content must not change a previous analysis, its cited posts,
 // or the revision used to resume a batch. A newer preview is held separately.
-export function refreshPreviews(card:Contact, result:Result):Contact {
-  const next = {...card,...statusFields(result)}
+export function refreshPreviews(card:Contact, result:Result, packsOnly=false):Contact {
+  // A metadata-only retry must not remove a cached icon on a partial read
+  // or touch posts, channel details, model inputs and manual edits.
+  if (packsOnly && !result.statusDocId) return card
+  const next = {...card,...statusFields(card,result)}
+  if (packsOnly) return next
   const peer = card.channelPeerId
   if (!peer || result.channelId !== peer || !result.linked || result.channelState !== 'available' ||
       card.channelState !== 'available' || !card.channelSource.startsWith('Профиль') || card.manual.includes('channel')) return next
@@ -201,7 +215,7 @@ export function refreshPreviews(card:Contact, result:Result):Contact {
 // A collapsed panel or a temporarily missing field is not a request to
 // erase local notes. Never transfer an old preview to a different channel.
 export function enrich(card: Contact, result: Result): Contact {
-  const next = {...card, ...statusFields(result), profileState:'checked' as const, updatedAt:clock()}
+  const next = {...card, ...statusFields(card,result), profileState:'checked' as const, updatedAt:clock()}
   const username=handle(result.username)
   if (username && !card.manual.includes('telegram')) next.telegram=username
   if (!card.manual.includes('bio') && result.bio.trim()) next.bio = result.bio.trim()
@@ -355,7 +369,8 @@ export async function collectProfiles({read,commit,connect,prepare,request,progr
       report('reading')
       savedAt=now()
     }
-    const results=readQueue({runId,pending,resize,capacity,stats,live,now,
+    const results=readQueue({runId,pending,resize,stats,live,now,
+      capacity:run.packsOnly ? async()=>({ceiling:1,grow:false,pressure:false}) : capacity,
       before:async item=>{
         if (item.retry && buffer.has(item.id)) await flush()
         if (item.retry && newlyDeferred>=10) await repair('retries')
@@ -415,7 +430,7 @@ export async function collectProfiles({read,commit,connect,prepare,request,progr
         } else if (reply.status === 'ok') {
           if (reply.id !== c.tgId) throw new Error('Telegram открыл другой профиль. Данные не сохранены.')
           misses = 0
-          const card = previews ? refreshPreviews(c,reply) : enrich(c,reply)
+          const card = previews ? refreshPreviews(c,reply,run.packsOnly) : enrich(c,reply)
           buffer.set(item.id,{card,item:{...item,
             state: card.bio || card.channel ? 'ready' : 'empty',
             linked:reply.channelState === 'available',

@@ -73,7 +73,8 @@ export function matchesIndexed(c: Contact, f: Filters, insight: Insight) {
 
 function indexedText(c: Contact, insight: Insight) {
   const company = companyBadge(insight)
-  return searchText(c, insight.role, company + ' ' + (company && companySearchTerms(company)))
+  const text = searchText(c, insight.role, company + ' ' + (company && companySearchTerms(company)))
+  return c.statusPackTitle ? text + ' ' + normalize(c.statusPackTitle) : text
 }
 
 // Scope the cache to an immutable index. Editing a contact, switching vaults

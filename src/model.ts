@@ -6,6 +6,8 @@ type Metadata = {
   // Local Telegram previews. Never included in the portable or provider schema.
   statusIcon?: string
   statusBrand?: string
+  statusDocId?: string
+  statusPackTitle?: string
   channelAvatar?: string
   channelPreview?: NonNullable<Metadata['channelPosts']>[number]
   channelPeerId?: string
@@ -194,6 +196,8 @@ export function fromProfile(p: Profile, conference: string, existing?: Contact):
     channelPreview: keepChannel ? c.channelPreview : p.channelPreview,
     statusIcon: checked ? p.statusIcon : c.statusIcon,
     statusBrand: checked ? p.statusBrand : c.statusBrand,
+    statusDocId: checked ? p.statusDocId : c.statusDocId,
+    statusPackTitle: checked ? p.statusPackTitle : c.statusPackTitle,
     channelPeerId: keepChannel ? c.channelPeerId : p.channelPeerId,
     channelBio: keepChannel ? c.channelBio : p.channelBio ?? (same ? c.channelBio : undefined),
     channelPosts: keepChannel ? c.channelPosts : p.channelPosts ?? (same ? c.channelPosts : undefined),

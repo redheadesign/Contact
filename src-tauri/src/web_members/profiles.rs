@@ -134,6 +134,7 @@ impl Scope {
             }
             let channel = match &item["channel"] {
                 Value::Null => None,
+                _ if run["packsOnly"] == true => continue,
                 Value::String(s) if s == "linked" || handle(s) || channel_id(s) => Some(s.clone()),
                 _ => continue,
             };
@@ -174,6 +175,8 @@ struct Profile {
     username: Option<String>,
     status_icon: Option<String>,
     status_label: Option<String>,
+    status_doc_id: Option<String>,
+    status_pack_title: Option<String>,
     channel: Option<String>,
     channel_id: Option<String>,
     channel_avatar: Option<String>,
@@ -244,6 +247,19 @@ fn checked(page: Profile, id: &str, channel: Option<&str>) -> Reply<Value> {
     }
     if let Some(label) = page.status_label {
         result["statusLabel"] = json!(text(&label, 48));
+    }
+    // Telegram document IDs are 64-bit. Never round them through JS numbers.
+    if let Some(doc) = page.status_doc_id.filter(|s| {
+        s.parse::<u64>()
+            .is_ok_and(|n| n != 0 && n.to_string() == *s)
+    }) {
+        result["statusDocId"] = json!(doc);
+        if let Some(name) = page
+            .status_pack_title
+            .filter(|s| !s.is_empty() && !s.contains(['\n', '\r']) && text(s, 96) == *s)
+        {
+            result["statusPackTitle"] = json!(name);
+        }
     }
     if state == "none" {
         return Ok(result);
@@ -356,18 +372,18 @@ fn begin(
     Ok((key, start, retry, access.readers.multiple()))
 }
 
-fn script(
-    action: &str,
+fn start_script(
     key: u128,
     id: &str,
     channel: Option<&str>,
     retry: bool,
     recycle: bool,
+    hidden: bool,
 ) -> String {
-    if action != "start" {
-        return super::script(action, key, 0, None);
-    }
-    let params = json!([action, key.to_string(), null, null, {"id":id,"channel":channel,"retry":retry,"measure":cfg!(contact_debug),"recycle":recycle}]);
+    let params = json!(["start", key.to_string(), null, null, {
+        "id":id, "channel":channel, "retry":retry, "measure":cfg!(contact_debug),
+        "recycle":recycle && hidden, "packs":hidden
+    }]);
     format!("(()=>{{\n{GROUPS}\n{PROFILE}\n{JOB}\nreturn webkJob(...{params});\n}})()")
 }
 
@@ -592,7 +608,7 @@ pub(super) fn read(
     let (key, mut start, retry, multiple) =
         begin(app, run_id, id, channel, lane, generation).inspect_err(start_failed)?;
     let result = (|| {
-        let poll = script("poll", key, id, channel, retry, false);
+        let poll = super::script("poll", key, 0, None);
         let mut first = true;
         let mut renewed = false;
         let mut recoveries = 0;
@@ -632,13 +648,13 @@ pub(super) fn read(
                 return Ok(json!({"status":"cancelled"}));
             }
             let code = if first {
-                script(
-                    "start",
+                start_script(
                     key,
                     id,
                     channel,
                     retry,
-                    cfg!(windows) && !renewed && matches!(window.is_visible(), Ok(false)),
+                    cfg!(windows) && !renewed,
+                    matches!(window.is_visible(), Ok(false)),
                 )
             } else {
                 poll.clone()
@@ -747,7 +763,7 @@ pub(super) fn read(
         start,
         measurements.1,
     );
-    let _ = window.eval(script("clear", key, id, channel, retry, false));
+    let _ = window.eval(super::script("clear", key, 0, None));
     let session = app.state::<Session>();
     let _guard = session.guard()?;
     let mut access = state.0.lock().map_err(|_| RETRY)?;
@@ -957,6 +973,30 @@ mod tests {
             assert_eq!(checked["statusLabel"], "Сбер");
             assert!(checked["channelPosts"][0].get("thumbnail").is_none());
             assert_eq!(checked["channelPosts"][0]["text"], "Local preview");
+        }
+    }
+
+    #[test]
+    fn status_titles_require_exact_document_ids_and_clean_single_line_text() {
+        let valid = "5926048179931251887";
+        for (doc, title, allowed) in [
+            (valid, "Т-Банк Design", true),
+            ("", "Team", false),
+            ("00042", "Team", false),
+            ("18446744073709551616", "Team", false),
+            (valid, "First\nSecond", false),
+            (valid, "Hidden\u{202e}text", false),
+            (valid, &"x".repeat(97), false),
+        ] {
+            let mut data = response();
+            data["statusDocId"] = json!(doc);
+            data["statusPackTitle"] = json!(title);
+            let card = checked(profile(data), "42", None).unwrap();
+            assert_eq!(card.get("statusPackTitle").is_some(), allowed);
+            if allowed {
+                assert_eq!(card["statusDocId"], valid);
+                assert_eq!(card["statusPackTitle"], title);
+            }
         }
     }
 

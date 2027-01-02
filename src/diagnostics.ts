@@ -45,6 +45,8 @@ export async function inspect(data: Data): Promise<Counts> {
     companyFilters: 0,
     probableBadges: 0,
     badgesWithStatus: 0,
+    badgesFromPack: 0,
+    statusPacks: 0,
     statusIcons: 0,
     channelAvatars: 0,
     postThumbnails: 0,
@@ -199,6 +201,8 @@ export async function inspect(data: Data): Promise<Counts> {
     m.companyBadges += count(badge)
     m.probableBadges += count(row.confidence === 'medium')
     m.badgesWithStatus += count(badge && badge === c.statusBrand)
+    m.badgesFromPack += count(row.badgeSource === 'pack')
+    m.statusPacks += count(c.statusPackTitle)
     m.statusIcons += count(c.statusIcon)
     m.channelAvatars += count(c.channelAvatar)
     m.postThumbnails += count((c.channelPreview ?? c.channelPosts?.[0])?.thumbnail)

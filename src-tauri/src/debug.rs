@@ -260,6 +260,8 @@ struct Counts {
     company_filters: u32,
     probable_badges: u32,
     badges_with_status: u32,
+    badges_from_pack: u32,
+    status_packs: u32,
     status_icons: u32,
     channel_avatars: u32,
     post_thumbnails: u32,
@@ -488,6 +490,9 @@ fn queue_counts(doc: &Value) -> Value {
         "outcome":"Ok", "version":env!("CARGO_PKG_VERSION"), "contacts":contacts.len(),
         "profileQueue":people.len(), "pending":count(people, "queued"),
         "previewsOnly":profiles["previewOf"].is_string(), "analysisSize":results.len(),
+        "packsOnly":profiles["packsOnly"]==true,
+        "statusDocs":contacts.iter().filter(|c|c["statusDocId"].is_string()).count(),
+        "statusPacks":contacts.iter().filter(|c|c["statusPackTitle"].is_string()).count(),
         "statusIcons":contacts.iter().filter(|c|c["statusIcon"].is_string()).count(),
         "statusBrands":contacts.iter().filter(|c|c["statusBrand"].is_string()).count(),
         "channelAvatars":contacts.iter().filter(|c|c["channelAvatar"].is_string()).count(),
@@ -516,7 +521,7 @@ fn queue_counts(doc: &Value) -> Value {
 pub fn run(mut context: tauri::Context<tauri::Wry>, dir: PathBuf, args: Vec<String>) {
     if args
         .first()
-        .is_some_and(|s| s == "resume" || s == "previews")
+        .is_some_and(|s| matches!(s.as_str(), "resume" | "previews" | "packs"))
     {
         resume::request(dir, &args);
         return;

@@ -48,6 +48,30 @@ describe('visible employer evidence', () => {
   it('does not promote a profession or brand in a nickname or a generic star', () => {
     expect(companyBadge(analyzeContact(card({name:'Дизайнер | Сбер',statusBrand:'⭐'})))).toBe('')
   })
+  it.each([['Т-Банк Design 2026','Т-Банк'],['Сбер • команда','Сбер'],['AlfaBank emoji','Альфа-Банк'],
+    ['SberTech Team','СберТех'],['Яндекс Маркет — эмодзи','Яндекс Маркет'],['Tinkoff', 'Т-Банк']])(
+    'uses the whole name in %s for discovery only',(statusPackTitle,company)=>{
+      const c=card({statusPackTitle})
+      const row=analyzeContact(c)
+      expect(row).toMatchObject({confidence:'medium',review:true,company:'',badgeSource:'pack'})
+      expect(companyBadge(row)).toBe(company)
+      expect(evidenceDetails(c).lines.some(l=>l.text.includes(statusPackTitle))).toBe(true)
+      expect(makeBatch([c])).toEqual(makeBatch([{...c,statusPackTitle:undefined}]))
+      expect(companyBadge(analyzeContact({...c,manual:['company']}))).toBe('')
+      expect(companyBadge(analyzeContact({...c,statusBrand:'Авито'}))).toBe('')
+      expect(companyBadge(analyzeContact({...c,bio:'Product designer at Avito'}))).toBe('Авито')
+    })
+  it.each(['Telegram','Сбер и Яндекс','Apple','Alfa','Sber Fans','Avito / Сбер','Вакансии Сбера',
+    'Т-Банк для клиентов','ex Sber','❌ Сбер','@Sber','NotSber','https://sber.ru','❤️'])(
+    'does not guess from %s',statusPackTitle=>{
+      expect(companyBadge(analyzeContact(card({statusPackTitle})))).toBe('')
+    })
+  it('respects contradictory text and past decisions even for a brand-specific set',()=>{
+    for (const bio of ['ex designer at Sber','Ищу дизайнера в Сбер','Не работаю в Сбере'])
+      expect(companyBadge(analyzeContact(card({bio,statusPackTitle:'Сбер'})))).toBe('')
+    for (const relation of [2,3,4,6])
+      expect(companyBadge(analyzeContact(saved({...stated,statusPackTitle:'Сбер'},relation)))).toBe('')
+  })
 })
 
 const post = (text: string, days = 1) => ({

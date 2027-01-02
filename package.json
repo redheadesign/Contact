@@ -1,6 +1,6 @@
 {
   "name": "contact-desktop",
-  "version": "0.17.0-debug.10",
+  "version": "0.17.0-debug.11",
   "private": true,
   "type": "module",
   "scripts": {

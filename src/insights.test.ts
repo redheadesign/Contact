@@ -7,6 +7,15 @@ const card = (values: Partial<Contact> = {}): Contact => ({
 })
 
 describe('directory search', () => {
+  it('finds an emoji set by its local title without counting generic sets as work',()=>{
+    const rows=[card({statusPackTitle:'Коты Дизайна'}),card({statusPackTitle:'Т-Банк Design'})]
+    const index=indexContacts(rows)
+    const search=directorySearch(index)
+    expect(index.companies).toEqual([{name:'Т-Банк',count:1}])
+    expect(search(rows,{query:'дизайна коты'})).toEqual([rows[0]])
+    expect(search(rows,{company:'Tinkoff'})).toEqual([rows[1]])
+    expect(completeness(rows[1])).toBe(completeness(card()))
+  })
   it('scopes web lookups to an exact alias or complete name and respects owner decisions', () => {
     const rows = [card({telegram:'@demo_user'}),card({name:'Демо Автор'}),card({name:'Алексей'}),
       card({name:'Андрей | Дизайнер'}),card({bio:'Designer at Avito'}),card({manual:['company']})]

@@ -18,7 +18,7 @@ function webkGroupVisible(element) {
 }
 
 // Shared by the profile reader and the short-lived source preparation.
-// Never close a Telegram dialog or continue after a rate limit.
+// Never dismiss a blocker or continue after a rate limit.
 function webkBlocker(metrics) {
   if (webkGroupsLocked()) return 'login'
   const alert = document.querySelector('.toasts-container .toast.is-visible, .popup-container .popup-description')

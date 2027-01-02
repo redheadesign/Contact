@@ -41,6 +41,7 @@ export function ProfileMeter({queue, live, running, problem, pause, summary, pro
   const {done, total, loaded, unavailable, phase, etaMinutes} = live ?? profileProgress(queue)
   const title = phase==='sources' && live?.group
     ? 'Читаем участников чата ' + live.group[0] + ' из ' + live.group[1]
+    : queue.packsOnly && phase==='reading' ? 'Проверяем наборы эмодзи'
     : queue.previewOf && phase==='reading' ? 'Обновляем статусы и превью' : profilePhases[phase]
   const eta = running && phase === 'reading' && etaMinutes
     ? [etaMinutes >= 60 && Math.floor(etaMinutes / 60) + ' ч', etaMinutes % 60 && etaMinutes % 60 + ' мин']

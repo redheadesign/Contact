@@ -7,8 +7,8 @@ const reader = ['groups', 'profile'].map(name =>
   readFileSync(new URL('../src-tauri/src/webk_' + name + '.js', import.meta.url), 'utf8')).join('\n') + `
 // Standalone clock driver. The production synchronous poll is covered
 // separately by webk-bridge.mjs.
-async function webkProfile(id, channel, stop, wait, retry, metrics) {
-  const steps = webkProfileSteps(id, channel, stop, retry, metrics)
+async function webkProfile(id, channel, stop, wait, retry, metrics, packs) {
+  const steps = webkProfileSteps(id, channel, stop, retry, metrics, packs)
   for (;;) {
     const step = steps.next()
     if (step.done) return step.value
@@ -183,6 +183,83 @@ try {
   assert.equal(profileOnly.channelAvatar,undefined)
   assert.equal(profileOnly.channelPosts,undefined)
   assert.deepEqual(await page.evaluate(() => window.opens), ['42'])
+
+  // Use two IDs which round to the same JS Number. A profile and its own
+  // status must both match before consuming or dismissing the popup.
+  const doc = '5926048179931251887'
+  async function pack(caseName, channel=null) {
+    const inline = caseName === 'inline' ? ' data-sticker-set-title="Design Team"' : ''
+    await setup({status:'<span class="emoji-status clickable" data-doc-id="' + doc +
+      '" data-sticker-emoji="⭐"' + inline + '>' + picture('status-emoji') + '</span>',messages:post(1,'News')})
+    await page.evaluate(({caseName,doc,channel})=>{
+      window.actions=[]
+      const right=document.querySelector('#column-right')
+      if (caseName==='self') new MutationObserver(()=>{
+        right.querySelector('.profile-content')?.classList.add('is-me')
+      }).observe(right,{childList:true})
+      right.onclick=event=>{
+        if (!event.target.classList.contains('emoji-status')) return
+        window.actions.push('status')
+        if (caseName==='nothing') return
+        const dialog=document.createElement('div')
+        dialog.className='popup active popup-premium'
+        const image=caseName==='otherDoc' ? '5926048179931251886' : doc
+        const peer=caseName==='otherUser' ? '43' : '42'
+        const sets=caseName==='none' ? '' : caseName==='many' ? '<a href="#">A</a><a href="#">B</a>' :
+          caseName==='url' ? '<a href="https://invalid.test">Link</a>' : '<a href="#">Сбер Design</a>'
+        dialog.innerHTML='<div class="popup-container"><div class="premium-promo-tab">' +
+          '<div class="popup-header"><button class="popup-close">Close</button></div><div class="popup-body">' +
+          '<div class="popup-premium-header-image-container is-emoji-status" data-doc-id="'+image+'"></div>' +
+          '<div class="popup-premium-heading-text-container"><h3 data-popup-title>' +
+          '<span class="peer-title" data-peer-id="'+peer+'">User</span> uses '+sets+'</h3></div>' +
+          '<button>Subscribe</button></div></div></div>'
+        if(caseName==='gift'){
+          dialog.className='popup active popup-star-gift-info'
+          dialog.innerHTML='<div class="popup-container"><div class="popup-star-gift-info-container is-collectible">' +
+            '<div class="popup-star-gift-info-header"><span data-doc-id="'+doc+'">Star</span></div>' +
+            '<button class="popup-star-gift-info-close">Close</button><button>Buy</button></div></div>'
+        }
+        dialog.onclick=e=>{
+          e.preventDefault()
+          window.actions.push(e.target.innerText)
+          if (e.target.innerText==='Close') setTimeout(()=>dialog.remove(),180)
+        }
+        setTimeout(()=>{
+          document.body.append(dialog)
+          if (caseName==='limited') dialog.firstElementChild.insertAdjacentHTML('beforeend','<div class="popup-description">FLOOD_WAIT</div>')
+          if (caseName==='changed') event.target.dataset.docId='1'
+          if (caseName==='cancel') window.abortScan=true
+          if (caseName==='nested') document.body.insertAdjacentHTML('beforeend','<div class="popup-container">Action</div>')
+        },180)
+      }
+      window.pending=webkProfile('42',channel,()=>window.abortScan,undefined,true,undefined,caseName!=='visible')
+    },{caseName,doc,channel})
+    await page.clock.runFor(19000)
+    return page.evaluate(async()=>({data:await window.pending,actions:window.actions,opens:window.opens}))
+  }
+  const details=await pack('normal','linked')
+  assert.deepEqual(details.actions,['status','Close'])
+  assert.deepEqual(details.opens,['42','-10'])
+  assert.equal(details.data.statusDocId,doc)
+  assert.equal(details.data.statusPackTitle,'Сбер Design')
+  assert.equal(details.data.channelPosts[0].text,'News')
+  const inline=await pack('inline')
+  assert.deepEqual(inline.actions,[])
+  assert.equal(inline.data.statusPackTitle,'Design Team')
+  for (const kind of ['visible','self','nothing','none','many','url','gift']){
+    const {data,actions,opens}=await pack(kind)
+    assert.deepEqual(actions,['visible','self'].includes(kind)?[]:kind==='nothing'?['status']:['status','Close'],kind)
+    assert.deepEqual(opens,['42'])
+    assert.equal(data.status,'ok',kind)
+    assert.equal(data.statusPackTitle,undefined,kind)
+  }
+  for (const kind of ['otherDoc','otherUser','nested','changed','limited','cancel']){
+    const {data,actions,opens}=await pack(kind,'linked')
+    assert.deepEqual(actions,['status'],kind)
+    assert.deepEqual(opens,['42'])
+    assert.equal(data.status,kind==='limited'?'limited':kind==='cancel'?'cancelled':'dialog',kind)
+    assert.equal(data.statusPackTitle,undefined,kind)
+  }
 
   const resolvedRow = '<div class="row row-with-icon row-clickable hover-danger-effect">' +
     '<div class="row-icon"></div><div class="row-title danger">Action</div></div>'

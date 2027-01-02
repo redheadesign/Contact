@@ -517,7 +517,7 @@ async function exerciseEmployers(page) {
       channel:'',channelSource:'',conferences:[],source:'Telegram Web',manual:i?['company']:[],
       exportable:false,profileState:'checked',updatedAt:'2026-03-01T10:00:00.000Z',
     }))
-    Object.assign(contacts[0],{statusBrand:'Сбер',statusIcon:photo,
+    Object.assign(contacts[0],{statusPackTitle:'Сбер Design',statusIcon:photo,
       channel:'@demo_channel',channelTitle:'Канал',channelSource:'Профиль',channelState:'available',
       channelPeerId:'-782',channelAvatar:photo,
       channelPreview:{text:'Последняя публикация',date:'2026-11-28T15:00:00Z',target:'post:782:7',thumbnail:photo}})
@@ -533,10 +533,12 @@ async function exerciseEmployers(page) {
   await page.waitForFunction(()=>document.querySelectorAll('.roster .list-view__item').length===1)
   await button('Сбросить фильтры').click()
   await row('Тест 0').click()
-  await page.locator('.profile-evidence').getByText('Вероятно, по статусу').waitFor()
+  await page.locator('.profile-evidence').getByText('Вероятно, по набору эмодзи').waitFor()
+  assert.equal(await page.locator('.premium-icon').getAttribute('title'),'Сбер Design')
   assert.equal(await page.getByText('Канал из профиля',{exact:true}).count(),0)
   assert.equal(await page.locator('.channel-icon img,.channel-thumbnail,.premium-icon').count(),3)
   await button('Почему Сбер').click()
+  await page.locator('.profile-evidence').getByText('Набор эмодзи «Сбер Design»').waitFor()
   await page.getByText(/В веб-поиск Codex уйдёт только @fixture_0/).waitFor()
   assert.deepEqual(await page.evaluate(()=>window.fixture.lookups),[])
   await button('Найти компанию').click()

@@ -11,7 +11,7 @@ export type Insight = {
   confidence: Confidence
   reason: string
   suggestion: string
-  badgeSource?: 'bio' | 'status'
+  badgeSource?: 'bio' | 'status' | 'pack'
   roleSuggestion?: string
   review: boolean
 }
@@ -49,6 +49,17 @@ function employer(input: string, context: 'label' | 'in' | 'claim') {
   if (brand.mark || brand.icon) return canonicalCompany(name)
   return /^[«“"]?\p{Lu}[\p{L}\d&’'+-]*(?:\s+\p{Lu}[\p{L}\d&’'+-]*){0,3}[»”"]?$/u.test(name)
     ? canonicalCompany(name) : ''
+}
+
+// Pack titles are user-authored. Only a single complete catalog name
+// plus neutral pack descriptors can suggest a badge. No substring matches.
+function packCompany(title?:string) {
+  if (!title || title.length > 192 || /[❌🚫]|https?:|@/iu.test(title)) return ''
+  const words = companyKey(title).replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(' ')
+  const neutral = /^(?:emoji[sz]?|stickers?|statuses|status|team|design|official|pack|эмодз[иы]|эмоджи|стикер(?:ы|пак)?|статус(?:ы)?|команда|дизайн|набор|пак|официальный|\d{1,4})$/iu
+  const key = words.filter(w=>!neutral.test(w)).join(' ')
+  const name = knownCompanies.get(key)
+  return name ? employer(name, 'label') : ''
 }
 
 function unique(values: string[]) {
@@ -629,7 +640,9 @@ function evaluate(c: Contact, list: Signal[]): Insight {
   // A saved refusal by the owner or evidence of a past job, client,
   // recruiter or conflict takes precedence over any badge.
   if (!proof || [0,1,5,7].includes(proof.relation)) {
-    const status = c.statusBrand && employer(c.statusBrand, 'label')
+    const logo = c.statusBrand && employer(c.statusBrand, 'label')
+    const pack = packCompany(c.statusPackTitle)
+    const status = logo && pack && logo !== pack ? '' : logo || pack
     const direct = !ended && active.companies.length === 1 ? active.companies[0] : ''
     let badge = direct || (bio?.companies.length && !bio.blocked &&
       !list.some(s => s !== bio && s.ended) ? headlineBrand(c.bio) : '')
@@ -645,8 +658,11 @@ function evaluate(c: Contact, list: Signal[]): Insight {
     }
     if (badge && !tool.test(badge) && !options.some(v => v !== badge))
       return {...answer('medium', 'Компания указана в профиле. Уточните место работы.', '', badge, true), badgeSource:'bio'}
-    if (!ended && status && !bio?.blocked && !options.some(v => v !== status))
+    if (!ended && status && !bio?.blocked && !options.some(v => v !== status)) {
+      if (!logo) return {...answer('medium', 'Название набора указывает на компанию. Место работы не подтверждено.',
+        '', status, true), badgeSource:'pack'}
       return {...answer('medium', 'В статусе Premium есть логотип. Место работы не подтверждено.', '', status, true), badgeSource:'status'}
+    }
   }
   const token = c.telegram.match(/(?:^@?|_)(alfa_?bank|t_?bank|tinkoff|sberbank|sbertech|yandex|ozon|avito|wildberries|jetbrains)(?=_|$)/i)
   const handleHint = token && employer(token[1].replace('_', ' '), 'label')
@@ -738,7 +754,8 @@ export function evidenceDetails(c: Contact, field: 'company' | 'role' = 'company
     origin === 'intro' ? 'В представлении' : 'Указано в профиле'
   const probable = field === 'company' && row.confidence === 'medium'
   const label = manual ? 'Подтверждено вами' : probable
-    ? row.badgeSource === 'status' ? 'Вероятно, по статусу' : 'Вероятно, по описанию'
+    ? row.badgeSource === 'pack' ? 'Вероятно, по набору эмодзи' :
+      row.badgeSource === 'status' ? 'Вероятно, по статусу' : 'Вероятно, по описанию'
     : value
     ? indirect ? 'По косвенным данным' : explicit
     : row.review ? 'Нужно проверить' : 'Мало данных'
@@ -749,6 +766,8 @@ export function evidenceDetails(c: Contact, field: 'company' | 'role' = 'company
   if (!manual) {
     if (field === 'company' && c.statusBrand && employer(c.statusBrand, 'label') === companyBadge(row))
       lines.push({text:'Статус Premium — ' + companyBadge(row)})
+    if (field === 'company' && c.statusPackTitle && companyBadge(row) && packCompany(c.statusPackTitle) === companyBadge(row))
+      lines.push({text:'Набор эмодзи «' + c.statusPackTitle + '»'})
     for (const s of list) {
       const {source, date, text} = s.fragment
       if (value && !has(s.direct[key], value) &&

@@ -46,7 +46,7 @@ function webkStatusBrand(pixels) {
 // A native poll can advance a suspended read and collect its result in
 // the same synchronous WebView callback. Yield only a local wake hint.
 // All readiness, stability and identity checks remain inside this reader.
-function* webkProfileSteps(id, channel, stop, retry = true, metrics) {
+function* webkProfileSteps(id, channel, stop, retry = true, metrics, packs = false) {
   const isHandle = value => typeof value === 'string' && /^@[a-z][a-z0-9_]{2,31}$/i.test(value)
   if (typeof id !== 'string' || !/^[1-9]\d{0,15}$/.test(id) || Number(id) >= 2 ** 52 ||
       !(channel === null || channel === 'linked' || webkGroupId(channel) || isHandle(channel)))
@@ -297,6 +297,69 @@ function* webkProfileSteps(id, channel, stop, retry = true, metrics) {
     return issueAtEnd ? { status: issueAtEnd } : { status: 'unavailable', issue: seen ? 'panel' : 'peer' }
   }
 
+  // Web K exposes the set title in the status heading. The fallback emoji,
+  // a Premium star and a collectible gift do not identify a sticker set.
+  function* readPack(status, doc, pane) {
+    const title = value => {
+      const name = value?.replace(/\s+/g,' ').trim()
+      return name && clean(name,96) === name ? name : undefined
+    }
+    const inline = title(status.dataset.stickerSetTitle || status.dataset.emojiPackTitle)
+    if (inline || !packs || pane.classList.contains('is-me') ||
+        !status.matches('.emoji-status.clickable') || !visible(status) || blocked() ||
+        document.querySelector('.popup.active, .popup-container')) return inline
+    const hash = location.hash
+    const current = () => hash === location.hash && header(id) && profile(id) === pane &&
+      pane.contains(status) && status.dataset.docId === doc &&
+      status.closest('[data-peer-id]')?.dataset.peerId === id
+    const until = Date.now() + 4800
+    if (metrics) metrics.packStep = 'noDialog'
+    status.click()
+    while (Date.now() < until) {
+      yield 85
+      const issue = blocked()
+      if (issue && issue !== 'dialog' || !current()) break
+      const dialogs = document.querySelectorAll('.popup-container')
+      if (!dialogs.length) continue
+      if (metrics) metrics.packStep = 'blocked'
+      if (dialogs.length !== 1) break
+      const box = dialogs[0]
+      const popup = box.closest('.popup.active:not(.hiding)')
+      if (!popup) continue
+      let button, name
+      if (popup.matches('.popup-premium')) {
+        const tab = box.querySelector('.premium-promo-tab')
+        const image = tab?.querySelector('.popup-premium-header-image-container.is-emoji-status')
+        const heading = tab?.querySelector('.popup-premium-heading-text-container')
+        const line = heading?.querySelector('[data-popup-title]') || heading?.firstElementChild
+        const owners = line?.querySelectorAll('.peer-title[data-peer-id]')
+        if (metrics) metrics.packStep = !image?.dataset.docId ? 'noImage' : 'noOwner'
+        if (!image?.dataset.docId || !owners?.length || !rendered(line)) continue
+        if (metrics) metrics.packStep = 'mismatch'
+        if (image.dataset.docId !== doc || owners.length !== 1 || owners[0].dataset.peerId !== id) break
+        const links = line.querySelectorAll('a')
+        if (links.length === 1 && links[0].getAttribute('href') === '#' &&
+            !links[0].closest('.peer-title') && rendered(links[0])) name = title(links[0].innerText)
+        button = tab.querySelector(':scope > .popup-header > button.popup-close')
+        if (metrics && button) metrics.packStep = 'unlinked'
+      } else if (popup.matches('.popup-star-gift-info')) {
+        const gift = box.querySelector('.popup-star-gift-info-container.is-collectible')
+        const icons = gift?.querySelectorAll('.popup-star-gift-info-header [data-doc-id]')
+        if (!icons || !Array.from(icons).some(icon=>icon.dataset.docId === doc)) continue
+        button = gift.querySelector('button.popup-star-gift-info-close')
+        if (metrics && button) metrics.packStep = 'gift'
+      } else break
+      // Only dismiss the matching detail view we opened in a hidden reader.
+      // Never follow the set link, use Escape or interact with other dialogs.
+      if (!button || button.disabled) break
+      button.click()
+      const closing = Date.now() + 1500
+      while (box.isConnected && Date.now() < closing && !stop()) yield 85
+      if (!blocked() && current()) return name
+      break
+    }
+  }
+
   const user = yield* open(id)
   if (user.status) return user
   if (!header(id) || profile(id) !== user.pane) return { status: 'unavailable' }
@@ -319,6 +382,22 @@ function* webkProfileSteps(id, channel, stop, retry = true, metrics) {
     const label = clean(icon && brand || status.getAttribute('aria-label') || status.title ||
       status.querySelector('img[alt]')?.alt || status.dataset.stickerEmoji || '', 48)
     if (label) result.statusLabel = label
+    const doc = status.dataset.docId
+    if (/^[1-9]\d{0,19}$/.test(doc)) {
+      result.statusDocId = doc
+      const packStart = Date.now()
+      if (metrics) metrics.packStep = 'skipped'
+      const pack = yield* readPack(status, doc, user.pane)
+      if (metrics) {
+        if (pack) metrics.packStep = 'found'
+        if (metrics.packStep !== 'skipped') metrics.packMs = Date.now() - packStart
+      }
+      const issue = blocked()
+      if (issue) return {status:issue}
+      if (!header(id) || profile(id) !== user.pane || !user.pane.contains(status) || status.dataset.docId !== doc)
+        return {status:'unavailable', issue:'changed'}
+      if (pack) result.statusPackTitle = pack
+    }
   }
   if (!link || channel === null || (webkGroupId(channel) && channel !== link.channelId)) return result
   const target = link.channelId

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Batch, Row } from './batchTypes'
 import { empty, keyFor, type Data } from './model'
-import { startPreviews, startProfiles, type ProfileItem, type ProfileReply } from './profileQueue'
+import { refreshPreviews, startPreviews, startProfiles, type ProfileItem, type ProfileReply } from './profileQueue'
 import { channelDetails } from './telegramCards'
 import { codexPauseMessage, runProfilePipeline } from './profilePipeline'
 import { summarizeRun } from './summary'
@@ -42,6 +42,38 @@ const fixture = (n:number)=>{
 }
 
 describe('Telegram and Codex overlap',()=>{
+  it('backfills only missing emoji sets with no broadcast grants, no new model calls and no lost posts',async()=>{
+    const s=fixture(6)
+    await runProfilePipeline(s)
+    const before=s.read(), c=before.contacts
+    const photo='data:image/jpeg;base64,/9j/AAAA'
+    for(const i of [0,1,2,3]) c[i].statusIcon=photo
+    c[0]={...c[0],channel:'@demo_chan',channelState:'available',channelPeerId:'-52',channelSource:'Профиль',
+      channelPosts:[{text:'Saved',date:'2023-01-03T00:00:00.000Z',authored:true,target:'post:52:5'}]}
+    c[1].statusPackTitle='Already known'
+    c[2].profileState='unavailable'
+    c[4].statusDocId='9'
+    before.reviews={...before.reviews,[keyFor(c[3])]:{archived:'personal'}}
+    const next=startPreviews(before,true)
+    expect(next.profileRun!.packsOnly).toBe(true)
+    expect(next.profileRun!.items.map(i=>[i.tgId,i.channel])).toEqual([['1',undefined],['5',undefined]])
+    s.update(next)
+    s.analyze.mockClear()
+    const doc='5926048179931251887'
+    const reply={status:'ok' as const,id:'1',channelId:'-52',linked:true,channelState:'available' as const,
+      bio:'Changed',statusIcon:photo,statusDocId:doc,statusPackTitle:'Т-Банк Design',
+      channelPosts:[{text:'New',authored:true,target:'post:52:6',date:'2024-01-01T00:00:00.000Z'}]}
+    await runProfilePipeline({...s,request:async(_,item)=>item.tgId==='1'?reply:profile(item.tgId)})
+    expect(s.analyze).not.toHaveBeenCalled()
+    expect(s.read()).toEqual({...before,contacts:[{...c[0],statusDocId:doc,statusPackTitle:'Т-Банк Design'},...c.slice(1)]})
+    const current=s.read().contacts[0]
+    const incomplete={...reply,statusPackTitle:undefined,statusIcon:undefined}
+    expect(refreshPreviews(current,incomplete,true)).toEqual(current)
+    expect(refreshPreviews(current,{...incomplete,statusDocId:undefined},true)).toEqual(current)
+    const changed=refreshPreviews(current,{...incomplete,statusDocId:'5926048179931251886'},true)
+    expect(changed.statusPackTitle).toBeUndefined()
+    expect(changed.statusIcon).toBeUndefined()
+  })
   it('updates preview media with exact grants, preserving all prior decisions across interruptions',async()=>{
     const s=fixture(6)
     await runProfilePipeline(s)

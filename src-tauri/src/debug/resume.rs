@@ -1,7 +1,7 @@
 // A scoped one-shot request. Only the CLI binds the local, owner-only
 // Windows pipe, for at most 12 seconds. No command file survives a restart.
-// The app accepts Resume only with its control mounted. The distinct previews
-// ticket is valid only for a finished analysis while the owner is idle.
+// The app accepts Resume only with its control mounted. Each metadata
+// ticket is distinct and valid only for a finished analysis while the owner is idle.
 use super::{output, vault, Session};
 use crate::mcp::channel;
 use serde_json::{json, Value};
@@ -15,10 +15,10 @@ struct Ticket {
 }
 
 fn ticket(run: &str, pending: usize) -> Option<Ticket> {
-    scoped_ticket(run, pending, false)
+    scoped_ticket(run, pending, "resume")
 }
 
-fn scoped_ticket(run: &str, pending: usize, previews: bool) -> Option<Ticket> {
+fn scoped_ticket(run: &str, pending: usize, task: &str) -> Option<Ticket> {
     if run.len() != 36
         || !run.bytes().enumerate().all(|(i, b)| {
             if matches!(i, 8 | 13 | 18 | 23) {
@@ -31,7 +31,9 @@ fn scoped_ticket(run: &str, pending: usize, previews: bool) -> Option<Ticket> {
     {
         return None;
     }
-    let task = if previews { "previews" } else { "resume" };
+    if !matches!(task, "resume" | "previews" | "packs") {
+        return None;
+    }
     let endpoint = format!("{task}-v1/{}/{run}/{pending}", env!("CARGO_PKG_VERSION"));
     // The local pipe name contains only the digest of the endpoint. Use
     // a separate value to reject a look-alike pipe, even for this user.
@@ -73,8 +75,8 @@ fn finished(model: &Value) -> bool {
         && model["stopped"] != true
 }
 
-fn checked_ticket(doc: &Value, count: usize, previews: bool) -> Option<Ticket> {
-    if !previews {
+fn checked_ticket(doc: &Value, count: usize, task: &str) -> Option<Ticket> {
+    if task == "resume" {
         return authorized(doc, count);
     }
     let model = &doc["data"]["analysis"];
@@ -85,7 +87,7 @@ fn checked_ticket(doc: &Value, count: usize, previews: bool) -> Option<Ticket> {
     {
         return None;
     }
-    scoped_ticket(model["id"].as_str()?, count, true)
+    scoped_ticket(model["id"].as_str()?, count, task)
 }
 
 async fn send_once(target: &Ticket) -> io::Result<()> {
@@ -109,7 +111,7 @@ pub(super) fn request(dir: PathBuf, args: &[String]) {
             return None;
         }
         vault::init(dir).ok()?;
-        let target = checked_ticket(&vault::load().ok()?, pending, args[0] == "previews")?;
+        let target = checked_ticket(&vault::load().ok()?, pending, &args[0])?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -141,13 +143,13 @@ pub async fn debug_resume_tick(
     session: tauri::State<'_, Session>,
     run_id: String,
     pending: usize,
-    previews: Option<bool>,
+    task: Option<String>,
 ) -> crate::Reply<bool> {
     if cfg!(debug_assertions) || session.guard().is_err() {
         return Ok(false);
     }
-    let previews = previews.unwrap_or(false);
-    let Some(target) = scoped_ticket(&run_id, pending, previews) else {
+    let task = task.as_deref().unwrap_or("resume");
+    let Some(target) = scoped_ticket(&run_id, pending, task) else {
         return Ok(false);
     };
     let Ok(Ok(socket)) = tokio::time::timeout(Duration::from_millis(500), receive(&target)).await
@@ -159,7 +161,7 @@ pub async fn debug_resume_tick(
     let _guard = session.guard()?;
     let Some(saved) = vault::load()
         .ok()
-        .and_then(|d| checked_ticket(&d, pending, previews))
+        .and_then(|d| checked_ticket(&d, pending, task))
     else {
         return Ok(false);
     };
@@ -174,19 +176,27 @@ mod tests {
     fn previews_are_scoped_to_one_finished_unlocked_analysis() {
         let mut doc =
             json!({"data":{"analysis":{"id":ID,"items":[{"state":"codex"}],"profiles":{}}}});
-        let p = checked_ticket(&doc, 1, true).unwrap();
+        let p = checked_ticket(&doc, 1, "previews").unwrap();
         assert_ne!(p.endpoint, ticket(ID, 1).unwrap().endpoint);
-        assert!(checked_ticket(&doc, 1, false).is_none());
-        assert!(checked_ticket(&doc, 2, true).is_none());
+        let packs = checked_ticket(&doc, 1, "packs").unwrap();
+        assert_ne!(p.endpoint, packs.endpoint);
+        assert_ne!(p.proof, packs.proof);
+        assert!(checked_ticket(&doc, 1, "other").is_none());
+        assert!(checked_ticket(&doc, 2, "packs").is_none());
+        assert!(checked_ticket(&doc, 1, "resume").is_none());
+        assert!(checked_ticket(&doc, 2, "previews").is_none());
         doc["data"]["analysis"]["items"][0]["state"] = json!("waiting");
-        assert!(checked_ticket(&doc, 1, true).is_none());
+        assert!(checked_ticket(&doc, 1, "previews").is_none());
+        assert!(checked_ticket(&doc, 1, "packs").is_none());
         doc["data"]["analysis"]["items"][0]["state"] = json!("codex");
         doc["data"]["profileRun"] = json!({"previewOf":ID,"id":ID,"items":[{"state":"queued"}]});
-        assert!(checked_ticket(&doc, 1, true).is_none());
-        assert!(checked_ticket(&doc, 1, false).is_some());
+        assert!(checked_ticket(&doc, 1, "previews").is_none());
+        assert!(checked_ticket(&doc, 1, "packs").is_none());
+        assert!(checked_ticket(&doc, 1, "resume").is_some());
         doc["data"]["profileRun"] = Value::Null;
         doc["pass"] = json!("secret");
-        assert!(checked_ticket(&doc, 1, true).is_none());
+        assert!(checked_ticket(&doc, 1, "previews").is_none());
+        assert!(checked_ticket(&doc, 1, "packs").is_none());
     }
 
     #[test]
