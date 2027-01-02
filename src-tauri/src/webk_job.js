@@ -1,7 +1,7 @@
 // Synchronous WebView evaluation cannot await a Promise on all platforms.
 // The native caller polls this single short-lived job. Nothing is posted to
 // a URL, a web storage area, the clipboard or a Tauri event/IPC channel.
-function webkJob(action, key, page, id, profile, idsOnly = false) {
+function webkJob(action, key, page, id, profile, idsOnly = false, book = false) {
   const slot = Symbol.for('contact.webk.job')
   const marker = Symbol.for('contact.webk.list')
   const here = () => location.origin === 'https://web.telegram.org' && /^\/k\/?$/.test(location.pathname)
@@ -86,6 +86,7 @@ function webkJob(action, key, page, id, profile, idsOnly = false) {
       job.tick = setTimeout(wake, ms)
       job.wake = wake
     })
+    if (book && !id && idsOnly) return webkAddressBook(stop,wait)
     if (!id) {
       const result = await webkGroups(stop, idsOnly, wait)
       if (!stop() && ['ok', 'partial'].includes(result.status)) window[marker] = page
@@ -94,7 +95,12 @@ function webkJob(action, key, page, id, profile, idsOnly = false) {
     const status = await webkOpenGroup(id, stop, wait)
     if (stop()) return { status: 'cancelled' }
     if (status !== 'ok') return { status, members: [] }
-    return webkRoster(id, stop, idsOnly, wait)
+    const roster = await webkRoster(id, stop, idsOnly, wait)
+    if (idsOnly && job.hasProfile() && !stop() && ['ok','partial'].includes(roster.status)) {
+      const avatar = webkGroupPortrait(id)
+      if (avatar) roster.groupAvatar = avatar
+    }
+    return roster
   }
   const finish = result => {
     if (detached()) return

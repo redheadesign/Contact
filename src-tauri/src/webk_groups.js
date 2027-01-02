@@ -49,12 +49,107 @@ function webkGroupFolder() {
 // A virtual row may still display the previous dialog's image. Check both
 // owners and the title. Never follow an image URL or read a message preview.
 function webkGroupPhoto(row, id) {
-  const root = row.querySelector('.dialog-avatar[data-peer-id="' + id + '"]')
+  const root = row.querySelector('.dialog-avatar[data-peer-id="' + id + '"],.avatar[data-peer-id="' + id + '"]')
   const media = root?.querySelector('img.avatar-photo:not(.avatar-photo-thumbnail), canvas.avatar-photo:not(.avatar-photo-thumbnail)')
   if (!media || media.closest('.chatlist-chat') !== row ||
       media.closest('[data-peer-id]')?.dataset.peerId !== id ||
       !webkGroupVisible(media) || getComputedStyle(media).opacity === '0') return
   return webkPreview(media)
+}
+
+function webkGroupPortrait(id) {
+  const top = document.querySelectorAll('#column-center .chat.active .topbar .chat-info')
+  if (top.length !== 1 || !webkGroupVisible(top[0]) ||
+      top[0].querySelector('.user-title .peer-title[data-peer-id]')?.dataset.peerId !== id) return
+  for (const media of top[0].querySelectorAll('img.avatar-photo,canvas.avatar-photo')) {
+    if (!webkGroupVisible(media) || media.matches('.avatar-photo-thumbnail') ||
+        media.closest('[data-peer-id]')?.dataset.peerId !== id || getComputedStyle(media).opacity === '0') continue
+    const preview=webkPreview(media)
+    if (preview) return preview
+  }
+}
+
+// Scan only Web K's own Contacts tab. Do not select contacts, read captions,
+// request phone numbers or interpret a missing virtual row as a negative.
+async function webkAddressBook(cancelled,wait) {
+  const ids=new Set()
+  let stage=0, panel, menu
+  const finish=()=>({status:stage===6?'ok':'partial',stage,saved:[...ids]})
+  const single=(root,sel)=>{
+    const matches=Array.from(root.querySelectorAll(sel)).filter(webkGroupVisible)
+    if (matches.length===1) return matches[0]
+  }
+  const left=document.getElementById('column-left')
+  if (!left || cancelled() || webkBlocker() || single(left,'#contacts-container.active') ||
+      single(document,'.btn-menu.active')) return finish()
+  const toggle=single(left,'.sidebar-tools-button.btn-menu-toggle')
+  if (!toggle) return finish()
+  const until=async read=>{
+    for(let i=0;i<32&&!cancelled()&&!webkBlocker();i++){
+      const value=read()
+      if (value) return value
+      await wait(96)
+    }
+  }
+  try {
+    stage=1
+    toggle.click()
+    const target=await until(()=>{
+      if(!toggle.classList.contains('menu-open') && !toggle.querySelector('.btn-menu.active') &&
+         !toggle.classList.contains('active') && toggle.getAttribute('aria-expanded')!=='true') return
+      menu=single(toggle,'.btn-menu.active') || single(document,'.btn-menu.active')
+      return menu && single(menu,'.btn-menu-item .btn-menu-item-icon.tgico-user')?.closest('.btn-menu-item')
+    })
+    if (!target || target.closest('.btn-menu')!==menu || target.matches('.disabled,.hide,[aria-disabled="true"]') ||
+        cancelled() || webkBlocker()) return finish()
+    stage=2
+    target.click()
+    panel=await until(()=>single(left,'#contacts-container.active'))
+    if(!panel) return finish()
+    stage=3
+    const list=await until(()=>single(panel,'.chatlist.virtual-chatlist, .chatlist:not(.virtual-chatlist)'))
+    const scroll=list?.closest('.scrollable')
+    if(!scroll || !panel.contains(scroll) || !webkGroupVisible(scroll)) return finish()
+    stage=4
+    const end=Date.now()+24000
+    const base=scroll.scrollTop
+    let tail=0
+    scroll.scrollTop=0
+    while(!cancelled() && !webkBlocker() && Date.now()<end && ids.size<10000) {
+      await wait(95)
+      if(cancelled() || webkBlocker() || !panel.matches('#contacts-container.active') ||
+         !panel.contains(list) || panel.querySelector('input')?.value?.trim()) break
+      const before=ids.size
+      for (const row of list.querySelectorAll('.chatlist-chat[data-peer-id]')) {
+        const id=row.dataset.peerId
+        if(!/^[1-9]\d{0,15}$/.test(id) || Number(id)>=2**52 || row.hasAttribute('data-thread-id') ||
+           !webkGroupVisible(row) || row.closest('.chatlist')!==list) continue
+        const owner=row.querySelector('.user-title .peer-title[data-peer-id]')
+        if (owner?.dataset.peerId===id && webkGroupVisible(owner)) ids.add(id)
+        if (ids.size>=10000) break
+      }
+      if(ids.size) stage=5
+      const max=scroll.scrollHeight-scroll.clientHeight
+      if(scroll.scrollTop>=max-1){
+        if(before!==ids.size) tail=0
+        tail ||= Date.now()
+        if(Date.now()-tail>1350 && ids.size){stage=6;break}
+        if(!ids.size && Date.now()-tail>3200)break
+      }else{
+        tail=0
+        scroll.scrollTop=Math.min(max,scroll.scrollTop+Math.max(1,scroll.clientHeight*.65))
+      }
+    }
+    if (panel.contains(scroll)) scroll.scrollTop=base
+    return finish()
+  } finally {
+    if(!cancelled() && !webkBlocker()){
+      if (panel?.matches('#contacts-container.active'))
+        single(panel,'.sidebar-header .sidebar-close-button, .sidebar-header .btn-icon.tgico-back')?.click()
+      else if(menu && webkGroupVisible(menu) && menu.matches('.btn-menu.active') && toggle.contains(menu))
+        toggle.click()
+    }
+  }
 }
 
 // Only resample a rendered frame. Never request media or follow its URL.

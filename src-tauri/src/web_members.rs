@@ -1,5 +1,6 @@
 //! User-initiated readers for the bundled WebK window. Only the local
 //! main window can start a job. The remote page never gets a command bridge.
+pub mod directory;
 mod pool;
 pub mod prepare;
 mod profiles;
@@ -154,6 +155,12 @@ struct ResultPage {
     members: Vec<Member>,
     #[serde(default, rename = "avatarsLimited")]
     avatars_limited: bool,
+    #[serde(default, rename = "groupAvatar")]
+    group_avatar: Option<String>,
+    #[serde(default)]
+    saved: Vec<String>,
+    #[serde(default)]
+    stage: u8,
 }
 
 // Accept the bounded baseline JPEG canvas output only. Check the actual
@@ -173,7 +180,15 @@ fn checked_jpeg(data: &str, avatar: bool) -> Option<String> {
     if data.len() > PHOTO_LIMIT - PHOTO_PREFIX.len() {
         return None;
     }
-    let bytes = STANDARD.decode(data).ok()?;
+    let clean = clean_jpeg(&STANDARD.decode(data).ok()?, |w, h| {
+        (!avatar || (w, h) == (64, 64)) && (1..=96).contains(&w) && (1..=96).contains(&h)
+    })?;
+    Some(format!("{PHOTO_PREFIX}{}", STANDARD.encode(clean)))
+}
+
+// Use the same metadata-stripping baseline JPEG parser for the bounded
+// emoji grid. The much smaller per-photo limits above remain unchanged.
+pub(crate) fn clean_jpeg(bytes: &[u8], dimensions: impl Fn(u16, u16) -> bool) -> Option<Vec<u8>> {
     let mut rest = bytes
         .strip_prefix(&[0xff, 0xd8])?
         .strip_suffix(&[0xff, 0xd9])?;
@@ -192,10 +207,7 @@ fn checked_jpeg(data: &str, avatar: bool) -> Option<String> {
             0xc0 if !frame && body.len() == 15 && body[0] == 8 && body[5] == 3 => {
                 let h = u16::from_be_bytes([body[1], body[2]]);
                 let w = u16::from_be_bytes([body[3], body[4]]);
-                if (avatar && (w, h) != (64, 64))
-                    || !(1..=96).contains(&w)
-                    || !(1..=96).contains(&h)
-                {
+                if !dimensions(w, h) {
                     return None;
                 }
                 frame = true;
@@ -212,7 +224,7 @@ fn checked_jpeg(data: &str, avatar: bool) -> Option<String> {
                 clean.extend_from_slice(segment);
                 clean.extend_from_slice(rest);
                 clean.extend_from_slice(&[0xff, 0xd9]);
-                return Some(format!("{PHOTO_PREFIX}{}", STANDARD.encode(clean)));
+                return Some(clean);
             }
             _ => return None,
         }
@@ -449,10 +461,17 @@ fn append_batch(pending: &mut Vec<Member>, page: &mut ResultPage) -> Reply<()> {
 }
 
 fn script(action: &str, key: u128, page: u128, group: Option<&str>) -> String {
-    job_script(action, key, page, group, false)
+    job_script(action, key, page, group, false, false)
 }
 
-fn job_script(action: &str, key: u128, page: u128, group: Option<&str>, ids_only: bool) -> String {
+fn job_script(
+    action: &str,
+    key: u128,
+    page: u128,
+    group: Option<&str>,
+    ids_only: bool,
+    book: bool,
+) -> String {
     // No interpolation of titles, member names or data from the clipboard.
     let params = json!([
         action,
@@ -460,7 +479,8 @@ fn job_script(action: &str, key: u128, page: u128, group: Option<&str>, ids_only
         page.to_string(),
         group,
         null,
-        ids_only
+        ids_only,
+        book
     ]);
     let readers = if action == "start" { GROUPS } else { "" };
     let members = if action == "start" && group.is_some() {
@@ -472,6 +492,10 @@ fn job_script(action: &str, key: u128, page: u128, group: Option<&str>, ids_only
 }
 
 fn run(app: &AppHandle, group: Option<&str>, ids_only: bool) -> Reply<Value> {
+    run_job(app, group, ids_only, false)
+}
+
+fn run_job(app: &AppHandle, group: Option<&str>, ids_only: bool, book: bool) -> Reply<Value> {
     let window = app.get_webview_window(LABEL).ok_or(REOPEN)?;
     let main = app.get_webview_window("main").ok_or(REOPEN)?;
     let access = app.state::<WebAccess>();
@@ -500,7 +524,7 @@ fn run(app: &AppHandle, group: Option<&str>, ids_only: bool) -> Reply<Value> {
                 }
             }
             let code = if first {
-                job_script("start", key, page, group, ids_only)
+                job_script("start", key, page, group, ids_only, book)
             } else {
                 poll.clone()
             };
@@ -513,6 +537,17 @@ fn run(app: &AppHandle, group: Option<&str>, ids_only: bool) -> Reply<Value> {
                 }
             }
             if response.status != "waiting" {
+                if book && matches!(response.status.as_str(), "ok" | "partial") {
+                    if response.saved.len() > MAX_MEMBERS {
+                        return Err(RETRY.into());
+                    }
+                    let ids: HashSet<_> = response
+                        .saved
+                        .into_iter()
+                        .filter(|s| numeric_id(s))
+                        .collect();
+                    return Ok((json!({"saved":ids,"stage":response.stage.min(6)}), None));
+                }
                 if ids_only
                     && group.is_some()
                     && matches!(response.status.as_str(), "ok" | "partial")
@@ -524,7 +559,8 @@ fn run(app: &AppHandle, group: Option<&str>, ids_only: bool) -> Reply<Value> {
                         .map(|m| m.id)
                         .collect();
                     return Ok((
-                        json!({"ids":ids,"limited":response.status=="partial"}),
+                        json!({"ids":ids,"limited":response.status=="partial",
+                            "avatar":response.group_avatar.as_deref().and_then(thumbnail)}),
                         None,
                     ));
                 }

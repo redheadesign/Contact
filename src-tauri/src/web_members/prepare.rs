@@ -50,7 +50,7 @@ fn focused(data: &Value, eligible: HashSet<String>, focus: Focus) -> HashSet<Str
         .collect()
 }
 
-fn candidates(selected: &HashSet<String>, data: &Value, list: &Value) -> Sources {
+pub(super) fn candidates(selected: &HashSet<String>, data: &Value, list: &Value) -> Sources {
     let mut groups = Sources::new();
     if list["state"] != "ready" {
         return groups;

@@ -3,6 +3,7 @@ import { normalize, title, workContext, workingTitle } from './text'
 import { checkAudience, claimedWorkplace, continuedEmployment, profileNote, responsibility, workplaceDetail } from './workplaceDetails'
 import type { Batch, Fragment, Row } from './batchTypes'
 import type { Contact } from './model'
+import { currentFinding } from './statusSheets'
 
 export type Confidence = 'manual' | 'high' | 'medium' | 'low' | 'conflict' | 'unknown'
 export type Insight = {
@@ -11,7 +12,7 @@ export type Insight = {
   confidence: Confidence
   reason: string
   suggestion: string
-  badgeSource?: 'bio' | 'status' | 'pack'
+  badgeSource?: 'bio' | 'status' | 'pack' | 'saved' | 'combined' | 'packModel'
   roleSuggestion?: string
   review: boolean
 }
@@ -38,14 +39,16 @@ function former(text: string) {
 const thirdParty = /(?:^|[^\p{L}])(?:looking|hiring|job|vacanc\p{L}*|internships?|interview\p{L}*|customer|client|contract(?:or)?|freelanc\p{L}*|consultant|agency|partner|repost|forwarded|ищу|ищем|нужен|нужна|требуется|ваканси\p{L}*|нанима\p{L}*|найм\p{L}*|клиент\p{L}*|подряд\p{L}*|внештатн\p{L}*|самозанят\p{L}*|договор\p{L}*|контракт\p{L}*|аутстафф\p{L}*|аутсорс\p{L}*|агентств\p{L}*|консульт\p{L}*|партн[её]р\p{L}*|для|репост|переслан\p{L}*|реклам\p{L}*|фриланс\p{L}*|собеседовани\p{L}*|проект с|совместно с|мечтаю|хочу|не|not|never)(?!\p{L})/iu
 const ambiguous = /^(?:альф[аеыу]|alpha|alfa|москв[аые]|спб|санкт-петербург\p{L}*|росси[ия]|казан[ьи]|moscow|london|remote|IT|ИТ|fintech|банке|финтехе|команде|компании|офисе)$/iu
 const employerSlugs = new Set(['alfa','tbank','sber','yandex','ozon','wb','avito','mts','kaspersky','vk','headhunter','google','microsoft','jetbrains','revolut','amazon'])
+for (const slug of ['vtb','raiffeisen','rocketbank','magnit','gpn','tabby','blueant','brandanalytics',
+  'vkusvill','navio','jamilup','sputnik8','alice','habr','maildotru','kokoc','rshb']) employerSlugs.add(slug)
 const tool = /^(?:figma|фигм[ае]|telegram|телеграмм?е?|notion|jira|slack|photoshop|illustrator|miro|excel|powerpoint|blender)$/iu
 
 function employer(input: string, context: 'label' | 'in' | 'claim') {
   const name = input.trim().replace(/\.$/, '')
-  if (!name || name.length > 90 || ambiguous.test(name) || past.test(name) || thirdParty.test(name) ||
+  if ([...name].length < 2 || name.length > 90 || ambiguous.test(name) || past.test(name) || thirdParty.test(name) ||
       context === 'in' && tool.test(name)) return ''
   const brand = companyBrand(name)
-  if (context === 'label') return employerSlugs.has(brand.slug) ? canonicalCompany(name) : ''
+  if (context === 'label') return (brand.mark || brand.icon) && employerSlugs.has(brand.slug) ? canonicalCompany(name) : ''
   if (brand.mark || brand.icon) return canonicalCompany(name)
   return /^[«“"]?\p{Lu}[\p{L}\d&’'+-]*(?:\s+\p{Lu}[\p{L}\d&’'+-]*){0,3}[»”"]?$/u.test(name)
     ? canonicalCompany(name) : ''
@@ -71,6 +74,25 @@ function packCompany(title?:string) {
 
 function unique(values: string[]) {
   return Array.from(new Map(values.filter(Boolean).map(s => [normalize(s), s])).values())
+}
+
+// Saved ≠ renamed. A match from an address-book label is useful for
+// discovery, but is never a workplace fact or a role declaration.
+export function labelCompany(c:Contact) {
+  if ((!c.telegramContact && !c.manual.includes('name')) || !c.name || c.name.length > 200 ||
+      thirdParty.test(c.name) || past.test(c.name) || veto(c.name) || /[@#]|https?:/iu.test(c.name)) return ''
+  const found:string[]=[]
+  safeText(c.name,found,[])
+  const brands = unique(found.filter(n=>!!employer(n,'label') && !tool.test(n)))
+  return brands.length===1 ? brands[0] : ''
+}
+
+export function statusCompany(c:Contact) {
+  if (c.statusGift) return ''
+  const result=currentFinding(c)
+  // Only public organizations in our local catalog can be attached. A
+  // model string is never itself an employer, asset path, URL or SVG.
+  return result?.company ? employer(result.company,'label') : ''
 }
 
 const clauses = /[\n;|!?•·,]+|\.\s+/
@@ -423,6 +445,11 @@ function signals(c: Contact) {
     ? (c.channelPosts ?? []).filter(recentOriginalPost) : []
   if (c.intro && c.introDate && recent(c.introDate)) posts.push({text: c.intro, date: c.introDate, target: 'intro'})
   const input = [c.bio, c.intro, c.introDate, c.channelBio, c.channelTitle, c.channel, c.channelState, c.name]
+  if (c.extendedEvidence) {
+    input.push('extended',String(c.telegramContact),statusCompany(c),c.statusBrand)
+    if (channelVisible) for (const p of c.channelPosts ?? [])
+      if (!p.authored && !p.forwarded && recent(p.date)) input.push(p.text,p.date,p.target)
+  }
   for (const p of posts) input.push(p.text, p.date, p.target)
   const cached = texts.get(c)
   if (cached && input.length === cached.input.length &&
@@ -478,11 +505,66 @@ function signals(c: Contact) {
   const name = c.name.match(/(?:[|·,;(]|\s+[—–/-]\s+|\s+(?:из|@)\s+)(.+)$/i)?.[1] ||
     c.name.match(/\s((?:альфа|alfa|[тt])[- ‑–]?(?:банк|bank)(?:\s.*|$))/i)?.[1]
   if (name && !thirdParty.test(c.name) && !past.test(c.name)) add('name', name, undefined, true)
+  // Only for the owner's explicit second pass. Keep the original ranking and
+  // citation positions. A channel preview with unverified authorship and a
+  // public logo are hints, never declarations made by this person.
+  if (c.extendedEvidence) {
+    const label=labelCompany(c)
+    if (label) add('name',label,undefined,true)
+    // A display name without a separator can still contain professional
+    // keywords. Only dictionary terms leave the device, never the name.
+    if (!name && !label && !thirdParty.test(c.name) && !past.test(c.name)) {
+      const brands:string[]=[], roles:string[]=[]
+      safeText(c.name,brands,roles)
+      if (brands.length || roles.length) add('name',[...brands,...roles].join(' '),undefined,true)
+    }
+    const status=statusCompany(c) || (!c.statusGift && c.statusBrand && employer(c.statusBrand,'label'))
+    if (status) add('hint',status,undefined,true)
+    if (channelVisible) {
+      if (c.channelTitle && c.channelBio) add('channel',c.channelTitle,undefined,true)
+      for (const post of (c.channelPosts ?? []).slice(0,3)) {
+        if (!post.forwarded && !post.authored && recent(post.date))
+          add('hint',post.text,post.date.slice(0,10),true,post.target)
+      }
+    }
+    if (!list.some(meaningful)) {
+      // Only broad, pre-approved professional terms can supplement a sparse
+      // profile. Do not forward arbitrary words, personal details or links.
+      const topics = topicHints([c.bio, ...(channelVisible ? [c.channelTitle,c.channelBio] : [])])
+      if (topics && list.length<8) list.push({
+        fragment:{id:list.length+1,source:'hint',text:topics},
+        companies:[],roles:[],direct:{companies:[],roles:[]},
+        team:false,work:false,ended:false,blocked:false,label:true,
+      })
+    }
+  }
   texts.set(c, {input, signals: list})
   return list
 }
 
-const meaningful = (s: Signal) => !!(s.companies.length || s.roles.length)
+const topics = new Map([
+  ['продуктовый дизайн',/(?:продуктов(?:ый|ого|ом|ым) дизайн|product design)/iu],
+  ['дизайн',/дизайн[аеу]?|design/iu],
+  ['продукт',/продукт(?:а|ы|ов|ом|овый|ами)?|products?/iu],
+  ['интерфейсы',/интерфейс(?:ы|а|ов)?|ui|ux|uxui|uiux|interfaces?/iu],
+  ['исследования',/исследова(?:ния|ний|тель)|research/iu],
+  ['разработка',/разработка|разработки|development|frontend|backend|fullstack/iu],
+  ['аналитика',/аналитика|аналитики|analytics/iu],
+  ['маркетинг',/маркетинг[ае]?|marketing/iu],
+  ['финтех',/финтех[ае]?|fintech/iu],
+  ['найм',/найм[ае]?|нанимаю|нанимаем|hiring|recruitment/iu],
+])
+function topicHints(texts:(string|undefined)[]) {
+  const words=texts.map(t=>(t??'').slice(0,4096)).join(' ')
+    .replace(/\S*(?:@|:\/\/|t\.me\/|www\.)\S*/giu,' ').replace(/[^\p{L}]+/gu,' ')
+  const hits:string[]=[]
+  for (const [label,pattern] of topics) {
+    if (new RegExp('(?:^| )(?:'+pattern.source+')(?= |$)','iu').test(words)) hits.push(label)
+  }
+  return hits.length ? 'Темы: '+hits.join(', ') : ''
+}
+const meaningful = (s: Signal) => !!(s.companies.length || s.roles.length ||
+  s.fragment.source==='hint' && s.fragment.text.startsWith('Темы: '))
 export function hasCodexEvidence(contact: Contact) {
   return signals(contact).some(meaningful)
 }
@@ -571,6 +653,7 @@ function live(list: Signal[], finding: Finding | undefined, field: 'companies' |
 
 const sourceLabels: Record<string, string> = {
   bio: 'Описание профиля', intro: 'Представление', channel: 'Описание личного канала',
+  hint: 'Косвенный признак',
   name: 'Профессиональная пометка в имени', post: 'Публикация автора',
 }
 const reviewLabels = [
@@ -600,7 +683,7 @@ function evaluate(c: Contact, list: Signal[]): Insight {
     live(list, proof?.role, 'roles', proof?.relation ?? 0)])
   const hints = unique(list.filter(s => !s.blocked && !s.ended &&
     (s.fragment.source === 'name' || s.team && !s.direct.companies.length)).flatMap(s => s.companies))
-  const ended = (bio?.ended ?? former(current(c.bio))) || list.some(s => s.ended &&
+  const ended = (bio?.ended ?? former(current(c.bio))) || list.some(s => s.fragment.source!=='hint' && s.ended &&
     (!s.companies.length || s.companies.some(v => has(companies, v))))
   const options = unique([...companies, ...hints])
   const conflict = options.length > 1 || !!companies.length && ended || proof?.relation === 6
@@ -647,12 +730,16 @@ function evaluate(c: Contact, list: Signal[]): Insight {
   // A saved refusal by the owner or evidence of a past job, client,
   // recruiter or conflict takes precedence over any badge.
   if (!proof || [0,1,5,7].includes(proof.relation)) {
-    const logo = c.statusBrand && employer(c.statusBrand, 'label')
-    const pack = packCompany(c.statusPackTitle)
-    const status = logo && pack && logo !== pack ? '' : logo || pack
+    const logo = !c.statusGift && c.statusBrand && employer(c.statusBrand, 'label')
+    const pack = !c.statusGift && packCompany(c.statusPackTitle)
+    const visual = statusCompany(c)
+    const savedLabel = labelCompany(c)
+    const candidates = unique([logo || '',pack || '',visual,savedLabel])
+    const status = candidates.length === 1 ? candidates[0] : ''
     const direct = !ended && active.companies.length === 1 ? active.companies[0] : ''
     let badge = direct || (bio?.companies.length && !bio.blocked &&
       !list.some(s => s !== bio && s.ended) ? headlineBrand(c.bio) : '')
+    if (badge && /^alice$/iu.test(badge) && /(?:яндекс|yandex)[\s.]+alice/iu.test(c.bio)) badge='Яндекс Алиса'
     // Older model answers sometimes recognized the current team but could
     // not map its full name to a catalog entry. An explicit opening claim
     // plus that vote can supply a badge when separate ex-roles follow it.
@@ -665,7 +752,15 @@ function evaluate(c: Contact, list: Signal[]): Insight {
     }
     if (badge && !tool.test(badge) && !options.some(v => v !== badge))
       return {...answer('medium', 'Компания указана в профиле. Уточните место работы.', '', badge, true), badgeSource:'bio'}
+    if (!ended && !bio?.blocked && (candidates.length > 1 || status && options.some(v=>v!==status)))
+      return answer('conflict','В имени, профиле и статусе разные компании.', '', '', true)
     if (!ended && status && !bio?.blocked && !options.some(v => v !== status)) {
+      if (savedLabel && (visual || logo || pack))
+        return {...answer('medium','Компания совпадает в сохранённом имени и статусе.', '',status,true),badgeSource:'combined'}
+      if (savedLabel)
+        return {...answer('medium','Компания есть в сохранённом имени.', '',status,true),badgeSource:'saved'}
+      if (visual && !pack && !logo)
+        return {...answer('medium','Codex распознал компанию в статусе.', '',status,true),badgeSource:'packModel'}
       if (!logo) return {...answer('medium', 'Название набора указывает на компанию. Место работы не подтверждено.',
         '', status, true), badgeSource:'pack'}
       return {...answer('medium', 'В статусе Premium есть логотип. Место работы не подтверждено.', '', status, true), badgeSource:'status'}
@@ -723,7 +818,7 @@ export function acceptRow(contact: Contact, batch: Batch, row: Row): Contact | n
   if (ci && (!cs.some(s => has(s.companies, company)) ||
       cs.some(s => !has(s.companies, company) && (relation !== 7 || s.companies.length))) ||
       ri && !rs.every(s => has(s.roles, role))) return null
-  const proof: Proof = {relation}
+  const proof: Proof = {relation:list.every(s=>s.label) && list.some(s=>s.fragment.source==='hint') ? 5 : relation}
   if (!contact.manual.includes('company') && ci && [1, 7].includes(relation) &&
       supported(cs, company, 'companies', relation)) {
     proof.company = {value: company, grounds: cs.map(s => ({...s.fragment}))}
@@ -761,7 +856,10 @@ export function evidenceDetails(c: Contact, field: 'company' | 'role' = 'company
     origin === 'intro' ? 'В представлении' : 'Указано в профиле'
   const probable = field === 'company' && row.confidence === 'medium'
   const label = manual ? 'Подтверждено вами' : probable
-    ? row.badgeSource === 'pack' ? 'Вероятно, по набору эмодзи' :
+    ? row.badgeSource === 'combined' ? 'Совпали имя и статус' :
+      row.badgeSource === 'saved' ? 'В сохранённом имени' :
+      row.badgeSource === 'packModel' ? 'По статусу в Telegram' :
+      row.badgeSource === 'pack' ? 'Вероятно, по набору эмодзи' :
       row.badgeSource === 'status' ? 'Вероятно, по статусу' : 'Вероятно, по описанию'
     : value
     ? indirect ? 'По косвенным данным' : explicit
@@ -771,6 +869,14 @@ export function evidenceDetails(c: Contact, field: 'company' | 'role' = 'company
     manual ? 'Должность указана вручную.' : !value ? 'Должность не подтверждена.' :
     indirect ? 'Должность подтверждают независимые источники.' : 'Автор сам указал должность.'})
   if (!manual) {
+    if (field==='company' && ['saved','combined'].includes(row.badgeSource || ''))
+      lines.push({text:c.manual.includes('name') ? 'Имя изменено вами в Contact' : 'В ваших контактах Telegram'})
+    if (field==='company' && statusCompany(c) && statusCompany(c)===companyBadge(row) && !c.statusBrand) {
+      const finding=currentFinding(c)
+      if (finding?.basis!=='title') lines.push({text:'Значок статуса — '+companyBadge(row)})
+      if (finding?.basis!=='icon' && c.statusPackTitle && !packCompany(c.statusPackTitle))
+        lines.push({text:'Набор эмодзи «'+c.statusPackTitle+'»'})
+    }
     if (field === 'company' && c.statusBrand && employer(c.statusBrand, 'label') === companyBadge(row))
       lines.push({text:'Статус Premium — ' + companyBadge(row)})
     if (field === 'company' && c.statusPackTitle && companyBadge(row) && packCompany(c.statusPackTitle) === companyBadge(row))

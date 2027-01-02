@@ -20,6 +20,7 @@ export type ProfileItem = {
   issue?: 'peer' | 'panel' | 'changed' | 'unknown'
 }
 export type ProfileRun = {
+  includeStatuses?: boolean
   id: string
   previewOf?: string
   packsOnly?: true
@@ -38,6 +39,7 @@ type Result = {
   id: string
   bio: string
   username?: string
+  telegramContact?: boolean
   statusIcon?: string
   statusLabel?: string
   statusDocId?: string
@@ -69,7 +71,7 @@ export type ProfileProgress = {
 export const hasPeer = (c: Contact) => /^[1-9]\d{0,15}$/.test(c.tgId) && Number(c.tgId) < 2 ** 52
 const active = (d: Data, c: Contact) => !d.deleted[keyFor(c)] && !d.reviews?.[keyFor(c)]?.archived
 
-export function startProfiles(data: Data, prefs: Pick<ProfileRun, 'effort' | 'model' | 'instruction'>): Data {
+export function startProfiles(data: Data, prefs: Pick<ProfileRun, 'effort' | 'model' | 'instruction' | 'includeStatuses'>): Data {
   if (remaining(data.analysis) || data.profileRun) throw new Error('Сначала завершите текущую очередь.')
   const items = data.contacts.filter(c => active(data, c)).map((c): ProfileItem => ({
     id: c.id, tgId: c.tgId, updatedAt:c.updatedAt,
@@ -77,7 +79,8 @@ export function startProfiles(data: Data, prefs: Pick<ProfileRun, 'effort' | 'mo
   }))
   if (!items.some(i => i.state === 'queued')) throw new Error('Нет доступных профилей Telegram.')
   return {...data, analysis:undefined, profileRun: {id:crypto.randomUUID(), items,
-    prepared:0, effort:prefs.effort, model:prefs.model, instruction:prefs.instruction.trim()}}
+    prepared:0, effort:prefs.effort, model:prefs.model, instruction:prefs.instruction.trim(),
+    ...(prefs.includeStatuses && {includeStatuses:true})}}
 }
 
 // Restored retries can finish ahead of thousands of ordinary profiles.
@@ -193,6 +196,9 @@ function statusFields(card:Contact, result:Result) {
   const same = !!result.statusDocId && result.statusDocId === card.statusDocId
   const gift = result.statusDocId && (result.statusGift || (same && !result.statusPackTitle && card.statusGift))
   return {
+    ...(result.telegramContact !== undefined && {telegramContact: result.telegramContact}),
+    ...(card.statusFinding && (!same || gift || result.statusPackTitle && result.statusPackTitle!==card.statusPackTitle) &&
+      {statusFinding:undefined}),
     statusIcon:isPhoto(result.statusIcon) ? result.statusIcon : same ? card.statusIcon : undefined,
     statusBrand:gift ? undefined : (result.statusLabel && knownCompanies.get(companyKey(result.statusLabel))) ||
       (same ? card.statusBrand : undefined),

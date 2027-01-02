@@ -474,8 +474,47 @@ fn queue_counts(doc: &Value) -> Value {
     let count = |items: &[Value], state: &str| items.iter().filter(|v| v["state"] == state).count();
     let prepared = profiles["prepared"].as_u64().unwrap_or_default();
     let rest = &people[prepared.min(people.len() as u64) as usize..];
-    let (next, tail) = rest.split_at(rest.len().min(500));
+    let (next, later) = rest.split_at(rest.len().min(500));
     let run = &analysis["profiles"];
+    let tail = &data["catchUp"];
+    let in_tail = tail.is_object() && tail["runId"] == analysis["id"];
+    let metric = |key: &str| {
+        if in_tail {
+            tail[key].as_u64().unwrap_or_default()
+        } else {
+            0
+        }
+    };
+    let mut titles = HashSet::new();
+    let mut votes = 0;
+    let mut logos = 0;
+    let mut links = 0;
+    let mut pictured = 0;
+    for c in contacts {
+        let v = &c["statusFinding"];
+        if v["v"] == 1
+            && v["doc"] == c["statusDocId"]
+            && v["title"] == c["statusPackTitle"].as_str().unwrap_or("")
+            && c["statusGift"] != true
+            && c["statusIcon"].is_string()
+        {
+            votes += 1;
+            if v["company"].is_string() {
+                logos += 1;
+            }
+            if let Some(t) = v["title"].as_str().filter(|s| !s.is_empty()) {
+                titles.insert(t);
+            }
+        }
+        for r in c["chatRefs"].as_array().into_iter().flatten() {
+            links += 1;
+            if let Some(id) = r["id"].as_str() {
+                if data["chatPhotos"][id].is_string() {
+                    pictured += 1;
+                }
+            }
+        }
+    }
     let final_count = |name: &str| run[name].as_u64().unwrap_or_default();
     let repairs = ["next", "retries"]
         .iter()
@@ -486,7 +525,7 @@ fn queue_counts(doc: &Value) -> Value {
         .filter_map(|c| c["channelPosts"].as_array())
         .map(Vec::len)
         .sum();
-    json!({
+    let mut stats = json!({
         "outcome":"Ok", "version":env!("CARGO_PKG_VERSION"), "contacts":contacts.len(),
         "profileQueue":people.len(), "pending":count(people, "queued"),
         "previewsOnly":profiles["previewOf"].is_string(), "analysisSize":results.len(),
@@ -507,7 +546,7 @@ fn queue_counts(doc: &Value) -> Value {
         "unavailable":count(people, "unavailable"), "posts":posts,
         "prepared":prepared, "nextGroup":next.len(), "nextWaiting":count(next,"queued"),
         "sourceRepairs":repairs,
-        "readyLater":tail.len()-count(tail,"queued"),
+        "readyLater":later.len()-count(later,"queued"),
         "processedProfiles":final_count("loaded"),"processedPosts":final_count("posts"),
         "processedChannels":final_count("channels"),
         "processedUnavailable":run["unavailable"].as_array().map_or(0, Vec::len),
@@ -517,14 +556,31 @@ fn queue_counts(doc: &Value) -> Value {
         "modelAnswers":results.iter().filter(|r| r["state"]=="codex" && r["reused"]!=true).count(),
         "modelPending":count(results,"waiting"), "modelReview":count(results,"review"),
         "modelChanged":count(results,"changed"), "modelNoData":count(results,"empty")
-    })
+    });
+    stats["directory"] = json!({"addressBook":contacts.iter().filter(|c|c["telegramContact"]==true).count(),
+        "chatPhotos":data["chatPhotos"].as_object().map_or(0,|p|p.len()),"links":links,"pictured":pictured});
+    stats["extra"] = json!({
+        "phase":if in_tail {match tail["stage"].as_str(){
+            Some("directory")=>1,Some("icons")=>2,Some("cards")=>3,Some("done")=>4,_=>0
+        }}else{0},
+        "step":metric("bookStep"), "total":metric("total"),"checked":metric("checked"),"requests":metric("calls"),
+        "folder":metric("folderCount"),"groups":metric("matchedGroups"),"avatars":metric("groupAvatars"),
+        "directory":if in_tail {match tail["directory"].as_str(){
+            Some("ok")=>1,Some("partial")=>2,Some("skipped")=>3,_=>0
+        }}else{0},
+        "hits":metric("hits"),"profiles":metric("pendingCards"),
+        "packTitles":titles.len(),"covered":votes,"identified":logos
+    });
+    stats
 }
 
 pub fn run(mut context: tauri::Context<tauri::Wry>, dir: PathBuf, args: Vec<String>) {
-    if args
-        .first()
-        .is_some_and(|s| matches!(s.as_str(), "resume" | "previews" | "packs"))
-    {
+    if args.first().is_some_and(|s| {
+        matches!(
+            s.as_str(),
+            "resume" | "previews" | "packs" | "complete" | "directory"
+        )
+    }) {
         resume::request(dir, &args);
         return;
     }

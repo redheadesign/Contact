@@ -3,6 +3,7 @@ import { Button, Input } from '@heroui/react'
 import { X } from 'lucide-react'
 import { companyBrand, companyKey, companyLogoKey } from './companies'
 import { shieldPath, letterPath } from './statusMark'
+import { localMarks } from './companyMarks'
 import './company.css'
 
 export const CompanyLogos = createContext<Record<string, string>>({})
@@ -81,6 +82,8 @@ export function CompanyLogo({
               <path fill="none" stroke="white" strokeWidth="2" d="M20 10a8.3 8.3 0 1 1-4-5.3" />
               <path fill="white" d="M7.5 8.6 12 11.4 19.5 6l1 1.5-8.5 6.7-4.5-2.8z" />
             </>
+          ) : mark && localMarks.has(slug) ? (
+            localMarks.get(slug)
           ) : icon ? (
             <path fill="currentColor" transform="translate(4 4) scale(.6667)" d={icon.path} />
           ) : dots ? (

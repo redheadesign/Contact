@@ -200,6 +200,49 @@ try {
   assert.equal(await open('-103'), 'ok')
   assert.equal(await open('-104'), 'cancelled')
   assert.deepEqual(await page.evaluate(() => window.presses), ['info', 'info'])
+  await setup('')
+  const found=await page.evaluate(async rows=>{
+    const root=document.getElementById('column-left')
+    root.innerHTML='<button class="sidebar-tools-button btn-menu-toggle">Menu</button>'+
+      '<div hidden id="contacts-container"><div class="sidebar-header"><button class="sidebar-close-button">Back</button></div>'+
+      '<div class="scrollable" style="height:150px;overflow:auto"><div class="chatlist virtual-chatlist">'+rows+'</div></div></div>'
+    const toggle=root.querySelector('button'), panel=document.getElementById('contacts-container')
+    toggle.onclick=()=>{
+      toggle.innerHTML='<div class="btn-menu active"><div class="btn-menu-item"><i class="btn-menu-item-icon tgico-user">C</i></div></div>'
+      toggle.querySelector('.btn-menu-item').onclick=e=>{
+        e.stopPropagation()
+        toggle.textContent='Menu'
+        panel.hidden=false
+        panel.classList.add('active')
+      }
+    }
+    panel.querySelector('button').onclick=()=>panel.classList.remove('active')
+    const clock=Date.now
+    let t=100
+    Date.now=()=>t
+    try {
+      const read=()=>webkAddressBook(()=>false,async()=>{t+=150})
+      const result=await read()
+      const closed=!panel.classList.contains('active')
+      document.body.insertAdjacentHTML('beforeend','<div class="passcode-lock-screen">Locked</div>')
+      return {result,closed,locked:await read()}
+    } finally {Date.now=clock}
+  },row('42','One')+row('42','Duplicate')+row('-44','Group')+
+    row('45','Wrong peer').replace('class="peer-title" data-peer-id="45"','class="peer-title" data-peer-id="46"')+
+    row('51','Thread','data-thread-id="7"')+row('53','Hidden','hidden')+row('55','Last'))
+  assert.deepEqual(found,{result:{status:'ok',stage:6,saved:['42','55']},closed:true,locked:{status:'partial',stage:0,saved:[]}})
+  await setup('')
+  const portrait=await page.evaluate(()=>{
+    document.getElementById('column-center').innerHTML='<div class="chat active"><div class="topbar"><div class="chat-info">'+
+      '<div class="user-title"><span class="peer-title" data-peer-id="-7">Chat</span></div>'+
+      '<div class="avatar" data-peer-id="-7"><canvas width="50" height="50" class="avatar-photo"></canvas></div></div></div></div>'
+    const media=document.querySelector('canvas')
+    media.getContext('2d').fillRect(0,0,50,50)
+    const exact=webkGroupPortrait('-7')?.startsWith('data:image/jpeg;base64,')===true
+    media.parentElement.dataset.peerId='-8'
+    return {exact,other:!!webkGroupPortrait('-8'),stale:!!webkGroupPortrait('-7')}
+  })
+  assert.deepEqual(portrait,{exact:true,other:false,stale:false})
   assert.deepEqual(requests, [])
   console.log('OK: Web K folder, virtual pages, archive, group profile, forum, cancellation, no network')
 } finally {

@@ -173,6 +173,7 @@ struct Profile {
     id: Option<String>,
     bio: Option<String>,
     username: Option<String>,
+    telegram_contact: Option<bool>,
     status_icon: Option<String>,
     status_label: Option<String>,
     status_doc_id: Option<String>,
@@ -242,6 +243,9 @@ fn checked(page: Profile, id: &str, channel: Option<&str>) -> Reply<Value> {
     });
     if let Some(username) = page.username.as_deref().filter(|name| handle(name)) {
         result["username"] = json!(username);
+    }
+    if let Some(flag) = page.telegram_contact {
+        result["telegramContact"] = json!(flag);
     }
     if let Some(icon) = page.status_icon.as_deref().and_then(super::thumbnail) {
         result["statusIcon"] = json!(icon);

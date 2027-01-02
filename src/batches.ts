@@ -4,7 +4,7 @@ import { analyzeAll } from './review'
 import type { Batch, Effort, Row, Run, RunItem, RunProgress } from './batchTypes'
 
 export const batchSize = 500
-const versions = { rules: 3, dictionary: 3, decision: 1 }
+const versions = { rules: 4, dictionary: 4, decision: 1 }
 type Options = { cloud: boolean; effort: Effort; model?: string; instruction?: string; title?: string; notices?: string[]; profiles?: Run['profiles'] }
 
 const eligible = (data: Data, c: Contact) =>
@@ -19,6 +19,25 @@ function analysisInput(c:Contact, run:Run) {
     channelState:linked ? c.channelState : 'unknown' as const}
 }
 
+// Keep the completed run and its original evidence, answers, profile counts
+// and item order. Re-queue only active cards missing a validated response.
+export async function queueUnanswered(data:Data):Promise<Data> {
+  const run=data.analysis
+  if (!run?.cloud || run.stopped || remaining(run) || data.profileRun) throw Error('Разбор ещё не закончен.')
+  const seen=new Map(run.items.map(i=>[i.id,i]))
+  const waiting=new Map<string, RunItem>()
+  const cards=await Promise.all(data.contacts.map(async c=>{
+    const item=seen.get(c.id)
+    if (!item || !c.tgId || c.source==='Пример' || !eligible(data,c) || item.state==='codex' || item.state==='changed' ||
+      data.reviews?.[keyFor(c)]?.codexRevision || run.profiles?.unavailable.includes(c.id)) return c
+    const next={...c,extendedEvidence:true as const}
+    if(!hasCodexEvidence(analysisInput(next,run)))return c
+    waiting.set(c.id,{id:c.id,state:'waiting',rev:await revision(next,run)})
+    return next
+  }))
+  return {...data,contacts:cards,analysis:{...run,items:run.items.map(i=>waiting.get(i.id)??i)}}
+}
+
 // Identity, archive flags and review history never go to the provider. The
 // digest is only a local cache key. Re-ordering JSON keys on disk is harmless.
 function canonical(value: unknown): unknown {
@@ -30,8 +49,9 @@ function canonical(value: unknown): unknown {
 }
 async function revision(c: Contact, run: Run) {
   const { avatar: _, conferences: _groups, chatRefs: _refs, exportable: _export, updatedAt: _updated,
-    channelPosts, ...values } = c
-  const facts = { ...values, channelPosts: channelPosts?.map(({text, date, forwarded, authored, target}) =>
+    statusFinding: _statusFinding, telegramContact: _saved, channelPosts, ...values } = c
+  const facts = { ...values, ...(c.extendedEvidence && {telegramContact:_saved,statusFinding:_statusFinding}),
+    channelPosts: channelPosts?.map(({text, date, forwarded, authored, target}) =>
     ({text, date, forwarded, authored, target})) }
   // Preserve the revision contract of pending runs saved before a rule
   // change. A new run uses the current dictionary and cannot reuse old votes.
@@ -159,7 +179,7 @@ export async function processRun({ read, commit, signal, request, onProgress, so
       cards.push(card)
       inputs.push(input)
     }
-    const batch = makeBatch(inputs, retries > 0)
+    const batch = makeBatch(inputs, retries > 0 || inputs.every(c=>c.extendedEvidence))
     if (start.instruction) batch.instruction = start.instruction
     const updates = new Map<string, { before: Contact; after: Contact; hash: string }>()
     const unresolved = new Map<string, Contact>()
@@ -250,6 +270,16 @@ export async function processRun({ read, commit, signal, request, onProgress, so
     validSibling = start.items.some((t,i) => (ids ? ids.has(t.id) : i >= offset) &&
       t.state === 'codex' && !t.reused)
     return part(waiting, sourceBatch)
+  }
+  // A sparse tail spread across seven original groups still fits in one
+  // request. Smaller recovery batches include exact per-person code lists.
+  const tail=start.items.filter(i=>i.state==='waiting')
+  if (read().catchUp?.runId===start.id && read().catchUp?.stage==='cards') {
+    for(let i=0;valid() && i<tail.length;i+=64){
+      validSibling=false
+      await part(tail.slice(i,i+64),Math.floor(i/64)+1)
+    }
+    return
   }
   for (let i = 0; valid() && i < start.items.length; i += batchSize) {
     const group = start.items.slice(i, i + batchSize)

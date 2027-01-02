@@ -393,6 +393,11 @@ function* webkProfileSteps(id, channel, stop, retry = true, metrics, packs = fal
   // is blank. Keep it out of automatic archival until confirmed.
   const result = { status: 'ok', id, bio: about, ...(username ? { username } : {}), ...link,
     channelState: link ? 'available' : !about || user.pane.querySelector('.personal-channel') ? 'unknown' : 'none' }
+  // Web K renders AddContact for a regular user outside the address book.
+  // Absence of that row (including while loading) proves nothing. Read
+  // positive membership separately in the owner's actual Contacts list.
+  if (row(user.pane,'.row .tgico-addmember_filled') && !user.pane.classList.contains('is-me'))
+    result.telegramContact = false
   const status = user.pane.querySelector('.profile-name .peer-title .emoji-status')
   if (status && shown(status) && status.closest('[data-peer-id]')?.dataset.peerId === id) {
     let brand

@@ -6,7 +6,8 @@ import type { Effort, RunProgress } from './batchTypes'
 import { batchSize, remaining } from './batches'
 import { CodexOptions } from './CodexOptions'
 import { FilterSelect } from './FilterSelect'
-import { ProfileMeter, ProgressCard } from './RunProgress'
+import { CatchUpMeter, ProfileMeter, ProgressCard } from './RunProgress'
+import type { CatchUp } from './catchUp'
 import { dialogMessage, type ProfileProgress, type ProfileRun } from './profileQueue'
 import { Segment } from '#contact-list'
 import { Button, CheckField } from './Kit'
@@ -146,7 +147,7 @@ export function AnalysisConsent({ cloud, change, resume, collection = false }: {
       {collection ? 'Разрешаю отправить данные в Codex через OpenAI' : 'Разрешаю разбор в Codex через OpenAI'}
     </CheckField>
     <small>{collection
-      ? 'Фрагменты профиля, канала и до трёх постов, даты и инструкция. Только с разрешения Telegram и авторов. Чаты могут стать прочитанными. '
+      ? 'В OpenAI уйдут значки и названия наборов, фрагменты профиля, канала и до трёх постов, даты и инструкция. Только с разрешения Telegram и авторов. Чаты могут стать прочитанными. '
       : 'Только с согласия авторов. В OpenAI уйдут фрагменты текста, даты и инструкция. '}
       <Terms />
     </small>
@@ -160,7 +161,7 @@ export function AnalysisConsent({ cloud, change, resume, collection = false }: {
 }
 
 type Readiness = { eligible: number; unchecked: number }
-type ProfileAction = {queue?:ProfileRun; live?:ProfileProgress; start:()=>void; count:number; debugResume?:boolean;previews?:()=>void}
+type ProfileAction = {queue?:ProfileRun; live?:ProfileProgress; start:()=>void; count:number; debugResume?:boolean;previews?:()=>void;complete?:()=>void;extra?:CatchUp;report?:CatchUp}
 const plurals = new Intl.PluralRules('ru')
 const peopleLabel = (n:number) => {
   const form = plurals.select(n)
@@ -171,9 +172,10 @@ function Launch({size, readiness, run, profiles, repeat}: {
   size:number; readiness?:Readiness; run:(cloud:boolean)=>void; profiles?:ProfileAction; repeat:boolean
 }) {
   const prefs = useContext(Preferences)
-  const [mode, choose] = useState(profiles?.count ? 'web' : 'saved')
+  const [mode, choose] = useState(profiles?.complete ? 'complete' : profiles?.count ? 'web' : 'saved')
   const source = mode === 'web' && !profiles?.count ? 'saved' : mode
   const previews = source === 'previews' && !!profiles?.previews
+  const complete = source === 'complete' && !!profiles?.complete
   const local = source === 'local' || previews, deep = source === 'web'
   // A collection is still started only by its explicit primary action. Never
   // carry this default over to an unrelated analysis of saved cards.
@@ -182,10 +184,12 @@ function Launch({size, readiness, run, profiles, repeat}: {
   const cloud = deep ? collect : saved
   const modes:[string,string][] = [['saved','Только Codex'],['local','На устройстве']]
   if (profiles?.count) modes.unshift(['web','Telegram и Codex'])
+  if (profiles?.complete) modes.unshift(['complete','Статусы и оставшиеся контакты'])
   if (profiles?.previews) modes.push(['previews','Статусы и превью Telegram'])
   const start = () => {
     if (previews) return profiles.previews?.()
     if (!local && !cloud) return
+    if (complete) { allowSaved(false); return profiles.complete?.() }
     if (!deep) allowSaved(false)
     if (deep) profiles?.start()
     else run(!local)
@@ -200,7 +204,7 @@ function Launch({size, readiness, run, profiles, repeat}: {
         <FilterSelect label="Режим" options={modes} value={source}
           onChange={value => { if (value !== source) { allowSaved(false); choose(value) } }} />
       </div>
-      {!local && prefs && <Disclosure className="launch-config">
+      {!local && !complete && prefs && <Disclosure className="launch-config">
         <Disclosure.Heading>
           <Disclosure.Trigger aria-label="Настроить разбор">
             <span>Настройки Codex</span><span>{prefs.model || 'Авто'}</span><Disclosure.Indicator/>
@@ -214,17 +218,19 @@ function Launch({size, readiness, run, profiles, repeat}: {
       <AnalysisConsent cloud={collect} change={allowCollection} collection resume /> :
       <div className="cloud-option">
         <CheckField isSelected={saved} onChange={allowSaved}>Есть согласие каждого автора на разбор в OpenAI</CheckField>
-        <small>В Codex уйдут сохранённые фрагменты, даты и инструкция. <Terms/></small>
+        <small>{complete ? 'В Codex уйдут значки, названия наборов и фрагменты непроверенных профилей. Настройки прошлого разбора сохранятся. Чаты могут стать прочитанными. ' :
+          'В Codex уйдут сохранённые фрагменты, даты и инструкция. '}<Terms/></small>
       </div>}
     {source === 'saved' && readiness && <small role="status">С данными для Codex {number(readiness.eligible)} из {number(size)}</small>}
     {deep && profiles && profiles.count !== size && <small>С профилем Telegram {number(profiles.count)} из {number(size)}</small>}
     <Button variant="primary" className="primary launch-go" isDisabled={!local && !cloud} onPress={start}>
-      {previews ? 'Обновить превью' : deep ? 'Обновить и разобрать все' : 'Разобрать все'}
+      {complete ? 'Разобрать оставшиеся' : previews ? 'Обновить превью' : deep ? 'Обновить и разобрать все' : 'Разобрать все'}
     </Button>
   </section>
 }
 
-function Results({ summary, choose, scope, select }: {
+function Results({ summary, choose, scope, select, report }: {
+  report?: CatchUp
   summary: Summary; choose: FilterAction; scope?: Scope; select: (value: Scope) => void
 }) {
   const {groups, counts, run, index} = summary
@@ -264,11 +270,17 @@ function Results({ summary, choose, scope, select }: {
                   ['Открытый профиль сменился', diagnostics.changed], ['Другие пропуски', diagnostics.unknown],
                 ] as const).map(([name,value]) => value > 0 && <div key={name}><dt>{name}</dt><dd>{number(value)}</dd></div>)}
               </>}
+              {report?.runId===run.id && report.stage==='done' && <>
+                <div><dt>Проверено наборов</dt><dd>{number(report.titleCount)}</dd></div>
+                <div><dt>Разных значков</dt><dd>{number(report.checked)}</dd></div>
+                <div><dt>Значков с брендом</dt><dd>{number(report.hits)}</dd></div>
+                <div><dt>Партий значков</dt><dd>{number(report.calls)}</dd></div>
+              </>}
               {([
                 ['Новые ответы Codex', counts.codex - counts.reused], ['Сохранённые ответы', counts.reused],
                 ['Только на устройстве', counts.local], ['Нет данных для Codex', counts.empty],
                 ['Ожидают ответа',groups.pending.length],['Изменились',groups.changed.length],['Удалены',counts.missing],
-                ['Партий до 500 человек',Math.ceil(run.items.length/batchSize)],['Вызовов Codex',run.calls],
+                ['Партий до 500 человек',Math.ceil(run.items.length/batchSize)],['Запросов по профилям',run.calls],
               ] as const).map(([name,value]) => <div key={name}><dt>{name}</dt><dd>{number(value)}</dd></div>)}
               {!!run.tokens && <div><dt>Токенов по отчётам Codex</dt><dd>{number(run.tokens)}</dd></div>}
               {!!run.cloud && <div><dt>Модель</dt><dd>{run.model || 'Авто'}</dd></div>}
@@ -287,7 +299,7 @@ function Results({ summary, choose, scope, select }: {
         </Button>)}
     </section>
     {!!groups.empty.length && !remaining(run) && <small className="run-explainer">
-      В этих карточках пока нет сведений о работе. Codex их не проверял.
+      В этих карточках нет сведений о работе для отдельного разбора профиля.
     </small>}
     {(['company','role'] as const).map(field => {
       const facets = field === 'company' ? index.companies : index.roles
@@ -338,6 +350,11 @@ export function Analysis({ index, choose, photos, total, refresh, summary, missi
   profiles?: ProfileAction
 }) {
   const pending = remaining(summary?.run)
+  if (profiles?.extra) return <div className="analysis-body">
+    <CatchUpMeter state={profiles.extra} pending={pending} running={running} pause={pause} problem={problem}>
+      {!running && <Resume collection dialog={false} resume={resume} />}
+    </CatchUpMeter>
+  </div>
   if (profiles?.queue) return <div className="analysis-body">
     <ProfileMeter queue={profiles.queue} live={profiles.live} running={running} pause={pause} problem={problem}
       summary={summary} progress={progress}>
@@ -361,7 +378,7 @@ export function Analysis({ index, choose, photos, total, refresh, summary, missi
           {!!pending && !running && <Resume collection={!!summary.run.profiles} dialog={false} resume={resume} />}
         </ProgressCard>
         {summary.run.notices.map((text,i) => <small key={i}>{text}</small>)}
-        <Results summary={summary} select={select} scope={scope} choose={choose} />
+        <Results summary={summary} select={select} scope={scope} choose={choose} report={profiles?.report} />
         {!pending && tools}
         {!pending && run && <Disclosure className="run-again">
           <Disclosure.Heading>

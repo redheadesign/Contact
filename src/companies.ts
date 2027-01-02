@@ -54,7 +54,8 @@ employer(
 employer('СберТех', 'sber', 'sbertech', 'сбертехе', 'сбертеха')
 employer('JetBrains', 'jetbrains')
 employer('Ozon', 'ozon', 'озон', 'озоне', 'озона', 'ozon.ru')
-employer('Ozon Банк', 'ozon', 'озон банк', 'ozon bank')
+employer('Ozon Банк', 'ozon', 'озон банк', 'ozon bank', 'ozon банке', 'озон банке', 'ozon банка', 'ozon bank atm')
+employer('Ozon Tech', 'ozon', 'озон тех', 'ozontech')
 employer('Авито', 'avito', 'avito', 'avito.ru')
 employer('Авито Тех', 'avito', 'avito tech')
 employer('Wildberries', 'wb', 'вайлдберриз', 'wb', 'wildberries.ru')
@@ -71,6 +72,35 @@ employer('Mail.ru Group', 'maildotru')
 employer('Amazon', 'amazon')
 employer('AWS', 'amazon', 'amazon web services')
 employer('HeadHunter', 'headhunter', 'hh.ru', 'hh', 'хедхантер')
+employer('Альфа Инвестиции','alfa','альфа инвестициях','alfa investments','альфа-инвестиции')
+employer('МТС Финтех','mts','mts fintech','мтс финтехе')
+employer('МТС Банк','mts','mts bank','мтс банке','мтс-банк')
+employer('Магнит','magnit','magnit','магните','магнита')
+employer('Магнит Финтех','magnit','magnit omni fintech','magnit fintech','магнит омни финтех')
+employer('ВТБ','vtb','vtb','втб банк','банк втб','vtb bank')
+employer('Райффайзенбанк','raiffeisen','райффайзен','райффайзенбанке','raiffeisen','raiffeisen bank')
+employer('Рокетбанк','rocketbank','рокетбанке','рокетбанка','rocketbank','rocket bank')
+employer('ВкусВилл','vkusvill','вкусвилле','вкусвилла','vkusvill','вкусвилл.ру')
+employer('Газпром нефть','gpn','газпромнефть','газпром нефти','gazprom neft','gpn')
+employer('Tabby','tabby','tabby.ai')
+employer('Navio','navio','navio.auto')
+employer('Brand Analytics','brandanalytics','brandanalytics')
+employer('Blue Ant','blueant','blue-ant')
+employer('JAMI LUP','jamilup','jami.lup')
+employer('Sputnik8','sputnik8','спутник8','sputnik8.com')
+employer('Яндекс Доставка','yandex','yandex dostavka','yandex delivery','яндекс доставке')
+employer('Яндекс Про','yandex','yandex pro','яндекс pro')
+employer('Яндекс Недвижимость','yandex','yandex proptech','яндекс недвижимости')
+employer('Яндекс Поиск','yandex','yandex search','яндекс поиске')
+employer('Яндекс Алиса','alice','yandex alice','яндекс алисе','яндекс alice','yandex алиса')
+employer('Яндекс Такси','yandex','yandex taxi','яндекс.такси')
+employer('Яндекс Еда','yandex','яндекс еде','яндекс еде b2b','яндекс еда b2b','yandex eats')
+employer('Россельхозбанк','rshb','рсхб','rosselkhozbank','rshb','россельхозбанке')
+employer('Kokoc Group','kokoc','kokocgroup','кокос групп')
+
+// Several unrelated businesses have these names. Use a neutral monogram
+// without turning them into a keyword for inferring employment.
+const monograms = new Map([['aide','aide'],['lb group','lbgroup']])
 
 function lookup(key: string) {
   return employers.get(key.replace(/\s*[-‐‑‒–—−]\s*/g, '-'))
@@ -106,22 +136,40 @@ export function companyLogoKey(name: string, library: Record<string, string> = {
 
 const marks = new Map(
   Object.entries({
-    yandex: ['#fc3f1d', 'Я'],
+    yandex: ['#fc3f1d', ''],
+    alice: ['#7845ff', ''],
     sber: ['#11a452', ''],
     tbank: ['#ffdd2d', ''],
-    ozon: ['#005bff', 'O'],
+    ozon: ['#005bff', ''],
     avito: ['#ffffff', ''],
-    wb: ['#be0ec6', 'wb'],
+    wb: ['#be0ec6', ''],
     alfa: ['#ef3124', ''],
-    mts: ['#ff0032', 'мтс'],
+    mts: ['#ff0032', ''],
+    vtb: ['#ffffff', ''],
+    raiffeisen: ['#fee600', ''],
+    rocketbank: ['#171717', ''],
+    vkusvill: ['#2dbe64', ''],
+    gpn: ['#0079c1', ''],
+    magnit: ['#e30613', ''],
+    tabby: ['#6cff93', ''],
+    navio: ['#1a245b', ''],
+    brandanalytics: ['#ffffff', ''],
+    blueant: ['#2064f3', ''],
+    jamilup: ['#f8ccf1', ''],
+    sputnik8: ['#ff5828', ''],
     microsoft: ['#ffffff', ''],
-    amazon: ['#232f3e', 'a'],
-    headhunter: ['#e60019', 'hh'],
+    amazon: ['#232f3e', ''],
+    headhunter: ['#e60019', ''],
+    kokoc: ['#151515', ''],
+    rshb: ['#027447', ''],
+    aide: ['#435787', ''],
+    lbgroup: ['#614795', ''],
   }),
 )
 export function companyBrand(name: string) {
   const key = companyKey(name),
     entry = lookup(key),
-    slug = entry?.slug ?? key
-  return { slug, icon: brands.get(slug), mark: entry && marks.get(slug) }
+    monogram = monograms.get(key),
+    slug = entry?.slug ?? monogram ?? key
+  return { slug, icon: brands.get(slug), mark: (entry || monogram) ? marks.get(slug) : undefined }
 }

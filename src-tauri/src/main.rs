@@ -504,6 +504,7 @@ fn main() {
         assistant::lookup::codex_lookup,
         assistant::lookup::open_professional_source,
         assistant::codex_analyze,
+        assistant::statuses::codex_statuses,
         assistant::codex_cancel,
         assistant::codex_status,
         assistant::codex_models,
@@ -521,6 +522,7 @@ fn main() {
         web_login::telegram_web_person,
         web_login::telegram_web_group,
         web_members::telegram_web_groups,
+        web_members::directory::telegram_web_directory,
         web_members::telegram_web_members,
         web_members::telegram_web_cancel,
         telegram::telegram

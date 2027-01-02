@@ -1,0 +1,45 @@
+import type {ReactElement} from 'react'
+
+// Optical variants for a 24-unit circle. Keep the geometry local so opening
+// a private contact never makes a request to an employer or a logo service.
+export const localMarks = new Map<string,ReactElement>([
+  ['yandex', <path fill="#fff" d="M17 3.8v16.4h-3V6.1h-1.4c-2.3 0-3.5 1.1-3.5 3 0 2 1.1 3 3.3 4.5l.8.5-4 6.1H5.9l3.7-5.5C7.2 13.1 6 11.6 6 9.2c0-3.4 2.4-5.4 6.5-5.4Z"/>],
+  ['alice', <path fill="#fff" d="M12 4c2.6 0 8.6 9.4 8.1 11.8C19.5 19 4.5 19 3.9 15.8 3.4 13.4 9.4 4 12 4Z"/>],
+  ['ozon', <path fill="#fff" fillRule="evenodd" transform="rotate(-20 12 12)" d="M2.6 12a9.4 7.5 0 1 0 18.8 0 9.4 7.5 0 1 0-18.8 0Zm4 0a5.4 3.8 0 1 0 10.8 0 5.4 3.8 0 1 0-10.8 0Z"/>],
+  ['wb', <path fill="#fff" fillRule="evenodd" d="M1.9 8.2h2.5L5.7 14l1.5-5.8h2.3l1.4 5.8 1.3-5.8h2.4l-2.4 8.5H9.8L8.3 11l-1.5 5.7H4.4zm12.9-2.9h2.5V9a3 3 0 0 1 2.2-.9c4.8 0 4.8 8.9 0 8.9a3 3 0 0 1-2.2-1v.7h-2.5zm2.4 7.2a1.8 2.1 0 1 0 3.6 0 1.8 2.1 0 1 0-3.6 0"/>],
+  ['mts', <path fill="#fff" d="M4.6 6h2.3l1.8 3.6L10.4 6h2.2v6h-1.7V8.6l-1.6 3H8l-1.7-3V12H4.6zm8.9 0h6.2v1.5h-2.2V12h-1.8V7.5h-2.2zm6.2 9.1h-1.8q-.3-1-1.6-1c-2.1 0-2.1 3.6 0 3.6q1.3 0 1.6-1h1.8q-.4 2.3-3.5 2.3c-4.9 0-4.9-6.3 0-6.3q3.1 0 3.5 2.4"/>],
+  ['vtb', <path fill="#009ce0" d="M7 6h14l-1.1 3H5.9zm-1.6 4.5h14l-1.1 3h-14zm-1.6 4.5h14l-1.1 3h-14z"/>],
+  ['raiffeisen', <path fill="#2b2d33" d="m12 9.7-1.5-1.5.7-.7-2.9-2.9C6.5 2.8 3.5 5 3.4 8.2l.7-.7L7 10.4l.7-.7V7.6l.9.9v2.3L9.8 12l-5.9 5.8L6.2 20l5.8-5.7 5.8 5.7 2.3-2.2-5.9-5.8 1.2-1.2V8.5l.9-.9v2.1l.7.7 2.9-2.9.7.7C20.5 5 17.5 2.8 15.7 4.6l-2.9 2.9.7.7z"/>],
+  ['tabby', <path fill="#111" d="M9 4.5h4.2v3H18v3.1h-4.8v1.2H18V15h-4.8c.1 1.8 1.7 2.1 4.8.8v3.4c-5.9 2.5-9-.2-9-4.2H6l-.1-3.2H9v-1.2H5.8l-.2-3.1H9z"/>],
+  ['blueant', <path fill="none" stroke="#fff" strokeWidth="1.45" strokeLinejoin="miter" d="m8.2 3.2 2 2m3.6 0 2-2M12 3.2 8.6 6.6l3.4 3.5 3.5-3.5zM8 11l4 4 3.5 3.4-3.5 3.3-3.4-3.3L12 15M8 14l1.9-1.8M12 10l4 4m-1.9-1.9L16 10.2"/>],
+  ['jamilup', <path fill="#fa133c" fillRule="evenodd" d="M2.5 8.5h3.1v4.4h1.6v2.6H2.5zm5.1 0h3v3.8q.6 1.1 1.2 0V8.5h3v4c0 4.5-7.2 4.5-7.2 0zm7.7 0h4c3.5 0 3.5 5.3 0 5.3h-1v1.7h-3zm3 2v1.3h.4c.9 0 .9-1.3 0-1.3z"/>],
+  ['magnit', <path fill="#fff" d="M8 4h11v14h-2.6V6.5H8A1.5 1.5 0 0 0 6.5 8v9.5h7.6L16 20H4V8a4 4 0 0 1 4-4zm.3 4h2.3l1.5 2.5L13.5 8h1.8v7.9h-2.1v-4.1l-1.3 2.3-1.5-2.3v4.1H8.3Z"/>],
+  ['vkusvill', <path fill="none" stroke="#fff" strokeWidth="3" strokeLinejoin="round" d="M3.3 7.1h4.6l3.9 9.9L16 7h1.2c3.2 0 3.1 4 .5 4.6 3.8 0 3.2 5.4-.7 5.4h-3"/>],
+  ['gpn', <path fill="#fff" fillRule="evenodd" d="M12 1.5c-3.5 4.8-4 8.3-1.5 12-.6-3.3.8-5.8 1.5-6.9.7 1.1 2.1 3.6 1.5 6.9 2.5-3.7 2-7.2-1.5-12zm0 7.6q-2.4 4.1 0 6.1 2.4-2 0-6.1zM4.5 12h4.2c.2 2 1.5 3.5 3.3 4.2l4.8-4.2 2.6 2.7-7.1 6.2H4.5zm2.8 4.5v2.1h3.1z"/>],
+  ['navio', <path fill="#fff" d="M4 17V7h3.7l8.4 8.1V7H20v10h-4L7.8 9v8z"/>],
+  ['brandanalytics', <g fill="none" strokeWidth="1.85">
+    <path stroke="#5881c1" d="M10 8a6.4 6.4 0 0 1 8.5 6.1V20m-2.6-.6A6.4 6.4 0 0 1 5.6 14v-3.2"/>
+    <path stroke="#8ac549" d="M8.25 3.2V14a3.75 3.75 0 1 0 3.75-3.75A3.75 3.75 0 0 0 8.25 14"/>
+  </g>],
+  ['kokoc', <g fill="white">
+    <path stroke="white" fill="none" strokeWidth="2" d="M7.4 7.4v9.2M7.4 12H12l4.6 4.6m-4.6-4.6 4.6-4.6"/>
+    {[7.4,12,16.6].flatMap(x=>[7.4,12,16.6].map(y=>
+      <circle key={x+'-'+y} cx={x} cy={y} r={x===12&&y!==12 || x===16.6&&y===12 ? 1.45 : 2.08}/>))}
+    <path stroke="white" strokeWidth="2" strokeLinecap="round" d="M3 12h.1M21 12h-.1M12 3v.1M12 21v-.1"/>
+  </g>],
+  ['rshb', <g fill="#f8c243">
+    <path d="M12 2q-3.6 4 0 7 3.6-3 0-7M6 4.8v4.4l5 4.2V9zm12 0v4.4l-5 4.2V9zm-12 6v4.1l5 4.2v-4zm12 0v4.1l-5 4.2v-4z"/>
+    <path d="M3 9v6l7.8 6.4v-1.6l-6.3-5.3V10zm18 0v6l-7.8 6.4v-1.6l6.3-5.3V10z"/>
+  </g>],
+  ['aide', <path fill="#fff" fillRule="evenodd" d="M3.3 17.4 8 6.6h2.7l4.6 10.8h-3l-.9-2.3H7.2l-.9 2.3zm4.8-4.6h2.5L9.3 9.5zM16.5 7h3v2.4h-3zm0 3.4h3v7h-3z"/>],
+  ['lbgroup', <path fill="#fff" fillRule="evenodd" d="M4 7h2.8v7.5h3.8V17H4zm7.6 0H16c4.2 0 4.7 3.7 2.5 4.8 3.2 1.1 2.3 5.2-2 5.2h-4.9zm2.6 2.1v1.8H16q1.9-.9 0-1.8zm0 3.8v2h2q2.2-1 0-2z"/>],
+  ['headhunter', <g fill="white">
+    {[0,8.7].map(x=><path key={x} transform={'translate('+x+' 0)'} d="M4 6h2v4.2C8 8.1 11.3 9 11.3 12v5.5H9.2V13c0-2.7-3.2-2.5-3.2.1v4.4H4z"/>)}
+  </g>],
+  ['amazon', <g>
+    <path fill="white" fillRule="evenodd" d="M7.3 7c.8-4.3 9.7-4.3 9.7.7v5l.8 1.4-2.2 1.5-1.1-1.2c-4.5 3.5-9-.1-7-3.8 1-1.7 3.4-2 6.5-2.2v-.7c0-2-3.1-2.1-3.7-.1zm6.7 3.2c-2.1.1-3.6.7-3.6 2.2 0 2.6 3.6 1.8 3.6-1z"/>
+    <path fill="#ff9900" d="M3 16q8 4 16 .3Q12 23 3 16m13.6-.1q4-1.5 4.1-.4Q21 17 19 19l.4-2.8z"/>
+  </g>],
+  ['rocketbank', <path fill="#fff" fillRule="evenodd" d="M8 16 6.7 14l-3.1-.6 3.9-4.1h2.1Q14 3.5 20.7 3.5q0 6.6-5.9 11v2.1l-4.1 3.8-.6-3.1L8 16zm5-7a2 2 0 1 0 4 0 2 2 0 1 0-4 0zm-5.6 8.3-2.1-.6L3 21l4.4-2z"/>],
+  ['sputnik8', <path fill="#fff" fillRule="evenodd" d="M12 3c5.8 0 8.1 5.3 4 8.6C21 14.4 18.6 21 12 21S3 14.4 8 11.6C4 8.3 6.2 3 12 3zm0 3a2.1 2.2 0 1 0 0 4.4A2.1 2.2 0 1 0 12 6zm0 7a2.7 2.4 0 1 0 0 4.8A2.7 2.4 0 1 0 12 13z"/>],
+])

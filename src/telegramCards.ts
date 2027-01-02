@@ -2,7 +2,7 @@ import { fromProfile, handle, uniq, type Contact, type Group, type Profile } fro
 import type { Hit, Page } from './api'
 import { isPhoto } from './photos'
 
-export type Member = Pick<Hit, 'id' | 'name' | 'username' | 'avatar' | 'bio'> & {
+export type Member = Pick<Hit, 'id' | 'name' | 'username' | 'avatar' | 'bio' | 'telegramContact'> & {
   chats: Map<string, string>
 }
 export type ImportOptions = {
@@ -21,7 +21,7 @@ export function withGroup(hit: Hit, group: Group & { webPeerId?: string }): Hit 
 // titles too, so retain their IDs separately, even if they share a filter.
 export function mergeMembers(people: Map<string, Member>, chat: Group, page: Omit<Page, 'next'>) {
   if (page.access === 'denied') return 'Список участников недоступен'
-  for (const { id, name, username, avatar, bio } of page.items) {
+  for (const { id, name, username, avatar, bio, telegramContact } of page.items) {
     let member = people.get(id)
     if (!member) {
       member = { id, name, username: handle(username), chats: new Map() }
@@ -30,6 +30,7 @@ export function mergeMembers(people: Map<string, Member>, chat: Group, page: Omi
     if (!member.username) member.username = handle(username)
     if (!member.avatar && avatar) member.avatar = avatar
     if (!member.bio && bio) member.bio = bio
+    if (telegramContact !== undefined) member.telegramContact = telegramContact
     member.chats.set(chat.id, chat.title)
   }
   if (page.access === 'hidden') return 'Telegram скрывает часть участников'

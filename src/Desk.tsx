@@ -54,6 +54,7 @@ import { WebImport } from './WebImport'
 import { connectWeb } from './webConnection'
 import { hasPeer, startPreviews, startProfiles, type ProfileProgress } from './profileQueue'
 import { watchRequest } from './debugResume'
+import { activeCatchUp, applyDirectory, runCatchUp, startCatchUp, type DirectoryReply } from './catchUp'
 import { codexPauseMessage, runProfilePipeline } from './profilePipeline'
 import { LocalPhotos } from './parts'
 import { collectPhotos, type Photo } from './photos'
@@ -138,11 +139,11 @@ export function Desk(props: {
   const search = (c: Contact, f: Filters) => matchesIndexed(c, f, index.byId.get(c.id)!)
   const [tab, go] = useState<'contacts' | 'tg'>('contacts'),
     [ready, online] = useState(false)
-  const [page, open] = useState<Page | undefined>(() => native && (db.profileRun || remaining(db.analysis)) ? 'analysis' : undefined),
+  const [page, open] = useState<Page | undefined>(() => native && (db.profileRun || remaining(db.analysis) || activeCatchUp(db)) ? 'analysis' : undefined),
     [pending, view] = useState<Contact>(empty),
     [warn, warning] = useState('')
   const readiness = useMemo(() => {
-    if (page !== 'analysis' || data.profileRun || remaining(data.analysis) || !active.length) return
+    if (page !== 'analysis' || data.profileRun || activeCatchUp(data) || remaining(data.analysis) || !active.length) return
     return {
       eligible: active.filter(hasCodexEvidence).length,
       unchecked: active.filter(c => !data.reviews?.[keyFor(c)]?.codexRevision).length,
@@ -322,7 +323,7 @@ export function Desk(props: {
   }, [request])
   const jump = (t: typeof tab) => {
     if (working.current) return
-    if (t === 'tg' && latest.current.profileRun && controller.current) {
+    if (t === 'tg' && (latest.current.profileRun || activeCatchUp(latest.current)) && controller.current) {
       navigate('analysis')
       notify('Приостановите обновление профилей.')
       return
@@ -364,6 +365,10 @@ export function Desk(props: {
   function pauseAnalysis() {
     if (!controller.current) return
     controller.current.abort()
+    if (activeCatchUp(latest.current)?.stage==='directory') {
+      void invoke('telegram_web_cancel').catch(()=>{})
+      return
+    }
     if (latest.current.profileRun) {
       setProfileMeter(value => value && {...value, phase:'pausing'})
       void invoke('telegram_web_cancel').catch(() => {})
@@ -375,7 +380,8 @@ export function Desk(props: {
     void invoke('codex_cancel', {kind:'analyze'}).catch(() => {})
   }
   useEffect(() => () => {
-    if (controller.current && latest.current.profileRun) void invoke('telegram_web_cancel').catch(() => {})
+    if (controller.current && (latest.current.profileRun || activeCatchUp(latest.current)?.stage==='directory'))
+      void invoke('telegram_web_cancel').catch(() => {})
     controller.current?.abort()
     controller.current = null
   }, [])
@@ -387,26 +393,59 @@ export function Desk(props: {
     open('analysis')
     void task(()=>save(startPreviews(db,packsOnly),true),()=>void resumeAnalysis())
   }
+  async function readDirectory(runId:string,signal:AbortSignal) {
+    await connectWeb(signal,()=>{throw Error('Для обновления чатов войдите в Telegram.')})
+    signal.throwIfAborted()
+    return invoke<DirectoryReply>('telegram_web_directory',{runId})
+  }
+  function completeAnalysis(directoryOnly=false) {
+    if (working.current || controller.current || demo || latest.current!==db || !db.analysis) return
+    setProblem('')
+    selectScope()
+    open('analysis')
+    if (directoryOnly) {
+      const handle=new AbortController()
+      controller.current=handle
+      setRunning(true)
+      void task(async()=>{
+        try {
+          const result=await readDirectory(db.analysis!.id,handle.signal)
+          if (handle.signal.aborted || controller.current!==handle) return
+          if (latest.current===db) await save(applyDirectory(db,result))
+        } finally {
+          if (controller.current===handle) {controller.current=null;setRunning(false)}
+        }
+      })
+    } else if (activeCatchUp(db)) void resumeAnalysis()
+    else void task(()=>save(startCatchUp(db),true),()=>void resumeAnalysis())
+  }
   useEffect(()=>{
     const previous=db.analysis
     if (!native || demo || !updates.debug || !updates.unattended || updates.next || hasPass || busy ||
         request || changes || running || tab!=='contacts' || page && page!=='analysis' ||
-        db.profileRun || !previous?.profiles || remaining(previous) || previous.stopped) return
-    let packsOnly=false
+        db.profileRun || !previous?.profiles || remaining(previous) && !activeCatchUp(db) || previous.stopped) return
+    let taskName=''
     return watchRequest(previous.id,previous.items.length,async (runId,pending)=>{
-      packsOnly=await invoke<boolean>('debug_resume_tick',{runId,pending,task:'packs'})
-      return packsOnly || invoke<boolean>('debug_resume_tick',{runId,pending,task:'previews'})
-    },()=>collectPreviews(packsOnly))
+      const tasks=activeCatchUp(db) ? ['complete'] : ['complete','directory','packs','previews']
+      for (const task of tasks) {
+        if (task==='complete' && !previous.cloud) continue
+        if (await invoke<boolean>('debug_resume_tick',{runId,pending,task})) {
+          taskName=task
+          return true
+        }
+      }
+      return false
+    },()=>taskName==='complete'||taskName==='directory' ? completeAnalysis(taskName==='directory') : collectPreviews(taskName==='packs'))
   },[db,native,demo,hasPass,updates.debug,updates.unattended,updates.next,busy,request,changes,running,tab,page])
 
   function startProfileAnalysis() {
     if (working.current || controller.current || demo) return
     setProblem('')
     selectScope()
-    void task(() => save(startProfiles(data,{model,effort,instruction})), () => void resumeAnalysis())
+    void task(() => save(startProfiles(data,{model,effort,instruction,includeStatuses:true})), () => void resumeAnalysis())
   }
   async function resumeAnalysis() {
-    if (controller.current || demo || (!latest.current.profileRun && !remaining(latest.current.analysis))) return
+    if (controller.current || demo || (!latest.current.profileRun && !remaining(latest.current.analysis) && !activeCatchUp(latest.current))) return
     const handle = new AbortController()
     controller.current = handle
     setProblem('')
@@ -427,7 +466,12 @@ export function Desk(props: {
         const next = apply(base)
         if (next !== base) await save(next,false,true)
       }
+      const complete=()=>runCatchUp({read,commit,signal:handle.signal,request:analyze,onProgress,
+        readDirectory:id=>readDirectory(id,handle.signal),
+        recognize:sheet=>invoke('codex_statuses',{sheet,effort:read().analysis?.effort,
+          ...(read().analysis?.model && {model:read().analysis?.model})})})
       if (latest.current.profileRun) {
+        const includeStatuses=latest.current.profileRun.includeStatuses && !latest.current.profileRun.previewOf
         await runProfilePipeline({
           read,commit,analyze,onProgress,signal:handle.signal,connect:connectWeb,
           progress:value=>{ if (controller.current === handle) setProfileMeter(value) },
@@ -445,6 +489,13 @@ export function Desk(props: {
             setProblem(codexPauseMessage(error))
           }},
         })
+        if (includeStatuses && !handle.signal.aborted && !read().profileRun && read().analysis?.cloud &&
+            !remaining(read().analysis) && !read().analysis?.stopped) {
+          await commit(d=>startCatchUp(d))
+          await complete()
+        }
+      } else if (activeCatchUp(read())) {
+        await complete()
       } else {
         await processRun({read,commit,signal:handle.signal,request:analyze,onProgress})
       }
@@ -469,7 +520,7 @@ export function Desk(props: {
   }
   function runAnalysis(cloud: boolean, incoming?: Contact[], notices: string[] = []) {
     if (working.current || demo) return
-    if (data.profileRun || remaining(data.analysis)) {
+    if (data.profileRun || remaining(data.analysis) || activeCatchUp(data)) {
       navigate('analysis')
       notify('Сначала завершите текущий разбор.')
       return
@@ -572,7 +623,7 @@ export function Desk(props: {
   const saved = data.contacts.some((c) => c.id === selectedId)
   // A paused run owns a fixed set of contacts. Manual saves may still be
   // made, but a second analysis cannot replace the saved checkpoint.
-  const canAnalyzeSelection = !data.profileRun && !remaining(data.analysis)
+  const canAnalyzeSelection = !data.profileRun && !remaining(data.analysis) && !activeCatchUp(data)
   // Keep old local message links on saved cards only.
   const post = saved && data.desktopPosts?.[current.tgId]
   const fromChat = async (p: Hit, g: Group) => {
@@ -663,7 +714,7 @@ export function Desk(props: {
   }
   function startPhotos(target?: string) {
     if (working.current) return
-    if (data.profileRun && controller.current) {
+    if ((data.profileRun || activeCatchUp(data)) && controller.current) {
       navigate('analysis')
       notify('Приостановите обновление профилей.')
       return
@@ -843,7 +894,7 @@ export function Desk(props: {
               )}
               {screen && (
                 <Pane key={screen === 'profile' ? current.id : screen} name={screen}
-                  title={screen === 'analysis' && summary && !data.profileRun ? 'Сводка' : !page && scope ? 'Сводка' : titles[screen]}
+                  title={screen === 'analysis' && summary && !data.profileRun && !activeCatchUp(data) ? 'Сводка' : !page && scope ? 'Сводка' : titles[screen]}
                   back={page || scope ? back : undefined}>
                   {page === 'processing' && !msg && <PreparingAnalysis />}
                   {page === 'assistant' && <CodexChat contacts={active} index={index} history={dialogue}
@@ -855,6 +906,9 @@ export function Desk(props: {
                   {page === 'analysis' && <Analysis run={active.length ? runAnalysis : undefined} index={index} photos={photoCount} total={totalTg}
                     profiles={!demo ? {queue:data.profileRun, live:profileMeter, count:active.filter(hasPeer).length,
                       start:startProfileAnalysis,
+                      extra:activeCatchUp(data),
+                      report:data.catchUp,
+                      complete:data.analysis?.profiles && data.analysis.cloud && !data.analysis.stopped ? ()=>completeAnalysis() : undefined,
                       previews:data.analysis?.profiles && !data.analysis.stopped ? ()=>collectPreviews() : undefined,
                       debugResume:!!updates.debug && !busy && !request && !changes && !hasPass && !updates.next
                     } : undefined}

@@ -31,7 +31,10 @@ fn scoped_ticket(run: &str, pending: usize, task: &str) -> Option<Ticket> {
     {
         return None;
     }
-    if !matches!(task, "resume" | "previews" | "packs") {
+    if !matches!(
+        task,
+        "resume" | "previews" | "packs" | "complete" | "directory"
+    ) {
         return None;
     }
     let endpoint = format!("{task}-v1/{}/{run}/{pending}", env!("CARGO_PKG_VERSION"));
@@ -80,9 +83,18 @@ fn checked_ticket(doc: &Value, count: usize, task: &str) -> Option<Ticket> {
         return authorized(doc, count);
     }
     let model = &doc["data"]["analysis"];
+    let tail = &doc["data"]["catchUp"];
+    let current = tail.is_object() && tail["runId"] == model["id"] && tail["stage"] != "done";
+    let in_tail = task == "complete"
+        && current
+        && tail["stage"] == "cards"
+        && model["profiles"].is_object()
+        && model["stopped"] != true;
     if doc.get("pass").is_some()
         || !doc["data"]["profileRun"].is_null()
-        || !finished(model)
+        || (current && task != "complete")
+        || (task == "complete" && model["cloud"] != true)
+        || (!in_tail && !finished(model))
         || model["items"].as_array()?.len() != count
     {
         return None;
@@ -102,7 +114,11 @@ async fn send_once(target: &Ticket) -> io::Result<()> {
 
 pub(super) fn request(dir: PathBuf, args: &[String]) {
     let handle = || -> Option<&'static str> {
-        let [_, raw] = args else { return None };
+        let raw = match args {
+            [cmd, raw, flag] if cmd == "complete" && flag == "--codex" && super::opted_in() => raw,
+            [cmd, raw] if cmd != "complete" => raw,
+            _ => return None,
+        };
         let pending = raw.parse::<usize>().ok()?;
         if pending.to_string() != *raw
             || cfg!(debug_assertions)
@@ -172,6 +188,27 @@ pub async fn debug_resume_tick(
 mod tests {
     use super::*;
     const ID: &str = "12345678-4321-4321-8321-000000000001";
+    #[test]
+    fn completion_needs_a_prior_cloud_run_and_its_own_ticket() {
+        let mut doc =
+            json!({"data":{"analysis":{"id":ID,"items":[{"state":"empty"}],"profiles":{}}}});
+        let local = checked_ticket(&doc, 1, "directory").unwrap();
+        assert!(checked_ticket(&doc, 1, "complete").is_none());
+        doc["data"]["analysis"]["cloud"] = json!(true);
+        assert_ne!(
+            local.proof,
+            checked_ticket(&doc, 1, "complete").unwrap().proof
+        );
+        assert!(checked_ticket(&doc, 2, "complete").is_none());
+        doc["data"]["analysis"]["items"][0]["state"] = json!("waiting");
+        assert!(checked_ticket(&doc, 1, "complete").is_none());
+        doc["data"]["catchUp"] = json!({"runId":ID,"stage":"cards"});
+        assert!(checked_ticket(&doc, 1, "complete").is_some());
+        assert!(checked_ticket(&doc, 1, "directory").is_none());
+        doc["pass"] = json!(true);
+        assert!(checked_ticket(&doc, 1, "complete").is_none());
+    }
+
     #[test]
     fn previews_are_scoped_to_one_finished_unlocked_analysis() {
         let mut doc =

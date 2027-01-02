@@ -2,6 +2,8 @@ import { Card, ProgressBar, Spinner } from '@heroui/react'
 import type { ReactNode } from 'react'
 import { CircleAlert, CircleCheck, CirclePause, Pause } from 'lucide-react'
 import type { RunProgress } from './batchTypes'
+import type { CatchUp } from './catchUp'
+import { sheetSize } from './statusSheets'
 import { codexProgress, type Summary } from './summary'
 import { Button } from './Kit'
 import { profileProgress, type ProfileProgress, type ProfileRun } from './profileQueue'
@@ -96,6 +98,42 @@ export function ProfileMeter({queue, live, running, problem, pause, summary, pro
     </ProgressBar>}
     {stage && <div className="run-caption"><span>Ответов {number(answered)}</span>
       <span>В запросе {number(stage.size)}</span></div>}
+    {problem && <p className="error" role="alert">{problem}</p>}
+    {children}
+  </Card>
+}
+
+export function CatchUpMeter({state,running,problem,pause,pending,children}:{
+  state:CatchUp;running:boolean;problem:string;pause:()=>void;pending:number;children:ReactNode
+}) {
+  const book=state.stage==='directory'
+  const icons=state.stage==='icons'
+  const total=icons ? state.total : state.pendingCards??0
+  const done=icons ? state.checked : Math.max(0,total-pending)
+  const title=book ? 'Сверяем чаты и контакты' : icons ? 'Codex проверяет статусы' : 'Codex разбирает оставшиеся профили'
+  const ratio=number(done)+' из '+number(total)
+  const step=icons ? sheetSize : 64
+  return <Card className="run-card" data-state={running ? 'active' : problem?'error':'paused'}>
+    <div className="run-heading">
+      <div className="run-status" role="status">
+        {running?<Spinner size="sm" aria-hidden/>:problem?<CircleAlert/>:<CirclePause/>}
+        <span>{running ? title : 'Разбор на паузе'}</span>
+      </div>
+      {running && <Button className="run-pause" variant="secondary" size="sm" onPress={pause}>
+        <Pause size={15}/> Пауза
+      </Button>}
+    </div>
+    {!book && !!total && <>
+      <ProgressBar className="run-meter" aria-label={title} aria-valuetext={ratio} value={done} maxValue={total}>
+        <div className="run-amount"><ProgressBar.Output>{number(Math.floor(done*100/total))}%</ProgressBar.Output>
+          <span>{ratio}</span></div>
+        <MeterTrack done={done} total={total} />
+      </ProgressBar>
+      <div className="run-caption">
+        <span>Партия {Math.min(Math.ceil(total/step),Math.floor(done/step)+1)} из {Math.ceil(total/step)}</span>
+        {icons && <span>Значков с брендом {number(state.hits)}</span>}
+      </div>
+    </>}
     {problem && <p className="error" role="alert">{problem}</p>}
     {children}
   </Card>

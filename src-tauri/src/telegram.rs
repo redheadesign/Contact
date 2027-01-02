@@ -658,9 +658,13 @@ fn basic(v: &Value) -> Reply {
     } else {
         full.trim()
     };
-    Ok(json!({"id":uid.to_string(),"name":name,"username":nick,
+    let mut profile = json!({"id":uid.to_string(),"name":name,"username":nick,
         "warning": if v["verification_status"]["is_scam"] == true { "scam" }
-        else if v["verification_status"]["is_fake"] == true { "fake" } else { "" }}))
+        else if v["verification_status"]["is_fake"] == true { "fake" } else { "" }});
+    if let Some(flag) = v["is_contact"].as_bool() {
+        profile["telegramContact"] = json!(flag);
+    }
+    Ok(profile)
 }
 
 struct Command {

@@ -3,6 +3,11 @@ import { normalize } from './text'
 export { identify, normalize }
 
 type Metadata = {
+  // Telegram can confirm membership of the address book. It does not say
+  // whether the owner actually changed this particular display name.
+  telegramContact?: boolean
+  extendedEvidence?: true
+  statusFinding?: import('./statusSheets').StatusFinding
   // Local Telegram previews. Never included in the portable or provider schema.
   statusIcon?: string
   statusBrand?: string
@@ -48,6 +53,7 @@ export type Contact = Metadata & {
   proof?: Proof
 }
 export interface Data {
+  catchUp?: import('./catchUp').CatchUp
   profileRun?: import('./profileQueue').ProfileRun
   analysis?: import('./batchTypes').Run
   analysisDraft?: { instruction: string; effort: import('./batchTypes').Effort }
@@ -186,6 +192,7 @@ export function fromProfile(p: Profile, conference: string, existing?: Contact):
     ...c,
     tgId: p.id,
     name: p.name || c.name,
+    telegramContact: p.telegramContact ?? c.telegramContact,
     telegram: handle(p.username),
     bio,
     intro: own || (!checked ? c.intro : undefined),
@@ -200,6 +207,8 @@ export function fromProfile(p: Profile, conference: string, existing?: Contact):
     statusDocId: checked ? p.statusDocId : c.statusDocId,
     statusPackTitle: checked ? p.statusPackTitle : c.statusPackTitle,
     statusGift: checked ? p.statusGift : c.statusGift,
+    statusFinding: !checked || p.statusDocId && p.statusDocId === c.statusDocId &&
+      p.statusPackTitle === c.statusPackTitle && !p.statusGift ? c.statusFinding : undefined,
     channelPeerId: keepChannel ? c.channelPeerId : p.channelPeerId,
     channelBio: keepChannel ? c.channelBio : p.channelBio ?? (same ? c.channelBio : undefined),
     channelPosts: keepChannel ? c.channelPosts : p.channelPosts ?? (same ? c.channelPosts : undefined),
@@ -263,6 +272,7 @@ export function addMany(data: Data, incoming: Contact[]) {
       }
       contacts.set(key, {
         ...updated,
+        ...(c.telegramContact !== undefined && { telegramContact: c.telegramContact }),
         conferences: uniq([...old.conferences, ...c.conferences]),
         chatRefs: mergeChatRefs(old.chatRefs, c.chatRefs),
       })
