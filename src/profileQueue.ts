@@ -41,6 +41,7 @@ type Result = {
   statusLabel?: string
   statusDocId?: string
   statusPackTitle?: string
+  statusGift?: true
   channel?: string
   channelId?: string
   linked?: boolean
@@ -140,7 +141,10 @@ export function startPreviews(data:Data, packsOnly=false):Data {
     throw new Error('Сначала завершите разбор профилей.')
   const ids = new Set(analysis.items.filter(i=>i.state !== 'changed').map(i=>i.id))
   const items = data.contacts.filter(c => ids.has(c.id) && active(data,c) && hasPeer(c) && c.profileState === 'checked')
-    .filter(c => !packsOnly || (!c.statusPackTitle && (isPhoto(c.statusIcon) || !!c.statusDocId)))
+    // Only an observed gift rules out a set. An empty field can also
+    // mean the set dialog loaded too late.
+    .filter(c => !packsOnly || (isPhoto(c.statusIcon)
+      ? !c.statusPackTitle && !c.statusGift : !!c.statusDocId))
     .map((c):ProfileItem => {
       const channel = !packsOnly && !c.manual.includes('channel') && c.channelSource.startsWith('Профиль') &&
         c.channelState==='available' && /^-[1-9]\d{0,15}$/.test(c.channelPeerId ?? '') ? c.channelPeerId : undefined
@@ -183,12 +187,14 @@ function latestPosts(fresh: Post[] | undefined, previous: Post[] | undefined, pe
 
 function statusFields(card:Contact, result:Result) {
   const same = !!result.statusDocId && result.statusDocId === card.statusDocId
+  const gift = result.statusDocId && (result.statusGift || (same && !result.statusPackTitle && card.statusGift))
   return {
     statusIcon:isPhoto(result.statusIcon) ? result.statusIcon : same ? card.statusIcon : undefined,
     statusBrand:(result.statusLabel && knownCompanies.get(companyKey(result.statusLabel))) ||
       (same ? card.statusBrand : undefined),
     statusDocId:result.statusDocId,
-    statusPackTitle:result.statusDocId && (result.statusPackTitle || (same ? card.statusPackTitle : undefined)),
+    statusPackTitle:!gift && result.statusDocId ? result.statusPackTitle || (same ? card.statusPackTitle : undefined) : undefined,
+    statusGift:gift ? true as const : undefined,
   }
 }
 

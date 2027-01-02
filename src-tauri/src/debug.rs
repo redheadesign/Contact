@@ -492,6 +492,8 @@ fn queue_counts(doc: &Value) -> Value {
         "previewsOnly":profiles["previewOf"].is_string(), "analysisSize":results.len(),
         "packsOnly":profiles["packsOnly"]==true,
         "statusDocs":contacts.iter().filter(|c|c["statusDocId"].is_string()).count(),
+        "statusGifts":contacts.iter().filter(|c|c["statusGift"] == true).count(),
+        "statusMissingIcons":contacts.iter().filter(|c|c["statusDocId"].is_string() && !c["statusIcon"].is_string()).count(),
         "statusPacks":contacts.iter().filter(|c|c["statusPackTitle"].is_string()).count(),
         "statusIcons":contacts.iter().filter(|c|c["statusIcon"].is_string()).count(),
         "statusBrands":contacts.iter().filter(|c|c["statusBrand"].is_string()).count(),

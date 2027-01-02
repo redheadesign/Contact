@@ -67,7 +67,22 @@ describe('Telegram and Codex overlap',()=>{
     expect(s.analyze).not.toHaveBeenCalled()
     expect(s.read()).toEqual({...before,contacts:[{...c[0],statusDocId:doc,statusPackTitle:'Т-Банк Design'},...c.slice(1)]})
     const current=s.read().contacts[0]
+    // A known set with a delayed frame needs a retry. A gift which already
+    // has an image and a document ID must be left alone.
+    const retry=startPreviews({...s.read(),contacts:[
+      {...current,statusIcon:undefined},
+      {...c[4],statusIcon:photo,statusDocId:'9',statusPackTitle:undefined,statusGift:true},
+      {...c[5],statusIcon:photo,statusDocId:'10',statusPackTitle:undefined},
+    ]},true)
+    expect(retry.profileRun!.items.map(i=>[i.tgId,i.channel])).toEqual([['1',undefined],['6',undefined]])
+    expect(refreshPreviews({...current,statusIcon:undefined},{...reply,statusPackTitle:undefined},true)).toEqual(current)
     const incomplete={...reply,statusPackTitle:undefined,statusIcon:undefined}
+    const gift=refreshPreviews(current,{...incomplete,statusGift:true},true)
+    expect(gift).toMatchObject({statusGift:true,statusIcon:photo})
+    expect(gift.statusPackTitle).toBeUndefined()
+    expect(refreshPreviews(gift,incomplete,true)).toEqual(gift)
+    expect(refreshPreviews(gift,reply,true)).toEqual(current)
+    expect(refreshPreviews(gift,{...incomplete,statusDocId:'23'},true).statusGift).toBeUndefined()
     expect(refreshPreviews(current,incomplete,true)).toEqual(current)
     expect(refreshPreviews(current,{...incomplete,statusDocId:undefined},true)).toEqual(current)
     const changed=refreshPreviews(current,{...incomplete,statusDocId:'5926048179931251886'},true)

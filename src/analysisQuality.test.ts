@@ -81,6 +81,17 @@ describe('visible employer evidence', () => {
     expect(evidenceDetails(direct).lines.some(l=>l.source==='bio')).toBe(true)
     expect(evidenceDetails(direct).lines.some(l=>l.source==='channel')).toBe(false)
   })
+  it('uses the set title before an explicit artist credit and never credits the artist as the employer',()=>{
+    for (const statusPackTitle of ['Сбер Design by @artist','Сбер • @art','Эмодзи команды Сбера от @demo']) {
+      const c=card({statusPackTitle})
+      expect(companyBadge(analyzeContact(c))).toBe('Сбер')
+      expect(evidenceDetails(c).lines).toEqual([{text:'Набор эмодзи «'+statusPackTitle+'»'}])
+      expect(JSON.stringify(makeBatch([c]))).not.toContain('@')
+    }
+    for (const statusPackTitle of ['Коты by @sber','@sber Design','Логотипы от @avito',
+      'Сбер by @avito','Сбер by @t_bank','Сбер | @tbank','Сбер @user','Сбер и Яндекс by @demo'])
+      expect(companyBadge(analyzeContact(card({statusPackTitle})))).toBe('')
+  })
 })
 
 const post = (text: string, days = 1) => ({

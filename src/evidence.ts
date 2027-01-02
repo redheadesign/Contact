@@ -54,12 +54,19 @@ function employer(input: string, context: 'label' | 'in' | 'claim') {
 // Pack titles are user-authored. Only a single complete catalog name
 // plus neutral pack descriptors can suggest a badge. No substring matches.
 function packCompany(title?:string) {
-  if (!title || title.length > 192 || /[❌🚫]|https?:|@/iu.test(title)) return ''
-  const words = companyKey(title).replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(' ')
-  const neutral = /^(?:emoji[sz]?|stickers?|statuses|status|team|design|official|pack|эмодз[иы]|эмоджи|стикер(?:ы|пак)?|статус(?:ы)?|команда|дизайн|набор|пак|официальный|\d{1,4})$/iu
+  if (!title || title.length > 192 || /[❌🚫]|https?:/iu.test(title)) return ''
+  // Attribution is not a workplace. Match only the text before an
+  // explicit author suffix and keep the original title for the owner.
+  const credit = title.match(/\s+(?:by\s+|от\s+|[•·|—–-]\s*)@([a-z][a-z0-9_]{2,31})$/iu)
+  const subject = credit ? title.slice(0,credit.index) : title
+  if (subject.includes('@')) return ''
+  const words = companyKey(subject).replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(' ')
+  const neutral = /^(?:emojis?|stickers?|statuses|status|team|design|official|pack|эмодз[иы]|эмоджи|стикер(?:ы|пак)?|статус(?:ы)?|команд[аы]|дизайн|набор|пак|официальный|\d{1,4})$/iu
   const key = words.filter(w=>!neutral.test(w)).join(' ')
   const name = knownCompanies.get(key)
-  return name ? employer(name, 'label') : ''
+  if (!name) return ''
+  const other = credit && knownCompanies.get(companyKey(credit[1].replace(/_/g,' ')))
+  return other && other !== name ? '' : employer(name, 'label')
 }
 
 function unique(values: string[]) {

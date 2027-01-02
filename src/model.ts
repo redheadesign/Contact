@@ -8,6 +8,7 @@ type Metadata = {
   statusBrand?: string
   statusDocId?: string
   statusPackTitle?: string
+  statusGift?: true
   channelAvatar?: string
   channelPreview?: NonNullable<Metadata['channelPosts']>[number]
   channelPeerId?: string
@@ -198,6 +199,7 @@ export function fromProfile(p: Profile, conference: string, existing?: Contact):
     statusBrand: checked ? p.statusBrand : c.statusBrand,
     statusDocId: checked ? p.statusDocId : c.statusDocId,
     statusPackTitle: checked ? p.statusPackTitle : c.statusPackTitle,
+    statusGift: checked ? p.statusGift : c.statusGift,
     channelPeerId: keepChannel ? c.channelPeerId : p.channelPeerId,
     channelBio: keepChannel ? c.channelBio : p.channelBio ?? (same ? c.channelBio : undefined),
     channelPosts: keepChannel ? c.channelPosts : p.channelPosts ?? (same ? c.channelPosts : undefined),

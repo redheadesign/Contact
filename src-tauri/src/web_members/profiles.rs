@@ -177,6 +177,7 @@ struct Profile {
     status_label: Option<String>,
     status_doc_id: Option<String>,
     status_pack_title: Option<String>,
+    status_gift: Option<bool>,
     channel: Option<String>,
     channel_id: Option<String>,
     channel_avatar: Option<String>,
@@ -254,7 +255,9 @@ fn checked(page: Profile, id: &str, channel: Option<&str>) -> Reply<Value> {
             .is_ok_and(|n| n != 0 && n.to_string() == *s)
     }) {
         result["statusDocId"] = json!(doc);
-        if let Some(name) = page
+        if page.status_gift == Some(true) {
+            result["statusGift"] = json!(true);
+        } else if let Some(name) = page
             .status_pack_title
             .filter(|s| !s.is_empty() && !s.contains(['\n', '\r']) && text(s, 96) == *s)
         {
@@ -974,6 +977,19 @@ mod tests {
             assert!(checked["channelPosts"][0].get("thumbnail").is_none());
             assert_eq!(checked["channelPosts"][0]["text"], "Local preview");
         }
+    }
+
+    #[test]
+    fn a_collectible_is_not_a_sticker_set_and_needs_a_document() {
+        let mut data = response();
+        data["statusGift"] = json!(true);
+        data["statusPackTitle"] = json!("Test");
+        let none = checked(profile(data.clone()), "42", None).unwrap();
+        assert!(none.get("statusGift").is_none());
+        data["statusDocId"] = json!("42");
+        let gift = checked(profile(data), "42", None).unwrap();
+        assert_eq!(gift["statusGift"], true);
+        assert!(gift.get("statusPackTitle").is_none());
     }
 
     #[test]

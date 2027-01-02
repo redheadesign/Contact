@@ -136,6 +136,7 @@ function* webkProfileSteps(id, channel, stop, retry = true, metrics, packs = fal
     if (!root || !shown(root)) return
     for (const media of root.querySelectorAll(selector)) {
       if (media.closest('[data-peer-id]')?.dataset.peerId !== peer || !shown(media) ||
+          inspect && root.dataset.docId && media.closest('[data-doc-id]') !== root ||
           media.closest('.reply,.webpage,.reactions,.spoiler,.avatar-photo-thumbnail') ||
           !inspect && media.closest('.emoji-status')) continue
       const jpeg = webkPreview(media, inspect)
@@ -299,7 +300,7 @@ function* webkProfileSteps(id, channel, stop, retry = true, metrics, packs = fal
 
   // Web K exposes the set title in the status heading. The fallback emoji,
   // a Premium star and a collectible gift do not identify a sticker set.
-  function* readPack(status, doc, pane) {
+  function* readPack(status, doc, pane, capture) {
     const title = value => {
       const name = value?.replace(/\s+/g,' ').trim()
       return name && clean(name,96) === name ? name : undefined
@@ -309,7 +310,16 @@ function* webkProfileSteps(id, channel, stop, retry = true, metrics, packs = fal
         !status.matches('.emoji-status.clickable') || !visible(status) || blocked() ||
         document.querySelector('.popup.active, .popup-container')) return inline
     const hash = location.hash
-    const current = () => hash === location.hash && header(id) && profile(id) === pane &&
+    // Web K can replace a numeric profile URL with its own public handle
+    // while rendering the dialog. Only allow the exact pair read from
+    // this profile's username row, never a link from its description.
+    const sameRoute = () => {
+      if (hash === location.hash) return true
+      if (!username || profileHandle(pane) !== username) return false
+      const routes = ['#' + id, '#' + username.toLowerCase()]
+      return routes.includes(hash.toLowerCase()) && routes.includes(location.hash.toLowerCase())
+    }
+    const current = () => sameRoute() && header(id) && profile(id) === pane &&
       pane.contains(status) && status.dataset.docId === doc &&
       status.closest('[data-peer-id]')?.dataset.peerId === id
     const until = Date.now() + 4800
@@ -318,7 +328,10 @@ function* webkProfileSteps(id, channel, stop, retry = true, metrics, packs = fal
     while (Date.now() < until) {
       yield 85
       const issue = blocked()
-      if (issue && issue !== 'dialog' || !current()) break
+      if (issue && issue !== 'dialog' || !sameRoute()) break
+      // The exact heading can be temporarily hidden by the transition.
+      // Wait inside the original deadline. Do not click until it matches.
+      if (!current()) continue
       const dialogs = document.querySelectorAll('.popup-container')
       if (!dialogs.length) continue
       if (metrics) metrics.packStep = 'blocked'
@@ -326,7 +339,7 @@ function* webkProfileSteps(id, channel, stop, retry = true, metrics, packs = fal
       const box = dialogs[0]
       const popup = box.closest('.popup.active:not(.hiding)')
       if (!popup) continue
-      let button, name
+      let button, name, giftMatched = false
       if (popup.matches('.popup-premium')) {
         const tab = box.querySelector('.premium-promo-tab')
         const image = tab?.querySelector('.popup-premium-header-image-container.is-emoji-status')
@@ -337,6 +350,9 @@ function* webkProfileSteps(id, channel, stop, retry = true, metrics, packs = fal
         if (!image?.dataset.docId || !owners?.length || !rendered(line)) continue
         if (metrics) metrics.packStep = 'mismatch'
         if (image.dataset.docId !== doc || owners.length !== 1 || owners[0].dataset.peerId !== id) break
+        // A hidden profile may have a blank first animation frame. A
+        // larger frame is safe only within this exact verified heading.
+        capture(image)
         const links = line.querySelectorAll('a')
         if (links.length === 1 && links[0].getAttribute('href') === '#' &&
             !links[0].closest('.peer-title') && rendered(links[0])) name = title(links[0].innerText)
@@ -345,7 +361,10 @@ function* webkProfileSteps(id, channel, stop, retry = true, metrics, packs = fal
       } else if (popup.matches('.popup-star-gift-info')) {
         const gift = box.querySelector('.popup-star-gift-info-container.is-collectible')
         const icons = gift?.querySelectorAll('.popup-star-gift-info-header [data-doc-id]')
-        if (!icons || !Array.from(icons).some(icon=>icon.dataset.docId === doc)) continue
+        const icon = icons && Array.from(icons).find(icon=>icon.dataset.docId === doc)
+        if (!icon) continue
+        capture(icon)
+        giftMatched = true
         button = gift.querySelector('button.popup-star-gift-info-close')
         if (metrics && button) metrics.packStep = 'gift'
       } else break
@@ -355,7 +374,10 @@ function* webkProfileSteps(id, channel, stop, retry = true, metrics, packs = fal
       button.click()
       const closing = Date.now() + 1500
       while (box.isConnected && Date.now() < closing && !stop()) yield 85
-      if (!blocked() && current()) return name
+      if (!blocked() && current()) {
+        if (giftMatched) result.statusGift = true
+        return name
+      }
       break
     }
   }
@@ -374,30 +396,40 @@ function* webkProfileSteps(id, channel, stop, retry = true, metrics, packs = fal
   const status = user.pane.querySelector('.profile-name .peer-title .emoji-status')
   if (status && shown(status) && status.closest('[data-peer-id]')?.dataset.peerId === id) {
     let brand
-    const icon = picture(status, 'canvas, img, video', id, frame => {
+    const inspect = frame => {
       brand = webkStatusBrand(frame)
       return brand !== null
-    })
-    if (icon) result.statusIcon = icon
-    const label = clean(icon && brand || status.getAttribute('aria-label') || status.title ||
-      status.querySelector('img[alt]')?.alt || status.dataset.stickerEmoji || '', 48)
-    if (label) result.statusLabel = label
+    }
+    const frame = (root, peer) => picture(root,'canvas, img, video',peer,inspect)
+    let icon = frame(status,id)
     const doc = status.dataset.docId
     if (/^[1-9]\d{0,19}$/.test(doc)) {
       result.statusDocId = doc
       const packStart = Date.now()
       if (metrics) metrics.packStep = 'skipped'
-      const pack = yield* readPack(status, doc, user.pane)
+      const pack = yield* readPack(status, doc, user.pane, image => { icon ||= frame(image,undefined) })
       if (metrics) {
         if (pack) metrics.packStep = 'found'
         if (metrics.packStep !== 'skipped') metrics.packMs = Date.now() - packStart
       }
-      const issue = blocked()
-      if (issue) return {status:issue}
-      if (!header(id) || profile(id) !== user.pane || !user.pane.contains(status) || status.dataset.docId !== doc)
-        return {status:'unavailable', issue:'changed'}
+      // Check the original row again after the popup has settled. Only a
+      // missing frame pays for up to two extra polls.
+      for (let attempt=0; ;attempt++) {
+        const issue = blocked()
+        if (issue) return {status:issue}
+        if (!header(id) || profile(id) !== user.pane || !user.pane.contains(status) ||
+            status.closest('[data-peer-id]')?.dataset.peerId !== id || status.dataset.docId !== doc)
+          return {status:'unavailable', issue:'changed'}
+        icon ||= frame(status,id)
+        if (icon || attempt >= 2 || !packs) break
+        yield 85
+      }
       if (pack) result.statusPackTitle = pack
     }
+    if (icon) result.statusIcon = icon
+    const label = clean(icon && brand || status.getAttribute('aria-label') || status.title ||
+      status.querySelector('img[alt]')?.alt || status.dataset.stickerEmoji || '', 48)
+    if (label) result.statusLabel = label
   }
   if (!link || channel === null || (webkGroupId(channel) && channel !== link.channelId)) return result
   const target = link.channelId

@@ -189,8 +189,12 @@ try {
   const doc = '5926048179931251887'
   async function pack(caseName, channel=null) {
     const inline = caseName === 'inline' ? ' data-sticker-set-title="Design Team"' : ''
-    await setup({status:'<span class="emoji-status clickable" data-doc-id="' + doc +
-      '" data-sticker-emoji="⭐"' + inline + '>' + picture('status-emoji') + '</span>',messages:post(1,'News')})
+    const first = caseName.endsWith('Frame') ? '' : picture('status-emoji')
+    const qr = '<div class="row row-with-icon"><div class="row-title">@sample</div>' +
+      '<div class="row-subtitle">User</div><div class="row-right"><button>QR</button></div></div>'
+    await setup({user:caseName.endsWith('Route') ? info('Other @name')+qr : undefined,
+      status:'<span class="emoji-status clickable" data-doc-id="' + doc +
+      '" style="display:inline-block;width:28px;height:28px" data-sticker-emoji="⭐"' + inline + '>' + first + '</span>',messages:post(1,'News')})
     await page.evaluate(({caseName,doc,channel})=>{
       window.actions=[]
       const right=document.querySelector('#column-right')
@@ -201,6 +205,13 @@ try {
         if (!event.target.classList.contains('emoji-status')) return
         window.actions.push('status')
         if (caseName==='nothing') return
+        if (caseName.endsWith('Route'))
+          history.replaceState(null,'',caseName==='aliasRoute' ? '#@Sample' : '#@name')
+        if (caseName==='transition') {
+          const heading = right.querySelector('.profile-name')
+          heading.hidden=true
+          setTimeout(()=>{heading.hidden=false},270)
+        }
         const dialog=document.createElement('div')
         dialog.className='popup active popup-premium'
         const image=caseName==='otherDoc' ? '5926048179931251886' : doc
@@ -219,9 +230,25 @@ try {
             '<div class="popup-star-gift-info-header"><span data-doc-id="'+doc+'">Star</span></div>' +
             '<button class="popup-star-gift-info-close">Close</button><button>Buy</button></div></div>'
         }
+        const paint=node=>{
+          const icon=document.createElement('canvas')
+          icon.width=icon.height=64
+          icon.getContext('2d').fillRect(0,0,64,64)
+          node.append(icon)
+        }
+        if(caseName==='largeFrame'||caseName==='foreignFrame'){
+          const target=dialog.querySelector('.is-emoji-status')
+          if(caseName==='foreignFrame') target.innerHTML='<span data-doc-id="123"></span>'
+          paint(target.firstElementChild||target)
+        }
         dialog.onclick=e=>{
           e.preventDefault()
           window.actions.push(e.target.innerText)
+          if(caseName==='lateFrame')setTimeout(()=>paint(event.target),290)
+          if(caseName==='changedFrame')setTimeout(()=>{
+            event.target.dataset.docId='1'
+            paint(event.target)
+          },290)
           if (e.target.innerText==='Close') setTimeout(()=>dialog.remove(),180)
         }
         setTimeout(()=>{
@@ -246,12 +273,32 @@ try {
   const inline=await pack('inline')
   assert.deepEqual(inline.actions,[])
   assert.equal(inline.data.statusPackTitle,'Design Team')
+  for (const kind of ['aliasRoute','transition']) {
+    const {actions,data}=await pack(kind)
+    assert.deepEqual(actions,['status','Close'])
+    assert.equal(data.statusPackTitle,'Сбер Design')
+  }
+  const foreignRoute = await pack('otherRoute')
+  assert.deepEqual(foreignRoute.actions,['status'])
+  assert.equal(foreignRoute.data.statusPackTitle,undefined)
+  for (const kind of ['largeFrame','lateFrame','foreignFrame','blankFrame','changedFrame']) {
+    const {data,actions}=await pack(kind)
+    assert.deepEqual(actions,['status','Close'])
+    if(kind==='changedFrame') {
+      assert.deepEqual(data,{status:'unavailable',issue:'changed'})
+      continue
+    }
+    assert.equal(data.statusPackTitle,'Сбер Design')
+    if(kind==='largeFrame'||kind==='lateFrame') assert.match(data.statusIcon,jpeg)
+    else assert.equal(data.statusIcon,undefined)
+  }
   for (const kind of ['visible','self','nothing','none','many','url','gift']){
     const {data,actions,opens}=await pack(kind)
     assert.deepEqual(actions,['visible','self'].includes(kind)?[]:kind==='nothing'?['status']:['status','Close'],kind)
     assert.deepEqual(opens,['42'])
     assert.equal(data.status,'ok',kind)
     assert.equal(data.statusPackTitle,undefined,kind)
+    assert.equal(data.statusGift,kind==='gift'?true:undefined,kind)
   }
   for (const kind of ['otherDoc','otherUser','nested','changed','limited','cancel']){
     const {data,actions,opens}=await pack(kind,'linked')
