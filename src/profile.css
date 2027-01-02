@@ -30,10 +30,9 @@
   padding: 0;
 }
 .premium-icon {
-  width: 1em;
-  height: 1em;
-  vertical-align: -.1em;
-  margin-left: .3em;
+  flex: none;
+  width: .82em;
+  height: .82em;
   border-radius: 50%;
 }
 .pane-profile .pane-header:has(.profile-back) {
@@ -75,6 +74,11 @@
 }
 
 .profile-identity h2 {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .24em;
+  min-width: 0;
   max-width: 100%;
   font-size: clamp(23px, 6cqi, 30px);
   font-weight: 690;

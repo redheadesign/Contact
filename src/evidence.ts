@@ -760,7 +760,7 @@ export function evidenceDetails(c: Contact, field: 'company' | 'role' = 'company
     ? indirect ? 'По косвенным данным' : explicit
     : row.review ? 'Нужно проверить' : 'Мало данных'
   const lines: {text:string; source?:string; target?:string}[] = []
-  if (!direct || manual || row.review) lines.push({text:field === 'company' ? row.reason :
+  if (!probable && (!direct || manual || row.review)) lines.push({text:field === 'company' ? row.reason :
     manual ? 'Должность указана вручную.' : !value ? 'Должность не подтверждена.' :
     indirect ? 'Должность подтверждают независимые источники.' : 'Автор сам указал должность.'})
   if (!manual) {
@@ -770,6 +770,8 @@ export function evidenceDetails(c: Contact, field: 'company' | 'role' = 'company
       lines.push({text:'Набор эмодзи «' + c.statusPackTitle + '»'})
     for (const s of list) {
       const {source, date, text} = s.fragment
+      if (probable && !has(s.companies, row.suggestion)) continue
+      if (!value && field === 'company' && !s.companies.length) continue
       if (value && !has(s.direct[key], value) &&
           !c.proof?.[field]?.grounds.some(g => sameFragment(g, s.fragment))) continue
       if (!value && field === 'role' && !s.roles.length) continue

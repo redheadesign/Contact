@@ -537,8 +537,16 @@ async function exerciseEmployers(page) {
   assert.equal(await page.locator('.premium-icon').getAttribute('title'),'Сбер Design')
   assert.equal(await page.getByText('Канал из профиля',{exact:true}).count(),0)
   assert.equal(await page.locator('.channel-icon img,.channel-thumbnail,.premium-icon').count(),3)
-  await button('Почему Сбер').click()
+  assert.equal(await page.locator('.profile-identity h2').evaluate(title=>{
+    const range=document.createRange()
+    range.selectNodeContents(title.firstChild)
+    const line=range.getBoundingClientRect()
+    const icon=title.querySelector('.premium-icon').getBoundingClientRect()
+    return icon.left>=line.right && icon.top<line.bottom && icon.bottom>line.top
+  }),true)
+  await page.locator('.profile-evidence .evidence-heading').click()
   await page.locator('.profile-evidence').getByText('Набор эмодзи «Сбер Design»').waitFor()
+  assert.equal(await page.locator('.profile-evidence .evidence-details > small').count(),1)
   await page.getByText(/В веб-поиск Codex уйдёт только @fixture_0/).waitFor()
   assert.deepEqual(await page.evaluate(()=>window.fixture.lookups),[])
   await button('Найти компанию').click()

@@ -72,6 +72,15 @@ describe('visible employer evidence', () => {
     for (const relation of [2,3,4,6])
       expect(companyBadge(analyzeContact(saved({...stated,statusPackTitle:'Сбер'},relation)))).toBe('')
   })
+  it('only shows evidence for the proposed company in the pinned card',()=>{
+    const c=card({bio:'Продуктовый дизайнер',channelBio:'Личный канал о дизайне продуктов',
+      statusPackTitle:'Сбер Design'})
+    expect(evidenceDetails(c).lines).toEqual([{text:'Набор эмодзи «Сбер Design»'}])
+    expect(evidenceDetails(c,'role').lines.some(l=>l.source==='bio')).toBe(true)
+    const direct=saved({...stated,channelBio:c.channelBio},1)
+    expect(evidenceDetails(direct).lines.some(l=>l.source==='bio')).toBe(true)
+    expect(evidenceDetails(direct).lines.some(l=>l.source==='channel')).toBe(false)
+  })
 })
 
 const post = (text: string, days = 1) => ({

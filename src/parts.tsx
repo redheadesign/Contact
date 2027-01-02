@@ -555,6 +555,7 @@ export function ProfilePane({
   const role = insight?.role ?? c.role
   const company = insight ? companyBadge(insight) : c.company
   const canDecide = saved && !demo && !!insight
+  const showCompany = company && !(canDecide && insight.confidence === 'medium')
   const showRole = role && (canDecide || !c.name.toLowerCase().includes(role.toLowerCase()))
   const pinned = canDecide && (company || insight.suggestion || insight.review)
     ? !company && insight.roleSuggestion && !insight.suggestion ? 'role' : 'company' : undefined
@@ -602,7 +603,7 @@ export function ProfilePane({
         <h2>{c.name}{isPhoto(c.statusIcon) && <img className="premium-icon" src={c.statusIcon}
           alt={c.statusPackTitle ? 'Набор эмодзи «' + c.statusPackTitle + '»' : 'Статус Premium'}
           title={c.statusPackTitle}/>}</h2>
-        {(showRole || company) && (
+        {(showRole || showCompany) && (
           <p>
             {showRole && (canDecide ? (
               <Button variant="ghost" className="profile-company" aria-expanded={details === 'role'}
@@ -610,11 +611,11 @@ export function ProfilePane({
                 {role}
               </Button>
             ) : role)}
-            {showRole && company && ', '}
-            {company && (canDecide ? (
+            {showRole && showCompany && ', '}
+            {showCompany && (canDecide ? (
               <Button variant="ghost" className="profile-company" aria-expanded={details === 'company'}
                 aria-label={'Почему ' + company} onPress={() => toggle('company')}>
-                {insight.confidence === 'medium' ? 'Возможно, ' + company : company}
+                {company}
               </Button>
             ) : company)}
           </p>
